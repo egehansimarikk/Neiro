@@ -1,0 +1,169 @@
+import { MaterialPalette, MaterialTypography, MaterialText, Switch, TextButton, ScrollView } from "@material";
+import { EqState, AppIcons } from "../state.slint";
+import { EqSlider, LevelSlider } from "eq_slider.slint";
+import { Chip } from "chip.slint";
+
+// 10-band equalizer with presets and preamp. `compact` fits the 380px side drawer.
+export component EqPanel {
+    in property <bool> compact;
+
+    property <int> custom-index: EqState.preset-names.length - 1;
+
+    VerticalLayout {
+        spacing: 16px;
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+
+                MaterialText {
+                    text: @tr("Equalizer");
+                    style: root.compact ? MaterialTypography.title_medium : MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
+                MaterialText {
+                    text: @tr("10-band parametric");
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                TextButton {
+                    icon: AppIcons.restart;
+                    text: @tr("Reset");
+                    enabled: EqState.enabled;
+                    clicked => { EqState.select-preset(0); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                Switch {
+                    checked <=> EqState.enabled;
+                    tooltip: @tr("Enable equalizer");
+                    checked_state_changed(on) => { EqState.set-enabled(on); }
+                }
+            }
+        }
+
+        ScrollView {
+            height: 40px;
+            vertical_scrollbar_policy: always_off;
+            content_width: chips.preferred-width;
+            content_height: self.visible_height;
+
+            chips := HorizontalLayout {
+                spacing: 8px;
+                height: 32px;
+
+                for name[i] in EqState.preset-names: Chip {
+                    // "Custom" only appears once the user has edited a band.
+                    visible: i != root.custom-index || EqState.preset == root.custom-index;
+                    width: self.visible ? self.preferred-width : 0px;
+                    text: name;
+                    selected: EqState.preset == i;
+                    clicked => { EqState.select-preset(i); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            MaterialText {
+                text: @tr("Preamp");
+                style: MaterialTypography.label_large;
+                color: MaterialPalette.on_surface;
+                vertical-alignment: center;
+            }
+
+            LevelSlider {
+                horizontal-stretch: 1;
+                label: @tr("Preamp");
+                minimum: EqState.min-gain;
+                maximum: EqState.max-gain;
+                step: 0.5;
+                value: EqState.preamp;
+                enabled: EqState.enabled;
+                edited(v) => { EqState.set-preamp(v); }
+            }
+
+            MaterialText {
+                width: 64px;
+                text: (EqState.preamp > 0 ? "+" : "") + EqState.preamp.to-fixed(1) + " dB";
+                style: MaterialTypography.label_large;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        // Frequency response of the whole chain, 20 Hz – 20 kHz, ±15 dB.
+        Rectangle {
+            height: root.compact ? 72px : 96px;
+            border-radius: 16px;
+            background: MaterialPalette.surface_container;
+            clip: true;
+            accessible-role: image;
+            accessible-label: @tr("Frequency response");
+
+            Rectangle {
+                y: parent.height / 2;
+                height: 1px;
+                background: MaterialPalette.outline_variant;
+            }
+
+            // Path scales its viewbox uniformly; keep the 5:1 viewbox aspect and stretch
+            // horizontally so the 20 Hz – 20 kHz axis always spans the full width.
+            Path {
+                x: 0;
+                width: self.height * 5;
+                height: 100%;
+                transform-origin: { x: 0, y: 0 };
+                transform-scale-x: parent.width / self.width;
+                viewbox-width: 1000;
+                viewbox-height: 200;
+                commands: EqState.response-path;
+                stroke: EqState.enabled ? MaterialPalette.primary : MaterialPalette.outline;
+                stroke-width: 2.5px;
+            }
+        }
+
+        Rectangle {
+            min-height: root.compact ? 220px : 280px;
+            vertical-stretch: 1;
+            border-radius: 16px;
+            background: MaterialPalette.surface_container;
+
+            HorizontalLayout {
+                padding: root.compact ? 8px : 20px;
+                alignment: space-around;
+
+                for band[i] in EqState.bands: EqSlider {
+                    width: root.compact ? 30px : 44px;
+                    value: band.gain;
+                    label: band.label;
+                    minimum: EqState.min-gain;
+                    maximum: EqState.max-gain;
+                    enabled: EqState.enabled;
+                    edited(v) => { EqState.set-band(i, v); }
+                }
+            }
+        }
+
+        MaterialText {
+            text: @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB.");
+            style: MaterialTypography.body_small;
+            color: MaterialPalette.on_surface_variant;
+            wrap: word-wrap;
+        }
+    }
+}

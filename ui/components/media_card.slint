@@ -1,0 +1,70 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, FilledIconButton } from "@material";
+import { CardData, CardKind, AppIcons } from "../state.slint";
+import { Cover } from "cover.slint";
+
+// Album / playlist / artist / mix tile. Hovering reveals a play button over the artwork.
+export component MediaCard {
+    in property <CardData> card;
+    in property <length> size: 168px;
+
+    callback clicked();
+    callback play-clicked();
+
+    property <bool> is-artist: root.card.kind == CardKind.artist;
+
+    width: root.size;
+    accessible-role: button;
+    accessible-label: root.card.title;
+    accessible-description: root.card.subtitle;
+    accessible-action-default => { root.clicked(); }
+
+    area := StateLayerArea {
+        border_radius: 12px;
+        color: MaterialPalette.on_surface;
+        clicked => { root.clicked(); }
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 4px;
+
+            Rectangle {
+                height: root.size - 12px;
+
+                Cover {
+                    source: root.card.cover;
+                    round: root.is-artist;
+                    radius: 10px;
+                }
+
+                if !root.is-artist: Rectangle {
+                    x: parent.width - self.width - 8px;
+                    y: parent.height - self.height - 8px;
+                    width: 44px;
+                    height: 44px;
+                    opacity: area.has-hover ? 1 : 0;
+                    animate opacity { duration: MaterialAnimations.standard_fast_duration; }
+
+                    FilledIconButton {
+                        icon: AppIcons.play;
+                        tooltip: @tr("Play");
+                        clicked => { root.play-clicked(); }
+                    }
+                }
+            }
+
+            MaterialText {
+                text: root.card.title;
+                style: MaterialTypography.title_small;
+                color: MaterialPalette.on_surface;
+                horizontal-alignment: root.is-artist ? center : left;
+            }
+
+            MaterialText {
+                text: root.card.subtitle;
+                style: MaterialTypography.body_small;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: root.is-artist ? center : left;
+            }
+        }
+    }
+}

@@ -1,0 +1,77 @@
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView } from "@material";
+import { AppState, PlayerState, CardData } from "../state.slint";
+import { HeroBanner } from "../components/hero_banner.slint";
+import { Shelf, SectionHeader } from "../components/shelf.slint";
+import { TrackRow } from "../components/track_row.slint";
+
+export component HomeView {
+    property <int> pick-columns: root.width > 1100px ? 3 : root.width > 760px ? 2 : 1;
+    property <int> pick-rows: ceil(min(AppState.quick-picks.length, 12) / root.pick-columns);
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: page.preferred-height;
+
+        page := VerticalLayout {
+            width: parent.width;
+            padding: 24px;
+            padding-right: 32px;
+            spacing: 24px;
+
+            HeroBanner {
+                card: AppState.hero;
+                overline: @tr("Featured mix");
+                play => { AppState.play-collection(AppState.hero.id, false); }
+                shuffle => { AppState.play-collection(AppState.hero.id, true); }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+
+                SectionHeader {
+                    overline: @tr("Start radio from a song");
+                    title: @tr("Quick picks");
+                }
+
+                Rectangle {
+                    height: root.pick-rows * 64px;
+
+                    for track[i] in AppState.quick-picks: TrackRow {
+                        visible: i < 12;
+                        width: parent.width / root.pick-columns - 8px;
+                        x: floor(i / root.pick-rows) * (parent.width / root.pick-columns);
+                        y: mod(i, root.pick-rows) * 64px;
+                        show-album: false;
+                        track: track;
+                        is-current: PlayerState.has-track && PlayerState.current.id == track.id;
+                        playing: PlayerState.playing;
+                        clicked => { AppState.play-track(track.id); }
+                        like-clicked => { AppState.toggle-like(track.id); }
+                    }
+                }
+            }
+
+            Shelf {
+                title: @tr("Listen again");
+                cards: AppState.listen-again;
+                card-clicked(card) => { AppState.play-collection(card.id, false); }
+                card-play(card) => { AppState.play-collection(card.id, false); }
+            }
+
+            Shelf {
+                title: @tr("Mixed for you");
+                cards: AppState.mixes;
+                card-clicked(card) => { AppState.play-collection(card.id, false); }
+                card-play(card) => { AppState.play-collection(card.id, false); }
+            }
+
+            Shelf {
+                title: @tr("New releases");
+                cards: AppState.new-releases;
+                card-clicked(card) => { AppState.play-collection(card.id, false); }
+                card-play(card) => { AppState.play-collection(card.id, false); }
+            }
+        }
+    }
+}

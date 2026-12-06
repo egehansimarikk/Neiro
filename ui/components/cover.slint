@@ -1,0 +1,19 @@
+import { MaterialPalette } from "@material";
+
+// Rounded artwork with a tonal placeholder while no image is set.
+export component Cover inherits Rectangle {
+    in property <image> source;
+    in property <bool> round;
+    in property <length> radius: 8px;
+
+    border-radius: root.round ? min(self.width, self.height) / 2 : root.radius;
+    clip: true;
+    background: MaterialPalette.surface_container_highest;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: cover;
+    }
+}

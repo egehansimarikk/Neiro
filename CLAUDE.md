@@ -1,0 +1,286 @@
+# CLAUDE.md — Neiro
+
+Neiro (`neiro`, 音色 *tone colour / timbre*) is a native YouTube Music client for the Linux desktop,
+written in pure Rust. These rules are binding for every session. If a rule blocks you, stop and ask;
+do not quietly work around it.
+
+## Identity (do not change without asking)
+
+| Item | Value |
+|---|---|
+| Crate / binary | `neiro` |
+| Display name | Neiro |
+| App ID (Wayland `app_id`, desktop entry) | `io.github.egehansimarikk.neiro` → `io.github.egehansimarikk.neiro.desktop` |
+| MPRIS2 bus name | `org.mpris.MediaPlayer2.neiro` |
+| Config + database | `$XDG_CONFIG_HOME/neiro` (fallback `~/.config/neiro`) |
+| Audio + artwork cache, cached player JS | `$XDG_CACHE_HOME/neiro` (fallback `~/.cache/neiro`) |
+| OAuth tokens (M3) | `$XDG_CONFIG_HOME/neiro/oauth.json`, mode `0600` |
+| Downloaded updates (M4) | `$XDG_CACHE_HOME/neiro/updates/` |
+| Source + releases | `github.com/egehansimarikk/Neiro` |
+
+Paths are resolved only in `src/storage/paths.rs` (`AppPaths`). Never hard-code `~/.config` elsewhere.
+
+## Hard constraints
+
+1. **Linux only.** x86_64, PipeWire/ALSA, Wayland/X11, D-Bus. No `#[cfg(target_os = …)]` branches,
+   no Windows/macOS shims, no portability abstractions "just in case".
+2. **No external binaries.** Never spawn `yt-dlp`, `mpv`, `vlc`, `ffmpeg`, `node`, `deno` or any other
+   process for playback, extraction or decoding. Everything runs inside the `neiro` process.
+   The **only** allowed child processes are this closed list:
+   `xdg-open <url>` (M3 login), `dpkg -S` / `rpm -qf` / `pacman -Qo` (M4 install-type detection),
+   `pkexec` + `apt` / `dnf` / `rpm` / `pacman` / `install` (M4 updater, see below), and re-executing
+   `neiro` itself for restart-after-update. Spawn them with `std::process::Command` /
+   `tokio::process::Command` using absolute paths and separate argv entries — never through
+   `sh -c` or string interpolation — and never from the UI thread. Adding anything else: ask first.
+3. **Real-time audio callback is sacred.** Code that runs inside the `cpal` output callback must not:
+   allocate or free (no `Vec::push`, `Box`, `String`, `format!`, `clone()` of heap types),
+   lock (`Mutex`, `RwLock`, `RefCell` across threads, channels that may block or allocate),
+   do I/O (files, network, logging, `println!`, `tracing`), or call into the UI.
+   It only reads from the `rtrb` consumer, reads parameters from atomics / pre-allocated
+   `crossbeam` structures, runs the DSP chain on pre-allocated buffers, and writes the output.
+   New DSP parameters are published as atomics or swapped coefficient sets prepared off-thread.
+4. **Never block the UI thread.** No network, disk I/O, decoding or colour quantization on the Slint
+   event loop. Do the work on tokio / a worker thread and come back with
+   `slint::invoke_from_event_loop` or a `Weak` handle's `upgrade_in_event_loop`.
+5. **Errors.** `thiserror` enums per domain module (`audio::Error`, `ytm::Error`, `storage::Error`, …);
+   `anyhow` only at application level (`main`, `app`, task boundaries). No `.unwrap()` outside tests
+   (enforced: `clippy::unwrap_used = deny`). `.expect()` only for true invariants, with a message
+   that says why it cannot fail. No `todo!()` / `unimplemented!()` / `dbg!()` (denied).
+6. **No broken stubs.** Do not create empty modules, placeholder functions or "TODO: implement" files.
+   A module exists once it has real code. Mock data is allowed only in clearly named `mock` modules
+   and must be marked as mock in the UI when it stands in for live data (e.g. telemetry).
+7. **`unsafe_code` is denied.** If a dependency integration truly needs `unsafe`, ask first and keep it
+   in one small module with a `// SAFETY:` comment per block.
+8. **No third-party artwork, lyrics or brand assets** in the repo. Mock covers are generated in code,
+   mock artists/titles/lyrics are invented.
+
+## Architecture
+
+```
+src/
+  main.rs          logging, XDG app id, start the UI
+  app.rs           UI controller: wires Slint callbacks ↔ domain services (UI thread only)
+  ui/              Slint glue: generated bindings, theme engine, artwork sampling, mock data
+  player/          playback queue (order, shuffle, repeat) — pure logic, no I/O
+  audio/           M2: streamer, ring buffer, decoder, DSP (eq.rs exists), cpal output
+  ytm/             M3: InnerTube client, OAuth2 device flow (auth.rs), cipher solver (rquickjs)
+  linux/           M4: MPRIS2, desktop integration, install-type detection + self-updater
+  storage/         XDG paths; M3: OAuth token file; M4: redb settings + LRU caches
+ui/
+  main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
+  state.slint      shared structs + globals (AppState, PlayerState, EqState)
+  components/      reusable widgets (nav rail, player bar, waveform seek, side drawer, EQ…)
+  views/           pages (home, explore, library, audio settings)
+  icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
+  vendor/material-1.1.0/   official Slint Material 3 library (MIT) — never edit; upgrade by replacing
+translations/tr/LC_MESSAGES/neiro.po   Turkish catalogue (bundled at compile time)
+packaging/         M4: .desktop file, SVG icon, PKGBUILD, tarball layout
+.github/workflows/ M4: release CI
+```
+
+Module dependencies point one way: `app → ui, player, audio, ytm, linux, storage`.
+`audio`, `ytm`, `player`, `storage` never import `slint` or `ui`. `ui` may only import plain data
+types from the domain modules.
+
+### Threads
+
+| Thread | Owns | May talk to |
+|---|---|---|
+| UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here) | others only via channels / `invoke_from_event_loop` |
+| tokio runtime (M2+) | HTTP range streaming, InnerTube, cover downloads, MPRIS, OAuth polling/refresh, update check/download, child processes (`pkexec` waits for the user) | UI via `invoke_from_event_loop`; decoder via channels |
+| decoder thread (M2) | symphonia demux/decode, resampling, DSP coefficient preparation | fills `rtrb` producer |
+| cpal callback (M2) | — | `rtrb` consumer + atomics only (see constraint 3) |
+| short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
+
+## UI rules
+
+- **Material 3 only:** use components from `@material` (`import { … } from "@material";`).
+  Custom widgets must take colours from `MaterialPalette`, text styles from `MaterialTypography`,
+  metrics from `MaterialStyleMetrics`, durations/easings from `MaterialAnimations`. No hard-coded hex
+  colours in views (exception: generated cover art and fixed mood-tile accents).
+- Known library quirk: `@material` `Slider` maps pixels to values without adding `minimum`, so it is
+  only correct for ranges starting at 0. Use `components/eq_slider.slint` / `waveform_seek.slint`
+  for other ranges.
+- **Dynamic colour:** `MaterialPalette.schemes` (`in` property, whole `MaterialSchemes` struct) is the
+  only way to recolour the library. `src/ui/theme.rs` builds schemes with `material-colors`
+  (`Variant::Content`, from the artwork's extracted seed colour) and interpolates old → new over
+  ~400 ms on a `slint::Timer`. Light/dark is chosen by `Palette.color-scheme` (Settings).
+- **i18n:** every user-visible string in `.slint` is wrapped in `@tr("…")`; English is the source
+  language. Add the Turkish entry to `translations/tr/LC_MESSAGES/neiro.po` in the same change
+  (no `msgctxt`: the build uses `DefaultTranslationContext::None`). Rust does not produce translated
+  UI text; it passes data (numbers, names) and Slint formats the sentence. Language is switched at
+  runtime with `slint::select_bundled_translation`.
+- Accessibility: interactive custom widgets set `accessible-role`, `accessible-label` and actions.
+
+### Slint pitfalls (learned in M1 — check these before debugging layouts)
+
+- A component placed in a plain `Rectangle` (not a layout) gets its *preferred* size, not 100%.
+  Views, drawer tabs and their top-level `ScrollView` set `width: 100%; height: 100%` explicitly.
+- Never derive a layout child's `width` from `root.width` of the same layout (binding loop);
+  use `min-width` / `max-width` / `horizontal-stretch`.
+- `@material` widgets that change their own state (`FilterChip`, `IconButton { checkable: true }`,
+  `Slider`, `Switch`, `TabBar`, `SegmentedButton`) overwrite one-way bindings when clicked.
+  Either use a two-way binding (`<=>`) to the global, or a caller-owned widget
+  (`components/chip.slint`, `LevelSlider`, `IconButton` with `checked` but *without* `checkable`).
+- Inside a `for` header, `parent` is the outer element: name the element (`grid := …`) instead.
+- Plurals need `@tr("{n} song" | "{n} songs" % count)`; `{n}` is only valid in plural form.
+- `Path` scales its viewbox uniformly; to stretch, keep the viewbox aspect and use `transform-scale-x`.
+- Interior wrapper layouts default to stretching; give fixed-size controls `horizontal-stretch: 0`.
+- Expected build noise: two "Set a 'background' or border to cast a drop shadow" warnings come from
+  the vendored `Elevation` component (`ui/vendor/…/elevation.slint`), which we do not edit.
+- Generated bindings keep Slint field names (`MaterialScheme.surfaceTint` stays camelCase) and live in
+  `src/ui/mod.rs`'s `generated` module, exempted from crate lints (it contains `unsafe` and `todo!`).
+- `slint::set_xdg_app_id` needs the platform, i.e. call it after `AppWindow::new()` and before `run()`.
+
+## Decisions on record
+
+| Topic | Decision | Why |
+|---|---|---|
+| Opus (itag 251) | `symphonia` 0.6 demuxes WebM (`mkv` feature) but has **no Opus decoder**: register the pure-Rust `opus-decoder` crate as a symphonia codec. If it fails M2 testing, fall back to AAC (itag 140/141, symphonia `aac`). No libopus / C. | keeps the pure-Rust rule |
+| Stream URLs | **Split clients.** `WEB_REMIX` for home/search/library/lyrics/browse; a client that does not need a PO token (e.g. `ANDROID_VR` or `TV`) only for `/player` stream URLs, with the `rquickjs` signature / `n` solver where that client's URLs need it. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules; keep client selection in one place in `ytm/`. | WEB_REMIX audio requires a GVS PO token (yt-dlp PO-Token guide, 2026) |
+| Cipher solver | Fetch `base.js`, run the solver in embedded QuickJS (`rquickjs`), cache solver + player version under `~/.cache/neiro/player/`. Prefer executing the player's own functions (whole-script approach, as yt-dlp's `ejs` does) over brittle regex extraction of single functions. | regex extraction breaks with every player update |
+| Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. | native PipeWire graph node |
+| Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
+| Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
+| Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
+| Home shelves (M1) | Shelf titles are `@tr` strings in `views/home.slint` because the content is mock. In M3, shelves become a dynamic `[Shelf]` model whose titles come from InnerTube localized via `hl=tr`/`hl=en`. | |
+| Login (M3) | **OAuth2 Device Flow**, not cookies and **not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
+| Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
+
+## Authentication (M3)
+
+- **Never** embed WebKitGTK, CEF, a WebView or any browser to log in to Google. Neiro never sees
+  the user's Google password.
+- **OAuth2 Device Flow** (RFC 8628) in `src/ytm/auth.rs`:
+  1. `POST https://oauth2.googleapis.com/device/code` with the YouTube TV / "TVs and Limited Input
+     devices" OAuth `client_id` and scope `https://www.googleapis.com/auth/youtube`
+     → `device_code`, `user_code`, `verification_url`, `expires_in`, `interval`.
+  2. Poll `POST https://oauth2.googleapis.com/token` with
+     `grant_type=urn:ietf:params:oauth:grant-type:device_code` every `interval` seconds on tokio.
+     Handle `authorization_pending` (keep polling), `slow_down` (add 5 s to the interval),
+     `access_denied` and `expired_token` (stop, show the error, allow a new attempt).
+  3. Store `access_token`, `refresh_token`, expiry and scope in `AppPaths`' OAuth token file
+     (`$XDG_CONFIG_HOME/neiro/oauth.json`), created with mode `0600` and written atomically
+     (temp file + rename). Never log tokens, codes or the client secret (not even at `debug`).
+  4. Attach `Authorization: Bearer <access_token>` to InnerTube requests. Refresh with
+     `grant_type=refresh_token` shortly before expiry or on a 401, then retry once. If the refresh
+     token is revoked (`invalid_grant`), delete the token file and return to the logged-out state.
+  5. Logout deletes the token file (optionally revoking via `https://oauth2.googleapis.com/revoke`).
+- **UX:** a Material 3 login dialog shows the `user_code` large and selectable (e.g. `ABCD-EFGH`),
+  a "Copy & Open google.com/device" button, a progress indicator while polling, the remaining time,
+  and Cancel. The button copies the code to the clipboard (in Slint: a read-only `TextInput`'s
+  `select-all()` + `copy()`, no extra crate) and runs `xdg-open <verification_url>` off the UI
+  thread. All strings `@tr` + Turkish, as usual.
+- Keep the OAuth client ID/secret and the InnerTube client that the bearer token is sent with in
+  one place in `ytm/`. **Known risk:** in late 2024 YouTube blocked OAuth for yt-dlp, and
+  ytmusicapi now needs users to bring their own client ID. If Google rejects the bundled TV
+  credentials, or rejects TV-client tokens on `WEB_REMIX` requests, stop and ask the owner. Do not
+  fall back to cookies or a WebView without asking. Options to raise then: user-supplied client
+  ID/secret, or sending authenticated calls with the `TV` client.
+
+## Packaging & self-updater (M4)
+
+**Release CI** (`.github/workflows/release.yml`, triggered by a `v*` tag) builds x86_64 and publishes
+four assets on a GitHub Release of `github.com/egehansimarikk/Neiro`. Asset names are fixed, because
+the updater matches on them:
+
+| Format | Asset name | Built with | Targets |
+|---|---|---|---|
+| Debian | `neiro_<ver>_amd64.deb` | `cargo-deb` | Debian / Ubuntu / PikaOS |
+| RPM | `neiro-<ver>-1.x86_64.rpm` | `cargo-generate-rpm` | Fedora / openSUSE |
+| Arch | `neiro-<ver>-1-x86_64.pkg.tar.zst` | `makepkg` in an `archlinux` container, `packaging/arch/PKGBUILD` | Arch / CachyOS |
+| Portable | `neiro-<ver>-x86_64.tar.gz` | CI script | anything else: `neiro` binary + `.desktop` + SVG icon |
+
+- Packages install `/usr/bin/neiro`, `/usr/share/applications/io.github.egehansimarikk.neiro.desktop`
+  and `/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg`. Declare runtime
+  deps: PipeWire client library, `polkit` (for `pkexec`) and `xdg-utils` (for `xdg-open`).
+- Build `.deb` / `.rpm` / `.tar.gz` on the oldest supported Ubuntu runner so the glibc requirement stays
+  low. CI needs `libpipewire-0.3-dev` + `libclang` (see Audio output).
+- Licence metadata in every package: `GPL-3.0-only`; ship `LICENSE` in the tarball and as
+  `/usr/share/licenses/neiro/LICENSE`.
+
+**Install-type detection** (`src/linux/`, on tokio, once per update check):
+take `std::env::current_exe()` (strip a trailing ` (deleted)` that the kernel adds after the file
+is replaced), then try in this order, using a tool only if its absolute path exists:
+`/usr/bin/dpkg -S <exe>` → deb; `/usr/bin/rpm -qf <exe>` → rpm; `/usr/bin/pacman -Qo <exe>` → arch.
+Success means exit status 0 *and* the owning package is named `neiro`. If another package owns the
+binary (a distro or AUR build with a different name), disable self-update and show "managed by your
+package manager". If no package manager owns it → portable `.tar.gz`.
+
+**Update check + download:**
+- `GET https://api.github.com/repos/egehansimarikk/Neiro/releases/latest` with
+  `User-Agent: neiro/<version>` and no personal data. Unauthenticated limit is 60/h: check at most
+  once per start and per day. Compare `tag_name` (`vX.Y.Z`) with `CARGO_PKG_VERSION` (semver);
+  ignore drafts and prereleases.
+- Material 3 update dialog: version, release notes (`body`), Update / Later, and a determinate
+  progress bar while the matching asset is streamed to `$XDG_CACHE_HOME/neiro/updates/`
+  (`.part` file, renamed when complete). Download **only** the asset for the detected format.
+- Verify the download's SHA-256 against the asset's `digest` field from the API before
+  installing. If it does not match, delete the file and report the error.
+
+**Install (graphical password via Polkit):**
+- **Never** call bare `sudo`: with no TTY it fails at once. Use `pkexec`, which shows the desktop's
+  Polkit password dialog and **blocks until the user answers**. Await it on tokio, never the UI
+  thread, and keep the dialog in an "Installing… waiting for authorisation" state.
+  - deb: `pkexec /usr/bin/apt install -y /abs/path/neiro_<ver>_amd64.deb`
+  - rpm: `pkexec /usr/bin/dnf install -y /abs/path/neiro-<ver>.rpm`; if `dnf` is absent,
+    `pkexec /usr/bin/rpm -Uvh /abs/path/…rpm`
+  - arch: `pkexec /usr/bin/pacman -U --noconfirm /abs/path/neiro-<ver>.pkg.tar.zst`
+  - tar.gz: extract in-process with the pure-Rust `flate2` + `tar` crates (no `tar` binary) into the
+    updates dir. If the binary's directory is writable by the user: write `.neiro.new` beside it,
+    `chmod 755`, fsync, then `rename` it over the running binary (atomic). If it is not writable:
+    `pkexec /usr/bin/install -m 0755 <staged> <exe>`.
+- `pkexec` exit 126 = the user dismissed the dialog (back to the dialog, no error). Exit 127 = not
+  authorised or no Polkit agent: show the error and the exact command to run manually.
+- On success, offer a one-click **Restart**: spawn `current_exe()` (the new binary at the same path)
+  with the same args, then quit the event loop. Delete the downloaded files after a successful install.
+
+## Dependency pins
+
+Current (M1): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
+`thiserror` 2, `anyhow` 1, `tracing` 0.1, `tracing-subscriber` 0.3.
+
+Planned, versions verified on crates.io 2026-12: `symphonia` 0.6.1 (`mkv`, `isomp4`, `aac`),
+`opus-decoder` 0.1.1, `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1, `crossbeam` 0.8.5, `biquad` 0.6.0,
+`reqwest` 0.13.5 (rustls), `tokio` 1.54, `serde` / `serde_json` 1, `rquickjs` 0.15.0,
+`mpris-server` 0.11.0 (`tokio`), `redb` 5.0.1, `image` 0.25.
+Planned for M4, versions **not yet verified** (check crates.io when adding): `semver`, `sha2`,
+`flate2` (default pure-Rust `miniz_oxide` backend), `tar`. CI-only tools (not crate deps):
+`cargo-deb`, `cargo-generate-rpm`.
+Add a dependency only in the milestone that uses it. Prefer pure-Rust crates; ask before adding
+anything that links a C library not listed here.
+
+Licences: Neiro is **`GPL-3.0-only`** (`LICENSE`, `license` in `Cargo.toml`; use that exact SPDX id
+in `.deb` / `.rpm` / PKGBUILD metadata). Slint is used under its GPL-3.0-only option, so no
+"About Slint" royalty-free attribution is required. Every new dependency must be GPL-3.0-compatible
+(MIT, Apache-2.0, BSD, MPL-2.0, ISC, Zlib, LGPL… are fine); ask before adding anything else.
+
+## Verification (run after every change, all must pass)
+
+```sh
+cargo fmt --check
+cargo check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+For UI changes also `cargo run` and look at the window (logs: `RUST_LOG=neiro=debug`).
+Milestones are only "done" when all of the above pass and nothing is stubbed.
+
+## Milestones
+
+- [x] **M1 Foundation & UI shell** — Cargo, CLAUDE.md, Slint Material 3 shell, collapsible rail,
+      home/explore/library/audio pages, player bar with waveform seek, side drawer
+      (now playing / synced lyrics / queue / EQ), dynamic artwork theming with transitions,
+      mock playback, Turkish/English.
+- [ ] **M2 Audio engine** — reqwest range streamer → `rtrb`, symphonia + opus-decoder, 10-band
+      biquad EQ (`audio/eq.rs` presets) + preamp + soft clip, crossfade, cpal/PipeWire output,
+      device selection, real telemetry. Replace `src/ui/player_mock.rs` with the engine (keep
+      `src/player/queue.rs`; `EqSettings::filters()` / `BandFilter::coefficients()` already give the
+      biquad chain).
+- [ ] **M3 InnerTube + cipher + login** — WEB_REMIX browse/search/playlist/lyrics, OAuth2 Device
+      Flow login dialog + bearer auth + token refresh (see Authentication), split-client stream
+      URLs, rquickjs solver with cache. Replace `src/ui/mock.rs`.
+- [ ] **M4 Linux polish + distribution** — MPRIS2, redb settings/EQ, LRU covers cache, gapless
+      preload, desktop entry + SVG icon, AutoEQ import, release CI for deb/rpm/pkg.tar.zst/tar.gz,
+      install-type detection, GitHub self-updater with `pkexec` install + restart
+      (see Packaging & self-updater).

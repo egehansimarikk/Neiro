@@ -1,0 +1,98 @@
+import { MaterialPalette, MaterialTypography, MaterialText, FilledButton, TonalButton } from "@material";
+import { CardData, AppIcons } from "../state.slint";
+import { Cover } from "cover.slint";
+
+// Large featured item at the top of Home, tinted with the current dynamic palette.
+export component HeroBanner inherits Rectangle {
+    in property <CardData> card;
+    in property <string> overline;
+
+    callback play();
+    callback shuffle();
+    callback open();
+
+    height: 260px;
+    border-radius: 28px;
+    clip: true;
+    background: @linear-gradient(110deg, MaterialPalette.primary_container 0%, MaterialPalette.tertiary_container 55%, MaterialPalette.surface_container_high 100%);
+
+    // Artwork bleeding off the right edge.
+    Cover {
+        x: parent.width - self.width + 40px;
+        y: -30px;
+        width: 320px;
+        height: 320px;
+        radius: 160px;
+        source: root.card.cover;
+        opacity: 0.9;
+        visible: root.width > 640px;
+    }
+
+    Rectangle {
+        background: @linear-gradient(90deg, MaterialPalette.primary_container 0%, MaterialPalette.primary_container.with-alpha(0.85) 45%, transparent 75%);
+    }
+
+    HorizontalLayout {
+        padding: 32px;
+        spacing: 28px;
+
+        VerticalLayout {
+            alignment: center;
+            Cover {
+                width: 176px;
+                height: 176px;
+                radius: 16px;
+                source: root.card.cover;
+                background: MaterialPalette.surface_container_highest;
+                drop-shadow-blur: 24px;
+                drop-shadow-color: MaterialPalette.shadow.with-alpha(0.35);
+                drop-shadow-offset-y: 8px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            horizontal-stretch: 1;
+
+            MaterialText {
+                text: root.overline;
+                style: MaterialTypography.label_large;
+                color: MaterialPalette.on_primary_container.with-alpha(0.8);
+            }
+
+            MaterialText {
+                text: root.card.title;
+                style: MaterialTypography.display_small;
+                font-weight: 800;
+                color: MaterialPalette.on_primary_container;
+            }
+
+            MaterialText {
+                text: root.card.subtitle;
+                style: MaterialTypography.body_large;
+                color: MaterialPalette.on_primary_container.with-alpha(0.85);
+                wrap: word-wrap;
+                max-width: 520px;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+                padding-top: 12px;
+
+                FilledButton {
+                    icon: AppIcons.play;
+                    text: @tr("Play");
+                    clicked => { root.play(); }
+                }
+
+                TonalButton {
+                    icon: AppIcons.shuffle;
+                    text: @tr("Shuffle");
+                    clicked => { root.shuffle(); }
+                }
+            }
+        }
+    }
+}

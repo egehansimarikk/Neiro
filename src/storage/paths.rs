@@ -1,0 +1,111 @@
+//! XDG base directories for Neiro. This is the only place that knows where files live.
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+use super::Error;
+
+/// Directory name under the XDG base directories.
+pub const APP_DIR: &str = "neiro";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPaths {
+    /// `$XDG_CONFIG_HOME/neiro`: settings, EQ presets, cookies, database.
+    pub config_dir: PathBuf,
+    /// `$XDG_CACHE_HOME/neiro`: audio, artwork and player-script caches.
+    pub cache_dir: PathBuf,
+}
+
+impl AppPaths {
+    /// Resolve from the process environment.
+    pub fn from_env() -> Result<Self, Error> {
+        Self::resolve(|key| std::env::var_os(key))
+    }
+
+    /// Resolve with an injectable environment lookup. Per the XDG spec, relative or empty
+    /// `XDG_*_HOME` values are invalid and ignored in favour of the `$HOME` defaults.
+    pub fn resolve(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, Error> {
+        let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+        let base = |var: &str, fallback: &str| -> Result<PathBuf, Error> {
+            match env(var).map(PathBuf::from).filter(|p| p.is_absolute()) {
+                Some(dir) => Ok(dir),
+                None => home.as_ref().map(|h| h.join(fallback)).ok_or(Error::NoHome),
+            }
+        };
+
+        Ok(Self {
+            config_dir: base("XDG_CONFIG_HOME", ".config")?.join(APP_DIR),
+            cache_dir: base("XDG_CACHE_HOME", ".cache")?.join(APP_DIR),
+        })
+    }
+
+    /// Create both directories if they do not exist yet.
+    pub fn ensure_dirs(&self) -> Result<(), Error> {
+        create_dir(&self.config_dir)?;
+        create_dir(&self.cache_dir)
+    }
+}
+
+fn create_dir(path: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(path).map_err(|source| Error::CreateDir {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |key| {
+            vars.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| OsString::from(v))
+        }
+    }
+
+    #[test]
+    fn uses_xdg_variables_when_absolute() {
+        let paths = AppPaths::resolve(env(&[
+            ("HOME", "/home/u"),
+            ("XDG_CONFIG_HOME", "/cfg"),
+            ("XDG_CACHE_HOME", "/cache"),
+        ]))
+        .unwrap();
+        assert_eq!(paths.config_dir, PathBuf::from("/cfg/neiro"));
+        assert_eq!(paths.cache_dir, PathBuf::from("/cache/neiro"));
+    }
+
+    #[test]
+    fn falls_back_to_home_and_ignores_relative_values() {
+        let paths = AppPaths::resolve(env(&[
+            ("HOME", "/home/u"),
+            ("XDG_CONFIG_HOME", "relative/dir"),
+            ("XDG_CACHE_HOME", ""),
+        ]))
+        .unwrap();
+        assert_eq!(paths.config_dir, PathBuf::from("/home/u/.config/neiro"));
+        assert_eq!(paths.cache_dir, PathBuf::from("/home/u/.cache/neiro"));
+    }
+
+    #[test]
+    fn errors_without_home() {
+        assert!(matches!(AppPaths::resolve(env(&[])), Err(Error::NoHome)));
+    }
+
+    #[test]
+    fn ensure_dirs_creates_both() {
+        let root = std::env::temp_dir().join(format!("neiro-paths-test-{}", std::process::id()));
+        let paths = AppPaths {
+            config_dir: root.join("config/neiro"),
+            cache_dir: root.join("cache/neiro"),
+        };
+        paths.ensure_dirs().unwrap();
+        assert!(paths.config_dir.is_dir());
+        assert!(paths.cache_dir.is_dir());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

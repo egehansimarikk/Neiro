@@ -1,0 +1,4 @@
+/target
+*.mo
+.idea/
+.vscode/

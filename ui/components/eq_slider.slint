@@ -1,0 +1,203 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations } from "@material";
+
+// Horizontal slider for arbitrary ranges (the stock Material Slider assumes minimum == 0).
+// Value is owned by the caller; `edited` reports values snapped to `step`.
+export component LevelSlider {
+    in property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    in property <string> label;
+    in property <bool> enabled: true;
+
+    callback edited(value: float);
+
+    property <float> range: root.maximum - root.minimum;
+    property <float> fraction: root.range > 0 ? clamp((root.value - root.minimum) / root.range, 0, 1) : 0;
+
+    min-width: 80px;
+    height: 32px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.set(root.value + root.step); }
+    accessible-action-decrement => { root.set(root.value - root.step); }
+
+    function set(v: float) {
+        root.edited(clamp(round(v / root.step) * root.step, root.minimum, root.maximum));
+    }
+
+    Rectangle {
+        opacity: root.enabled ? 1 : 0.38;
+
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: MaterialPalette.surface_container_highest;
+        }
+
+        Rectangle {
+            x: 0;
+            width: root.fraction * parent.width;
+            height: 6px;
+            border-radius: 3px;
+            background: MaterialPalette.primary;
+        }
+
+        Rectangle {
+            x: root.fraction * (parent.width - self.width);
+            width: 4px;
+            height: touch.has-hover || touch.pressed ? 24px : 18px;
+            border-radius: 2px;
+            background: MaterialPalette.primary;
+            animate height { duration: MaterialAnimations.standard_fast_duration; }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.set(root.minimum + clamp(self.mouse-x / root.width, 0, 1) * root.range);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set(root.minimum + clamp(self.mouse-x / root.width, 0, 1) * root.range);
+            }
+        }
+        scroll-event(event) => {
+            if event.delta-y > 0 {
+                root.set(root.value + root.step * 5);
+            } else if event.delta-y < 0 {
+                root.set(root.value - root.step * 5);
+            }
+            accept
+        }
+    }
+}
+
+// Vertical, bipolar gain slider (fill grows from the 0 dB line). Snaps to 0.5 dB.
+// Double-click resets to 0 dB. The value is owned by the caller: `edited` reports the new value.
+export component EqSlider {
+    in property <float> value;
+    in property <float> minimum: -12;
+    in property <float> maximum: 12;
+    in property <string> label;
+    in property <bool> enabled: true;
+
+    callback edited(value: float);
+
+    property <float> range: root.maximum - root.minimum;
+    property <length> track-height: track-area.height;
+    property <length> zero-y: (root.maximum / root.range) * root.track-height;
+    property <length> value-y: ((root.maximum - clamp(root.value, root.minimum, root.maximum)) / root.range) * root.track-height;
+
+    width: 44px;
+    min-height: 180px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 0.5;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.set(root.value + 0.5); }
+    accessible-action-decrement => { root.set(root.value - 0.5); }
+
+    function set(v: float) {
+        root.edited(clamp(round(v * 2) / 2, root.minimum, root.maximum));
+    }
+
+    function from-y(y: length) -> float {
+        root.maximum - clamp(y / root.track-height, 0, 1) * root.range
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+        opacity: root.enabled ? 1 : 0.38;
+
+        MaterialText {
+            text: (root.value > 0 ? "+" : "") + root.value.to-fixed(1);
+            style: MaterialTypography.label_small;
+            color: MaterialPalette.on_surface_variant;
+            horizontal-alignment: center;
+        }
+
+        track-area := Rectangle {
+            vertical-stretch: 1;
+
+            // Track
+            Rectangle {
+                width: 12px;
+                border-radius: 6px;
+                background: MaterialPalette.surface_container_highest;
+            }
+
+            // 0 dB tick
+            Rectangle {
+                y: root.zero-y - 1px;
+                width: 20px;
+                height: 2px;
+                background: MaterialPalette.outline;
+            }
+
+            // Fill from 0 dB to the value
+            Rectangle {
+                y: min(root.zero-y, root.value-y);
+                width: 12px;
+                height: abs(root.zero-y - root.value-y);
+                border-radius: 6px;
+                background: MaterialPalette.primary;
+            }
+
+            // Thumb
+            Rectangle {
+                y: root.value-y - self.height / 2;
+                width: 28px;
+                height: 6px;
+                border-radius: 3px;
+                background: MaterialPalette.primary;
+                drop-shadow-blur: touch.has-hover ? 6px : 0px;
+                drop-shadow-color: MaterialPalette.shadow.with-alpha(0.4);
+            }
+
+            touch := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: ns-resize;
+
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                        root.set(root.from-y(self.mouse-y));
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        root.set(root.from-y(self.mouse-y));
+                    }
+                }
+                double-clicked => { root.edited(0); }
+                scroll-event(event) => {
+                    if event.delta-y > 0 {
+                        root.set(root.value + 0.5);
+                    } else if event.delta-y < 0 {
+                        root.set(root.value - 0.5);
+                    }
+                    accept
+                }
+            }
+        }
+
+        MaterialText {
+            text: root.label;
+            style: MaterialTypography.label_medium;
+            color: MaterialPalette.on_surface;
+            horizontal-alignment: center;
+        }
+    }
+}

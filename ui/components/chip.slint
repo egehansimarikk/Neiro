@@ -1,0 +1,54 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, Icon } from "@material";
+import { AppIcons } from "../state.slint";
+
+// M3 filter chip whose selection is owned by the caller (the stock FilterChip toggles itself,
+// which breaks bindings to Rust-owned state).
+export component Chip {
+    in property <string> text;
+    in property <bool> selected;
+
+    callback clicked();
+
+    property <color> fg: root.selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+
+    height: 32px;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        border-radius: 8px;
+        border-width: root.selected ? 0px : 1px;
+        border-color: MaterialPalette.outline_variant;
+        background: root.selected ? MaterialPalette.secondary_container : transparent;
+        animate background { duration: MaterialAnimations.opacity_duration; }
+
+        StateLayerArea {
+            border_radius: 8px;
+            color: root.fg;
+            clicked => { root.clicked(); }
+
+            HorizontalLayout {
+                padding-left: root.selected ? 8px : 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                if root.selected: Icon {
+                    y: (parent.height - self.height) / 2;
+                    source: AppIcons.check;
+                    colorize: root.fg;
+                }
+
+                MaterialText {
+                    text: root.text;
+                    style: MaterialTypography.label_large;
+                    color: root.fg;
+                    vertical-alignment: center;
+                    overflow: clip;
+                }
+            }
+        }
+    }
+}

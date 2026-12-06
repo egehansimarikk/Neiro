@@ -1,0 +1,182 @@
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon } from "@material";
+import { AppState, PlayerState, AppIcons } from "../state.slint";
+import { SectionHeader } from "../components/shelf.slint";
+import { EqPanel } from "../components/eq_panel.slint";
+import { TelemetryChip } from "../components/player_bar.slint";
+
+component SettingsCard inherits Rectangle {
+    border-radius: 20px;
+    background: MaterialPalette.surface_container_low;
+    height: inner.preferred-height;
+
+    inner := VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        @children
+    }
+}
+
+component SettingRow {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> subtitle;
+
+    min-height: 56px;
+
+    HorizontalLayout {
+        spacing: 16px;
+
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: 24px;
+            source: root.icon;
+            colorize: MaterialPalette.on_surface_variant;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+
+            MaterialText {
+                text: root.title;
+                style: MaterialTypography.title_medium;
+                color: MaterialPalette.on_surface;
+            }
+
+            if root.subtitle != "": MaterialText {
+                text: root.subtitle;
+                style: MaterialTypography.body_small;
+                color: MaterialPalette.on_surface_variant;
+                wrap: word-wrap;
+            }
+        }
+
+        @children
+    }
+}
+
+export component AudioSettingsView {
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: page.preferred-height;
+
+        page := VerticalLayout {
+            width: parent.width;
+            padding: 24px;
+            padding-right: 32px;
+            spacing: 20px;
+
+            SectionHeader {
+                title: @tr("EQ & Audio");
+            }
+
+            SettingsCard {
+                EqPanel { }
+            }
+
+            SettingsCard {
+                MaterialText {
+                    text: @tr("Output");
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
+                SettingRow {
+                    icon: AppIcons.graphic-eq;
+                    title: @tr("Stream format");
+                    subtitle: PlayerState.telemetry-mock ? @tr("Placeholder values until the audio engine is connected") : "";
+
+                    VerticalLayout {
+                        alignment: center;
+                        TelemetryChip { }
+                    }
+                }
+
+                for device[i] in PlayerState.devices: StateLayerArea {
+                    height: 52px;
+                    border_radius: 12px;
+                    color: MaterialPalette.on_surface;
+                    accessible-role: button;
+                    accessible-label: device;
+                    clicked => { PlayerState.select-device(i); }
+
+                    Rectangle {
+                        border-radius: 12px;
+                        background: i == PlayerState.device-index ? MaterialPalette.secondary_container : transparent;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 16px;
+
+                        Icon {
+                            y: (parent.height - self.height) / 2;
+                            width: 24px;
+                            source: i == PlayerState.device-index ? AppIcons.check : AppIcons.speaker;
+                            colorize: i == PlayerState.device-index ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+                        }
+
+                        MaterialText {
+                            text: device;
+                            style: MaterialTypography.body_large;
+                            color: i == PlayerState.device-index ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            SettingsCard {
+                MaterialText {
+                    text: @tr("Appearance & language");
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
+                SettingRow {
+                    icon: AppIcons.contrast;
+                    title: @tr("Theme");
+
+                    VerticalLayout {
+                        alignment: center;
+                        SegmentedButton {
+                            items: [{ text: @tr("System") }, { text: @tr("Light") }, { text: @tr("Dark") }];
+                            current_index <=> AppState.theme-mode;
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.palette;
+                    title: @tr("Dynamic colour");
+                    subtitle: @tr("Tint the interface with colours from the current album art");
+
+                    VerticalLayout {
+                        alignment: center;
+                        Switch {
+                            checked <=> AppState.dynamic-color;
+                            checked_state_changed(on) => { AppState.dynamic-color-changed(on); }
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.translate;
+                    title: @tr("Language");
+
+                    VerticalLayout {
+                        alignment: center;
+                        SegmentedButton {
+                            items: [{ text: @tr("System") }, { text: "English" }, { text: "Türkçe" }];
+                            current_index <=> AppState.language;
+                            index_changed(i) => { AppState.language-changed(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

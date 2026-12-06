@@ -1,0 +1,162 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, IconButton, Icon } from "@material";
+import { AppIcons, Page } from "../state.slint";
+
+component RailItem {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> expanded;
+
+    callback clicked();
+
+    property <color> fg: root.selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface_variant;
+
+    height: root.expanded ? 56px : 68px;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    // Collapsed: M3 rail item (pill indicator above a small label).
+    if !root.expanded: VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 56px;
+                height: 32px;
+                border-radius: 16px;
+                background: root.selected ? MaterialPalette.secondary_container : transparent;
+                animate background { duration: MaterialAnimations.opacity_duration; }
+
+                StateLayerArea {
+                    border_radius: 16px;
+                    color: root.fg;
+                    tooltip: root.text;
+                    clicked => { root.clicked(); }
+
+                    Icon {
+                        width: 24px;
+                        source: root.icon;
+                        colorize: root.fg;
+                    }
+                }
+            }
+        }
+
+        MaterialText {
+            text: root.text;
+            style: MaterialTypography.label_medium;
+            color: root.selected ? MaterialPalette.on_surface : MaterialPalette.on_surface_variant;
+            horizontal-alignment: center;
+        }
+    }
+
+    // Expanded: full-width pill with icon and label side by side.
+    if root.expanded: Rectangle {
+        border-radius: 28px;
+        background: root.selected ? MaterialPalette.secondary_container : transparent;
+        animate background { duration: MaterialAnimations.opacity_duration; }
+
+        StateLayerArea {
+            border_radius: 28px;
+            color: root.fg;
+            clicked => { root.clicked(); }
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 24px;
+                spacing: 12px;
+
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    width: 24px;
+                    source: root.icon;
+                    colorize: root.fg;
+                }
+
+                MaterialText {
+                    text: root.text;
+                    style: MaterialTypography.label_large;
+                    color: root.fg;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Collapsible Material 3 navigation rail (collapsed 88px ↔ expanded 232px).
+export component NavRail inherits Rectangle {
+    in-out property <bool> expanded;
+    in-out property <Page> page;
+
+    width: root.expanded ? 232px : 88px;
+    background: MaterialPalette.surface_container_low;
+    clip: true;
+    accessible-role: tab-list;
+    animate width { duration: MaterialAnimations.emphasized_decelerate_duration; easing: MaterialAnimations.emphasized_easing; }
+
+    VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 16px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 4px;
+
+        HorizontalLayout {
+            height: 56px;
+            padding-left: 8px;
+            spacing: 8px;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: root.expanded ? AppIcons.menu-open : AppIcons.menu;
+                    tooltip: root.expanded ? @tr("Collapse navigation") : @tr("Expand navigation");
+                    clicked => { root.expanded = !root.expanded; }
+                }
+            }
+
+            if root.expanded: VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+
+                MaterialText {
+                    text: "Neiro";
+                    style: MaterialTypography.title_large;
+                    font-weight: 800;
+                    color: MaterialPalette.primary;
+                }
+
+                MaterialText {
+                    text: "音色";
+                    style: MaterialTypography.label_small;
+                    color: MaterialPalette.on_surface_variant;
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+
+        for item in [
+            { icon: AppIcons.home, text: @tr("Home"), page: Page.home },
+            { icon: AppIcons.explore, text: @tr("Explore"), page: Page.explore },
+            { icon: AppIcons.library, text: @tr("Library"), page: Page.library },
+            { icon: AppIcons.tune, text: @tr("EQ & Audio"), page: Page.audio },
+        ]: RailItem {
+            icon: item.icon;
+            text: item.text;
+            selected: root.page == item.page;
+            expanded: root.expanded;
+            clicked => { root.page = item.page; }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+    }
+}

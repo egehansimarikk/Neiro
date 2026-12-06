@@ -1,0 +1,216 @@
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, TextField } from "@material";
+import { AppState, PlayerState, AppIcons, SearchFilter } from "../state.slint";
+import { Chip } from "../components/chip.slint";
+import { Shelf, SectionHeader, CardGrid } from "../components/shelf.slint";
+import { TrackRow } from "../components/track_row.slint";
+
+component MoodTile inherits Rectangle {
+    in property <string> text;
+    in property <color> accent;
+
+    callback clicked();
+
+    height: 56px;
+    border-radius: 12px;
+    background: MaterialPalette.surface_container_high;
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        x: 0;
+        width: 6px;
+        background: root.accent;
+    }
+
+    MaterialText {
+        x: 20px;
+        text: root.text;
+        style: MaterialTypography.title_small;
+        color: MaterialPalette.on_surface;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    states [
+        hover when touch.has-hover: {
+            background: MaterialPalette.surface_container_highest;
+        }
+    ]
+}
+
+export component ExploreView {
+    property <bool> searching: AppState.search-query != "";
+    property <bool> show-songs: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.songs;
+    property <bool> show-albums: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.albums;
+    property <bool> show-artists: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.artists;
+    property <bool> no-results: AppState.song-results.length == 0 && AppState.album-results.length == 0 && AppState.artist-results.length == 0;
+    property <int> mood-columns: max(2, floor(root.width / 220px));
+
+    function set-filter(f: SearchFilter) {
+        AppState.search-filter = f;
+        AppState.search-changed(AppState.search-query, f);
+    }
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: page.preferred-height;
+
+        page := VerticalLayout {
+            width: parent.width;
+            padding: 24px;
+            padding-right: 32px;
+            spacing: 16px;
+
+            search := TextField {
+                leading_icon: AppIcons.search;
+                trailing_icon: root.searching ? AppIcons.close : AppIcons.search;
+                placeholder_text: @tr("Search songs, albums, artists");
+                text <=> AppState.search-query;
+                edited(text) => { AppState.search-changed(text, AppState.search-filter); }
+                trailing_icon_clicked => {
+                    AppState.search-query = "";
+                    AppState.search-changed("", AppState.search-filter);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Chip {
+                    text: @tr("All");
+                    selected: AppState.search-filter == SearchFilter.all;
+                    clicked => { root.set-filter(SearchFilter.all); }
+                }
+
+                Chip {
+                    text: @tr("Songs");
+                    selected: AppState.search-filter == SearchFilter.songs;
+                    clicked => { root.set-filter(SearchFilter.songs); }
+                }
+
+                Chip {
+                    text: @tr("Albums");
+                    selected: AppState.search-filter == SearchFilter.albums;
+                    clicked => { root.set-filter(SearchFilter.albums); }
+                }
+
+                Chip {
+                    text: @tr("Artists");
+                    selected: AppState.search-filter == SearchFilter.artists;
+                    clicked => { root.set-filter(SearchFilter.artists); }
+                }
+            }
+
+            // ── Browse (empty query) ─────────────────────────────────────────
+            if !root.searching: VerticalLayout {
+                spacing: 16px;
+
+                SectionHeader {
+                    title: @tr("Moods & genres");
+                }
+
+                mood-grid := Rectangle {
+                    property <[{text: string, accent: color}]> moods: [
+                        { text: @tr("Chill"), accent: #6fb7a8 },
+                        { text: @tr("Focus"), accent: #8c9eff },
+                        { text: @tr("Workout"), accent: #ff8a65 },
+                        { text: @tr("Party"), accent: #f06292 },
+                        { text: @tr("Sleep"), accent: #7986cb },
+                        { text: @tr("Romance"), accent: #e57373 },
+                        { text: @tr("Commute"), accent: #ffd54f },
+                        { text: @tr("Energy boost"), accent: #aed581 },
+                        { text: @tr("Anatolian rock"), accent: #ffb74d },
+                        { text: @tr("Jazz"), accent: #4db6ac },
+                        { text: @tr("Electronic"), accent: #9575cd },
+                        { text: @tr("Classical"), accent: #a1887f },
+                    ];
+                    property <length> cell-width: (self.width - (root.mood-columns - 1) * 12px) / root.mood-columns;
+
+                    height: ceil(self.moods.length / root.mood-columns) * 68px;
+
+                    for mood[i] in mood-grid.moods: MoodTile {
+                        x: mod(i, root.mood-columns) * (mood-grid.cell-width + 12px);
+                        y: floor(i / root.mood-columns) * 68px;
+                        width: mood-grid.cell-width;
+                        text: mood.text;
+                        accent: mood.accent;
+                        clicked => {
+                            AppState.search-query = mood.text;
+                            AppState.search-changed(mood.text, AppState.search-filter);
+                        }
+                    }
+                }
+
+                Shelf {
+                    title: @tr("New releases");
+                    cards: AppState.new-releases;
+                    card-clicked(card) => { AppState.play-collection(card.id, false); }
+                    card-play(card) => { AppState.play-collection(card.id, false); }
+                }
+            }
+
+            // ── Results ──────────────────────────────────────────────────────
+            if root.searching && root.no-results: MaterialText {
+                height: 120px;
+                text: @tr("No results for “{}”", AppState.search-query);
+                style: MaterialTypography.title_medium;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.searching && root.show-songs && AppState.song-results.length > 0: VerticalLayout {
+                spacing: 4px;
+
+                SectionHeader {
+                    title: @tr("Songs");
+                }
+
+                for track in AppState.song-results: TrackRow {
+                    track: track;
+                    is-current: PlayerState.has-track && PlayerState.current.id == track.id;
+                    playing: PlayerState.playing;
+                    clicked => { AppState.play-track(track.id); }
+                    like-clicked => { AppState.toggle-like(track.id); }
+                }
+            }
+
+            if root.searching && root.show-albums && AppState.album-results.length > 0: VerticalLayout {
+                spacing: 4px;
+
+                SectionHeader {
+                    title: @tr("Albums");
+                }
+
+                CardGrid {
+                    cards: AppState.album-results;
+                    card-clicked(card) => { AppState.play-collection(card.id, false); }
+                    card-play(card) => { AppState.play-collection(card.id, false); }
+                }
+            }
+
+            if root.searching && root.show-artists && AppState.artist-results.length > 0: VerticalLayout {
+                spacing: 4px;
+
+                SectionHeader {
+                    title: @tr("Artists");
+                }
+
+                CardGrid {
+                    card-size: 152px;
+                    cards: AppState.artist-results;
+                    card-clicked(card) => { AppState.play-collection(card.id, false); }
+                    card-play(card) => { AppState.play-collection(card.id, false); }
+                }
+            }
+        }
+    }
+}

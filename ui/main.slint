@@ -1,0 +1,92 @@
+import { MaterialWindow, MaterialPalette, MaterialAnimations } from "@material";
+import { Palette } from "std-widgets.slint";
+import { AppState, PlayerState, EqState, Page } from "state.slint";
+import { NavRail } from "components/nav_rail.slint";
+import { PlayerBar } from "components/player_bar.slint";
+import { SideDrawer } from "components/side_drawer.slint";
+import { HomeView } from "views/home.slint";
+import { ExploreView } from "views/explore.slint";
+import { LibraryView } from "views/library.slint";
+import { AudioSettingsView } from "views/audio_settings.slint";
+
+// Re-exported so Rust can read/write them.
+export { AppState, PlayerState, EqState }
+export { TrackData, CardData, CardKind, LyricLine, EqBand, Page, SearchFilter } from "state.slint";
+export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
+
+export component AppWindow inherits MaterialWindow {
+    title: "Neiro";
+    preferred-width: 1360px;
+    preferred-height: 860px;
+    min-width: 960px;
+    min-height: 620px;
+
+    property <int> theme-mode: AppState.theme-mode;
+
+    function apply-theme-mode() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    init => {
+        root.apply-theme-mode();
+        keys.focus();
+    }
+
+    changed theme-mode => { root.apply-theme-mode(); }
+
+    // Global shortcuts. Text fields keep focus-local keys (they accept Space themselves).
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " {
+                PlayerState.toggle-play();
+                return accept;
+            }
+            if event.modifiers.control && event.text == Key.RightArrow {
+                PlayerState.next();
+                return accept;
+            }
+            if event.modifiers.control && event.text == Key.LeftArrow {
+                PlayerState.previous();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                NavRail {
+                    expanded <=> AppState.rail-expanded;
+                    page <=> AppState.page;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: MaterialPalette.surface;
+
+                    if AppState.page == Page.home: HomeView {
+                        width: 100%;
+                        height: 100%;
+                    }
+                    if AppState.page == Page.explore: ExploreView {
+                        width: 100%;
+                        height: 100%;
+                    }
+                    if AppState.page == Page.library: LibraryView {
+                        width: 100%;
+                        height: 100%;
+                    }
+                    if AppState.page == Page.audio: AudioSettingsView {
+                        width: 100%;
+                        height: 100%;
+                    }
+                }
+
+                SideDrawer { }
+            }
+
+            PlayerBar { }
+        }
+    }
+}

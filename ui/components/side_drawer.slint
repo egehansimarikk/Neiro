@@ -1,0 +1,244 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, IconButton, TabBar, ScrollView, StateLayerArea } from "@material";
+import { AppState, PlayerState, AppIcons } from "../state.slint";
+import { Cover } from "cover.slint";
+import { TrackRow } from "track_row.slint";
+import { EqPanel } from "eq_panel.slint";
+
+component NowPlayingTab {
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: layout.preferred-height;
+
+        layout := VerticalLayout {
+            width: parent.width;
+            padding: 16px;
+            spacing: 16px;
+
+            Cover {
+                height: self.width;
+                radius: 20px;
+                source: PlayerState.current.cover;
+                background: MaterialPalette.surface_container_highest;
+                drop-shadow-blur: 32px;
+                drop-shadow-offset-y: 12px;
+                drop-shadow-color: MaterialPalette.shadow.with-alpha(0.35);
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+
+                MaterialText {
+                    text: PlayerState.has-track ? PlayerState.current.title : @tr("Nothing playing");
+                    style: MaterialTypography.headline_small;
+                    font-weight: 700;
+                    color: MaterialPalette.on_surface;
+                    wrap: word-wrap;
+                }
+
+                MaterialText {
+                    text: PlayerState.current.artist;
+                    style: MaterialTypography.title_medium;
+                    color: MaterialPalette.primary;
+                }
+
+                MaterialText {
+                    text: PlayerState.current.album;
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_surface_variant;
+                }
+            }
+
+            if PlayerState.lyric-index >= 0 && PlayerState.lyric-index < PlayerState.lyrics.length: Rectangle {
+                border-radius: 16px;
+                background: MaterialPalette.secondary_container;
+                height: lyric-preview.preferred-height;
+
+                lyric-preview := VerticalLayout {
+                    padding: 16px;
+                    spacing: 4px;
+
+                    MaterialText {
+                        text: @tr("Lyrics");
+                        style: MaterialTypography.label_medium;
+                        color: MaterialPalette.on_secondary_container.with-alpha(0.7);
+                    }
+
+                    MaterialText {
+                        text: PlayerState.lyrics[PlayerState.lyric-index].text;
+                        style: MaterialTypography.title_medium;
+                        color: MaterialPalette.on_secondary_container;
+                        wrap: word-wrap;
+                    }
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { AppState.side-tab = 1; }
+                }
+            }
+        }
+    }
+}
+
+component LyricsTab {
+    property <length> line-height: 64px;
+    property <int> current: PlayerState.lyric-index;
+
+    // Keep the active line near the vertical centre.
+    changed current => {
+        scroll.content_y = -clamp(root.current * root.line-height - (scroll.visible_height - root.line-height) / 2,
+            0, max(0px, scroll.content_height - scroll.visible_height));
+    }
+
+    if PlayerState.lyrics.length == 0: MaterialText {
+        text: @tr("No synced lyrics for this track.");
+        style: MaterialTypography.body_large;
+        color: MaterialPalette.on_surface_variant;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    scroll := ScrollView {
+        width: 100%;
+        height: 100%;
+        visible: PlayerState.lyrics.length > 0;
+        content_height: PlayerState.lyrics.length * root.line-height + 32px;
+
+        for line[i] in PlayerState.lyrics: StateLayerArea {
+            x: 8px;
+            y: 16px + i * root.line-height;
+            width: parent.width - 16px;
+            height: root.line-height;
+            border_radius: 12px;
+            color: MaterialPalette.on_surface;
+            accessible-role: button;
+            accessible-label: line.text;
+            clicked => { PlayerState.seek(line.time); }
+
+            MaterialText {
+                x: 12px;
+                width: parent.width - 24px;
+                text: line.text;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: center;
+                style: i == root.current ? MaterialTypography.title_large : MaterialTypography.title_medium;
+                font-weight: i == root.current ? 800 : 500;
+                color: i == root.current ? MaterialPalette.primary : i < root.current ? MaterialPalette.on_surface_variant.with-alpha(0.55) : MaterialPalette.on_surface_variant;
+                animate color { duration: MaterialAnimations.opacity_duration; }
+            }
+        }
+    }
+}
+
+component QueueTab {
+    VerticalLayout {
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 16px;
+
+            MaterialText {
+                text: @tr("Up next");
+                style: MaterialTypography.title_small;
+                color: MaterialPalette.on_surface_variant;
+                vertical-alignment: center;
+            }
+        }
+
+        ScrollView {
+            content_height: PlayerState.queue.length * 60px + 8px;
+
+            for track[i] in PlayerState.queue: TrackRow {
+                x: 8px;
+                y: i * 60px;
+                width: parent.width - 16px;
+                height: 56px;
+                compact: true;
+                show-album: false;
+                track: track;
+                is-current: i == PlayerState.queue-index;
+                playing: PlayerState.playing;
+                clicked => { PlayerState.play-queue-index(i); }
+                like-clicked => { AppState.toggle-like(track.id); }
+            }
+        }
+    }
+}
+
+component EqTab {
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: eq.preferred-height + 32px;
+
+        eq := EqPanel {
+            x: 16px;
+            y: 16px;
+            width: parent.width - 32px;
+            compact: true;
+        }
+    }
+}
+
+// Right-hand drawer: Now playing / Lyrics / Queue / Equalizer. Slides open from 0 to 380px.
+export component SideDrawer inherits Rectangle {
+    property <bool> open: AppState.side-open;
+
+    width: root.open ? 380px : 0px;
+    clip: true;
+    background: MaterialPalette.surface_container_low;
+    animate width { duration: MaterialAnimations.emphasized_decelerate_duration; easing: MaterialAnimations.emphasized_easing; }
+
+    VerticalLayout {
+        // Fixed inner width so content does not reflow while the drawer animates.
+        width: 380px;
+        x: 0;
+
+        HorizontalLayout {
+            padding-right: 4px;
+
+            TabBar {
+                horizontal-stretch: 1;
+                items: [
+                    { text: @tr("Playing") },
+                    { text: @tr("Lyrics") },
+                    { text: @tr("Queue") },
+                    { text: @tr("EQ") },
+                ];
+                current_index <=> AppState.side-tab;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: AppIcons.close;
+                    tooltip: @tr("Close panel");
+                    clicked => { AppState.side-open = false; }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            if AppState.side-tab == 0: NowPlayingTab {
+                width: 100%;
+                height: 100%;
+            }
+            if AppState.side-tab == 1: LyricsTab {
+                width: 100%;
+                height: 100%;
+            }
+            if AppState.side-tab == 2: QueueTab {
+                width: 100%;
+                height: 100%;
+            }
+            if AppState.side-tab == 3: EqTab {
+                width: 100%;
+                height: 100%;
+            }
+        }
+    }
+}

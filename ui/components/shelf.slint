@@ -1,0 +1,91 @@
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView } from "@material";
+import { CardData } from "../state.slint";
+import { MediaCard } from "media_card.slint";
+
+export component SectionHeader {
+    in property <string> title;
+    in property <string> overline;
+
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 4px;
+        spacing: 2px;
+
+        if root.overline != "": MaterialText {
+            text: root.overline;
+            style: MaterialTypography.label_medium;
+            color: MaterialPalette.on_surface_variant;
+        }
+
+        MaterialText {
+            text: root.title;
+            style: MaterialTypography.headline_small;
+            color: MaterialPalette.on_surface;
+            font-weight: 700;
+        }
+    }
+}
+
+// A titled, horizontally scrolling row of cards.
+export component Shelf {
+    in property <string> title;
+    in property <string> overline;
+    in property <[CardData]> cards;
+    in property <length> card-size: 168px;
+
+    callback card-clicked(card: CardData);
+    callback card-play(card: CardData);
+
+    VerticalLayout {
+        spacing: 4px;
+
+        SectionHeader {
+            title: root.title;
+            overline: root.overline;
+        }
+
+        ScrollView {
+            height: root.card-size + 64px;
+            vertical_scrollbar_policy: always_off;
+            content_width: row.preferred-width;
+            content_height: self.visible_height;
+
+            row := HorizontalLayout {
+                spacing: 8px;
+                height: root.card-size + 56px;
+
+                for card in root.cards: MediaCard {
+                    card: card;
+                    size: root.card-size;
+                    clicked => { root.card-clicked(card); }
+                    play-clicked => { root.card-play(card); }
+                }
+            }
+        }
+    }
+}
+
+// Wrapping grid of cards; columns follow the available width.
+export component CardGrid {
+    in property <[CardData]> cards;
+    in property <length> card-size: 168px;
+    in property <length> gap: 8px;
+
+    callback card-clicked(card: CardData);
+    callback card-play(card: CardData);
+
+    property <length> cell-height: root.card-size + 56px;
+    property <int> columns: max(1, floor((root.width + root.gap) / (root.card-size + root.gap)));
+
+    min-width: root.card-size;
+    height: ceil(root.cards.length / root.columns) * (root.cell-height + root.gap);
+
+    for card[i] in root.cards: MediaCard {
+        x: mod(i, root.columns) * (root.card-size + root.gap);
+        y: floor(i / root.columns) * (root.cell-height + root.gap);
+        card: card;
+        size: root.card-size;
+        clicked => { root.card-clicked(card); }
+        play-clicked => { root.card-play(card); }
+    }
+}
