@@ -1,6 +1,7 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon } from "@material";
 import { AppState, PlayerState, AppIcons } from "../state.slint";
 import { SectionHeader } from "../components/shelf.slint";
+import { LevelSlider } from "../components/eq_slider.slint";
 import { EqPanel } from "../components/eq_panel.slint";
 import { TelemetryChip } from "../components/player_bar.slint";
 
@@ -86,11 +87,43 @@ export component AudioSettingsView {
                 SettingRow {
                     icon: AppIcons.graphic-eq;
                     title: @tr("Stream format");
-                    subtitle: PlayerState.telemetry-mock ? @tr("Placeholder values until the audio engine is connected") : "";
+                    subtitle: PlayerState.telemetry-mock ? @tr("Generated placeholder audio until YouTube Music is connected") : PlayerState.output-text;
 
                     VerticalLayout {
                         alignment: center;
                         TelemetryChip { }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.speaker;
+                    title: @tr("Buffer");
+                    subtitle: @tr("{0} ms buffered · {1} underruns", PlayerState.buffer-ms, PlayerState.underruns);
+                }
+
+                SettingRow {
+                    icon: AppIcons.playlist-play;
+                    title: @tr("Crossfade");
+                    subtitle: @tr("Blend the end of a song into the next one");
+
+                    LevelSlider {
+                        width: 160px;
+                        y: (parent.height - self.height) / 2;
+                        label: @tr("Crossfade");
+                        minimum: 0;
+                        maximum: 12;
+                        step: 1;
+                        value: PlayerState.crossfade;
+                        edited(v) => { PlayerState.set-crossfade(v); }
+                    }
+
+                    MaterialText {
+                        width: 56px;
+                        text: PlayerState.crossfade < 0.5 ? @tr("Off") : @tr("{0} s", round(PlayerState.crossfade));
+                        style: MaterialTypography.label_large;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
                     }
                 }
 
@@ -120,7 +153,7 @@ export component AudioSettingsView {
                         }
 
                         MaterialText {
-                            text: device;
+                            text: device == "" ? @tr("System default") : device;
                             style: MaterialTypography.body_large;
                             color: i == PlayerState.device-index ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
                             vertical-alignment: center;

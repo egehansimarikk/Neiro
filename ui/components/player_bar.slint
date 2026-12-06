@@ -55,7 +55,7 @@ component DeviceMenu inherits PopupWindow {
                     }
 
                     MaterialText {
-                        text: device;
+                        text: device == "" ? @tr("System default") : device;
                         style: MaterialTypography.body_large;
                         color: MaterialPalette.on_surface;
                         vertical-alignment: center;
@@ -66,14 +66,18 @@ component DeviceMenu inherits PopupWindow {
     }
 }
 
-// Small "48 kHz · Opus 160 kbps" chip. Marked "Demo" while the values are placeholders.
-export component TelemetryChip inherits Rectangle {
+// Small "48 kHz · Opus 160 kbps" chip. Marked "Demo" while the audio is generated placeholder audio.
+// Use `TelemetryChip`, not this: a Text's preferred width is measured once and not re-measured when
+// its text changes later (Slint 1.19), so the chip is recreated for every new text (see below).
+component TelemetryPill inherits Rectangle {
+    in property <string> label;
+
     height: 24px;
+    width: layout.preferred-width;
     border-radius: 12px;
     background: MaterialPalette.surface_container_highest;
-    width: layout.preferred-width;
     accessible-role: text;
-    accessible-label: PlayerState.sample-rate-text + " " + PlayerState.codec-text;
+    accessible-label: root.label;
 
     layout := HorizontalLayout {
         padding-left: 10px;
@@ -81,11 +85,10 @@ export component TelemetryChip inherits Rectangle {
         spacing: 6px;
 
         MaterialText {
-            text: PlayerState.sample-rate-text + " · " + PlayerState.codec-text;
+            text: root.label;
             style: MaterialTypography.label_small;
             color: MaterialPalette.on_surface_variant;
             vertical-alignment: center;
-            overflow: clip;
         }
 
         if PlayerState.telemetry-mock: MaterialText {
@@ -93,8 +96,24 @@ export component TelemetryChip inherits Rectangle {
             style: MaterialTypography.label_small;
             color: MaterialPalette.tertiary;
             vertical-alignment: center;
-            overflow: clip;
         }
+    }
+}
+
+export component TelemetryChip {
+    in property <string> text: PlayerState.sample-rate-text + " · " + PlayerState.codec-text;
+    property <bool> mock: PlayerState.telemetry-mock;
+
+    // A one-element model of the text (and the mock flag, which changes the width too): when
+    // either changes, the repeater builds a fresh pill that measures the new text.
+    width: pill-width;
+    height: 24px;
+    property <length> pill-width;
+
+    for t in [root.mock ? root.text + " " : root.text]: pill := TelemetryPill {
+        x: 0;
+        label: root.text;
+        init => { root.pill-width = self.width; }
     }
 }
 
@@ -303,7 +322,10 @@ export component PlayerBar inherits Rectangle {
                     device-button := IconButton {
                         icon: AppIcons.speaker;
                         tooltip: @tr("Output device");
-                        clicked => { device-menu.show(); }
+                        clicked => {
+                            PlayerState.refresh-devices();
+                            device-menu.show();
+                        }
                     }
                 }
 

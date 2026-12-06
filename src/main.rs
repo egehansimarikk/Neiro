@@ -20,5 +20,10 @@ fn main() -> anyhow::Result<()> {
     paths.ensure_dirs()?;
     tracing::info!(config = %paths.config_dir.display(), cache = %paths.cache_dir.display(), "starting Neiro");
 
-    app::run()
+    // `neiro [FILE|URL]...` queues local files or HTTP(S) streams and starts playing.
+    let open = std::env::args()
+        .skip(1)
+        .map(|arg| audio::Source::from_arg(&arg))
+        .collect();
+    app::run(open)
 }

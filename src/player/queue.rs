@@ -70,10 +70,6 @@ impl<T> PlayQueue<T> {
         self.rebuild_order(start);
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }
@@ -127,6 +123,26 @@ impl<T> PlayQueue<T> {
             return None;
         }
         self.current()
+    }
+
+    /// The play-order position `advance(true)` would move to, without moving. Used to preload
+    /// the follow-up track for gapless playback and crossfades.
+    pub fn peek_auto_next(&self) -> Option<usize> {
+        let cursor = self.cursor?;
+        if self.repeat == RepeatMode::One {
+            Some(cursor)
+        } else if cursor + 1 < self.order.len() {
+            Some(cursor + 1)
+        } else if self.repeat == RepeatMode::All {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// The item at a play-order position.
+    pub fn at(&self, position: usize) -> Option<&T> {
+        self.order.get(position).and_then(|&i| self.items.get(i))
     }
 
     /// Step back one item (wraps around only with repeat on).
@@ -183,6 +199,25 @@ impl<T> PlayQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peeks_at_what_plays_next_automatically() {
+        let mut q = PlayQueue::new(5);
+        q.replace(vec!['a', 'b', 'c'], 1);
+        assert_eq!(q.peek_auto_next(), Some(2));
+        assert_eq!(q.at(2), Some(&'c'));
+        q.jump_to(2);
+        assert_eq!(q.peek_auto_next(), None);
+        q.set_repeat(RepeatMode::All);
+        assert_eq!(q.peek_auto_next(), Some(0));
+        q.set_repeat(RepeatMode::One);
+        assert_eq!(q.peek_auto_next(), Some(2));
+        // Peeking agrees with advancing.
+        q.set_repeat(RepeatMode::All);
+        let peeked = q.peek_auto_next();
+        q.advance(true);
+        assert_eq!(q.position(), peeked);
+    }
 
     fn queue(n: usize) -> PlayQueue<usize> {
         let mut q = PlayQueue::new(42);
@@ -242,7 +277,7 @@ mod tests {
     fn empty_queue_is_inert() {
         let mut q: PlayQueue<u8> = PlayQueue::default();
         q.replace(Vec::new(), 3);
-        assert!(q.is_empty());
+        assert_eq!(q.current(), None);
         assert_eq!(q.advance(false), None);
         assert_eq!(q.previous(), None);
         assert_eq!(q.jump_to(0), None);

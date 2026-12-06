@@ -12,7 +12,7 @@ pub const APP_DIR: &str = "neiro";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
-    /// `$XDG_CONFIG_HOME/neiro`: settings, EQ presets, cookies, database.
+    /// `$XDG_CONFIG_HOME/neiro`: settings, EQ presets, OAuth tokens, database.
     pub config_dir: PathBuf,
     /// `$XDG_CACHE_HOME/neiro`: audio, artwork and player-script caches.
     pub cache_dir: PathBuf,

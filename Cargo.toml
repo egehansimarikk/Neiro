@@ -21,6 +21,19 @@ slint = { version = "1.19.1", default-features = false, features = [
 # Material You: HCT colour science, quantizer + scorer for artwork seed colours.
 material-colors = { version = "0.5.0", features = ["quantize"] }
 
+# Audio engine (M2): demux/decode, Opus, DSP, lock-free ring buffer, PipeWire output.
+# Default features (MKV/WebM, Ogg, FLAC, WAV, PCM, Vorbis, tags, SIMD) + MP4/AAC + MP3.
+symphonia = { version = "0.6.1", features = ["isomp4", "aac", "mp3"] }
+opus-decoder = "0.1.1"
+cpal = { version = "0.18.2", features = ["pipewire"] }
+rtrb = "0.4.1"
+crossbeam = "0.8.5"
+biquad = "0.6.0"
+rubato = "5.1.0"
+audioadapter-buffers = "5.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "net", "time"] }
+
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"

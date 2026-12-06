@@ -1,5 +1,6 @@
-//! UI controller. Lives on the UI thread only: owns the window handle, the (mock) catalogue and
-//! playback, EQ settings and theming, and keeps the Slint globals in sync with them.
+//! UI controller. Lives on the UI thread only: owns the window handle, the (mock) catalogue, the
+//! play queue and the audio engine handle, EQ settings and theming, and keeps the Slint globals in
+//! sync with them.
 
 use std::{
     cell::RefCell,
@@ -12,44 +13,56 @@ use anyhow::Context as _;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::{
-    audio::eq::{BAND_COUNT, BAND_LABELS, EqSettings, MAX_GAIN_DB, MIN_GAIN_DB, Preset},
+    audio::{
+        DeviceInfo, Engine, EngineEvent, OutputInfo, Source, TrackInfo,
+        eq::{BAND_COUNT, BAND_LABELS, EqSettings, MAX_GAIN_DB, MIN_GAIN_DB, Preset},
+    },
+    player::PlayQueue,
     ui::{
         self, AppState, AppWindow, CardData, CardKind, EqBand, EqState, LyricLine, PlayerState,
         SearchFilter, TrackData,
         mock::{Catalog, Collection, CollectionKind},
-        player_mock::{MockPlayback, TickEvent},
         theme::ThemeEngine,
     },
 };
 
-/// Position updates per second while playing.
+/// UI refresh rate for position, events and telemetry.
 const TICK: Duration = Duration::from_millis(100);
 const WAVEFORM_BARS: usize = 96;
+/// Bar height for tracks without a precomputed waveform (opened files and URLs).
+const FLAT_WAVEFORM: f32 = 0.35;
 const QUICK_PICKS: usize = 12;
+/// Going "previous" later than this restarts the current track instead.
+const RESTART_THRESHOLD_SECS: f64 = 3.0;
+const DEFAULT_VOLUME: f32 = 0.7;
 /// Settings → Language: 0 = system, 1 = English, 2 = Türkçe.
 const LANGUAGES: [&str; 2] = ["en", "tr"];
-/// Placeholder outputs until the cpal engine enumerates real devices (M2).
-const MOCK_DEVICES: [&str; 3] = [
-    "Default output (PipeWire)",
-    "Built-in Audio Analog Stereo",
-    "USB DAC",
-];
 
 /// Wayland `app_id` / X11 WM_CLASS; matches `io.github.egehansimarikk.neiro.desktop`.
 const APP_ID: &str = "io.github.egehansimarikk.neiro";
 
-pub fn run() -> anyhow::Result<()> {
+/// `open` are files / URLs from the command line: they are queued and start playing.
+pub fn run(open: Vec<Source>) -> anyhow::Result<()> {
+    // HTTP streaming runs here; the UI thread never waits on it.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("neiro-io")
+        .enable_all()
+        .build()
+        .context("could not start the I/O runtime")?;
+    let engine = Engine::start(runtime.handle().clone()).context("could not start audio")?;
+
     let window = AppWindow::new().context("failed to create the main window")?;
     // Needs the platform (created with the first window) and must happen before the window is shown.
     slint::set_xdg_app_id(APP_ID).context("could not set the Wayland app id")?;
-    let controller = Controller::new(&window);
-    let controller = Rc::new(RefCell::new(controller));
+    let controller = Rc::new(RefCell::new(Controller::new(&window, engine, open)));
 
     controller.borrow().init_ui(&window);
     wire_callbacks(&window, &controller);
     apply_language(0);
+    controller.borrow_mut().autoplay();
 
-    // Drive the mock playback clock. Kept alive until `run` returns.
+    // Drive position, engine events and telemetry. Kept alive until `run` returns.
     let ticker = Timer::default();
     {
         let controller = Rc::clone(&controller);
@@ -61,46 +74,102 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     window.run().context("the UI event loop failed")?;
+
+    // Release the callbacks' references so the engine shuts down before the I/O runtime.
+    drop(ticker);
+    drop(window);
+    drop(controller);
+    drop(runtime);
     Ok(())
+}
+
+/// A file or URL opened from the command line.
+struct External {
+    source: Source,
+    title: String,
+    artist: String,
+    duration: Option<f64>,
 }
 
 struct Controller {
     window: slint::Weak<AppWindow>,
     catalog: Catalog,
     images: HashMap<String, Image>,
-    playback: MockPlayback,
+    /// Indices `0..catalog.tracks.len()` are catalogue tracks, the rest index `externals`.
+    externals: Vec<External>,
+    queue: PlayQueue<usize>,
+    engine: Engine,
+    playing: bool,
+    /// The queue ran out (or nothing was loaded yet): play starts the current track again.
+    ended: bool,
+    position: f64,
+    next_token: u64,
+    current_token: Option<u64>,
+    /// Follow-up tracks handed to the engine: token → (play position, item).
+    pending_next: HashMap<u64, (usize, usize)>,
+    infos: HashMap<u64, TrackInfo>,
+    /// Consecutive tracks that failed to open; stops skipping after a full lap of the queue.
+    failures: usize,
+    output: Option<OutputInfo>,
+    devices: Vec<DeviceInfo>,
+    device: Option<String>,
+    volume: f32,
+    muted: bool,
     eq: EqSettings,
     liked: HashSet<usize>,
     theme: ThemeEngine,
     dynamic_color: bool,
     query: String,
     filter: SearchFilter,
-    last_tick: Instant,
+    started: Instant,
 }
 
 impl Controller {
-    fn new(window: &AppWindow) -> Self {
+    fn new(window: &AppWindow, engine: Engine, open: Vec<Source>) -> Self {
         let catalog = Catalog::generate();
         let images = catalog_images(&catalog);
-        let durations = catalog.tracks.iter().map(|t| t.duration_secs).collect();
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
+        let externals = open
+            .into_iter()
+            .map(|source| External {
+                title: source.display_name(),
+                artist: String::new(),
+                duration: None,
+                source,
+            })
+            .collect();
         Self {
             window: window.as_weak(),
-            playback: MockPlayback::new(durations, seed),
+            queue: PlayQueue::new(seed),
+            engine,
+            playing: false,
+            ended: true,
+            position: 0.0,
+            next_token: 1,
+            current_token: None,
+            pending_next: HashMap::new(),
+            infos: HashMap::new(),
+            failures: 0,
+            output: None,
+            devices: Vec::new(),
+            device: None,
+            volume: DEFAULT_VOLUME,
+            muted: false,
             liked: [0, 2, 6, 9, 12]
                 .into_iter()
                 .filter(|&i| i < catalog.tracks.len())
                 .collect(),
             catalog,
             images,
+            externals,
             eq: EqSettings::default(),
             theme: ThemeEngine::new(window),
             dynamic_color: true,
             query: String::new(),
             filter: SearchFilter::All,
-            last_tick: Instant::now(),
+            started: Instant::now(),
         }
     }
 
@@ -108,9 +177,63 @@ impl Controller {
         self.window.upgrade()
     }
 
+    // ── Tracks: catalogue (mock) and opened files ───────────────────────────
+
+    fn external(&self, index: usize) -> Option<&External> {
+        index
+            .checked_sub(self.catalog.tracks.len())
+            .and_then(|i| self.externals.get(i))
+    }
+
+    fn track_index(&self, id: &str) -> Option<usize> {
+        if let Some(i) = id
+            .strip_prefix("ext:")
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            return (i < self.externals.len()).then_some(self.catalog.tracks.len() + i);
+        }
+        self.catalog.track_index(id)
+    }
+
+    fn source_of(&self, index: usize) -> Option<Source> {
+        if let Some(t) = self.catalog.tracks.get(index) {
+            // MOCK: catalogue tracks play generated audio until InnerTube (M3).
+            return Some(Source::Mock {
+                seed: index as u64,
+                duration_secs: f64::from(t.duration_secs),
+            });
+        }
+        self.external(index).map(|e| e.source.clone())
+    }
+
+    fn duration_of(&self, index: usize) -> f64 {
+        if let Some(t) = self.catalog.tracks.get(index) {
+            return f64::from(t.duration_secs);
+        }
+        self.external(index).and_then(|e| e.duration).unwrap_or(0.0)
+    }
+
+    fn current_info(&self) -> Option<&TrackInfo> {
+        self.current_token.and_then(|t| self.infos.get(&t))
+    }
+
     // ── Conversions ─────────────────────────────────────────────────────────
 
     fn track_data(&self, index: usize) -> TrackData {
+        if let Some(e) = self.external(index) {
+            return TrackData {
+                id: format!("ext:{}", index - self.catalog.tracks.len()).into(),
+                title: e.title.as_str().into(),
+                artist: e.artist.as_str().into(),
+                album: SharedString::new(),
+                duration: e
+                    .duration
+                    .map_or_else(SharedString::new, |d| ui::format_time(d).into()),
+                cover: Image::default(),
+                explicit: false,
+                liked: self.liked.contains(&index),
+            };
+        }
         let Some(t) = self.catalog.tracks.get(index) else {
             return TrackData::default();
         };
@@ -175,15 +298,27 @@ impl Controller {
         self.refresh_liked(window);
 
         let player = window.global::<PlayerState>();
-        let devices: Vec<SharedString> = MOCK_DEVICES.iter().map(|d| (*d).into()).collect();
-        player.set_devices(ModelRc::new(VecModel::from(devices)));
-        player.set_telemetry_mock(true);
+        player.set_volume(self.volume);
+        self.refresh_devices(window);
         self.refresh_player(window);
 
         let eq = window.global::<EqState>();
         eq.set_min_gain(MIN_GAIN_DB);
         eq.set_max_gain(MAX_GAIN_DB);
         self.refresh_eq(window);
+        self.engine.set_eq(&self.eq);
+        self.engine.set_volume(self.volume);
+    }
+
+    /// Start playing files / URLs given on the command line.
+    fn autoplay(&mut self) {
+        if self.externals.is_empty() {
+            return;
+        }
+        let first = self.catalog.tracks.len();
+        let tracks = (first..first + self.externals.len()).collect();
+        self.queue.replace(tracks, 0);
+        self.start_current(0.0);
     }
 
     // ── Refreshers ──────────────────────────────────────────────────────────
@@ -218,25 +353,43 @@ impl Controller {
         );
     }
 
+    fn refresh_devices(&self, window: &AppWindow) {
+        let p = window.global::<PlayerState>();
+        // "" is the system default; Slint shows it translated.
+        let names: Vec<SharedString> = std::iter::once(SharedString::new())
+            .chain(self.devices.iter().map(|d| d.name.as_str().into()))
+            .collect();
+        p.set_devices(ModelRc::new(VecModel::from(names)));
+        let index = self
+            .device
+            .as_ref()
+            .and_then(|id| self.devices.iter().position(|d| &d.id == id))
+            .map_or(0, |i| i + 1);
+        p.set_device_index(index as i32);
+    }
+
     /// Everything that depends on the current track or the queue.
     fn refresh_player(&self, window: &AppWindow) {
         let p = window.global::<PlayerState>();
-        let current = self.playback.current();
+        let current = self.queue.current().copied();
         p.set_has_track(current.is_some());
         p.set_current(current.map(|i| self.track_data(i)).unwrap_or_default());
-        p.set_duration(self.playback.duration() as f32);
-        p.set_duration_text(ui::format_time(self.playback.duration()).into());
-        p.set_shuffle(self.playback.queue.shuffle());
-        p.set_repeat_mode(self.playback.queue.repeat().as_index());
-        p.set_queue(self.tracks_model(self.playback.queue.in_play_order().copied()));
-        p.set_queue_index(self.playback.queue.position().map_or(-1, |i| i as i32));
+        let duration = current.map_or(0.0, |i| self.duration_of(i));
+        p.set_duration(duration as f32);
+        p.set_duration_text(ui::format_time(duration).into());
+        p.set_shuffle(self.queue.shuffle());
+        p.set_repeat_mode(self.queue.repeat().as_index());
+        p.set_queue(self.tracks_model(self.queue.in_play_order().copied()));
+        p.set_queue_index(self.queue.position().map_or(-1, |i| i as i32));
 
-        let (waveform, lyrics) = match current {
-            Some(i) => (
+        let catalog_track = current.filter(|&i| i < self.catalog.tracks.len());
+        let (waveform, lyrics) = match (catalog_track, current) {
+            (Some(i), _) => (
                 self.catalog.waveform(i, WAVEFORM_BARS),
                 self.catalog.lyrics(i),
             ),
-            None => (Vec::new(), Vec::new()),
+            (None, Some(_)) => (vec![FLAT_WAVEFORM; WAVEFORM_BARS], Vec::new()),
+            (None, None) => (Vec::new(), Vec::new()),
         };
         p.set_waveform(ModelRc::new(VecModel::from(waveform)));
         let lyrics: Vec<LyricLine> = lyrics
@@ -247,32 +400,65 @@ impl Controller {
             })
             .collect();
         p.set_lyrics(ModelRc::new(VecModel::from(lyrics)));
+        self.refresh_telemetry(window);
+        self.refresh_position(window);
+    }
 
-        let codec = current
-            .and_then(|i| self.catalog.tracks.get(i))
-            .map_or("—", |t| t.codec);
-        p.set_sample_rate_text(
-            if codec.starts_with("AAC") {
-                "44.1 kHz"
-            } else {
-                "48 kHz"
-            }
-            .into(),
+    fn refresh_telemetry(&self, window: &AppWindow) {
+        let p = window.global::<PlayerState>();
+        let info = self.current_info();
+        let out_rate = self.output.as_ref().map(|o| o.rate);
+        let rate_text = match (info.map(|i| i.source_rate), out_rate) {
+            (Some(src), Some(out)) if src != out => format!("{} → {}", khz(src), khz(out)),
+            (_, Some(out)) => khz(out),
+            (Some(src), None) => khz(src),
+            (None, None) => "—".into(),
+        };
+        p.set_sample_rate_text(rate_text.into());
+        let codec = info.map_or_else(
+            || "—".to_owned(),
+            |i| match i.bitrate_kbps {
+                Some(kbps) => format!("{} · {kbps} kbps", i.codec),
+                None => i.codec.clone(),
+            },
         );
         p.set_codec_text(codec.into());
-        self.refresh_position(window);
+        // Catalogue tracks are generated audio even before their info arrives.
+        let mock = info.map_or_else(
+            || {
+                self.queue
+                    .current()
+                    .is_some_and(|&i| i < self.catalog.tracks.len())
+            },
+            |i| i.mock,
+        );
+        p.set_telemetry_mock(mock);
+        p.set_output_text(
+            self.output
+                .as_ref()
+                .map_or_else(String::new, |o| {
+                    format!(
+                        "{} · {} · {} · {} ch",
+                        o.host,
+                        o.device,
+                        khz(o.rate),
+                        o.channels
+                    )
+                })
+                .into(),
+        );
     }
 
     fn refresh_position(&self, window: &AppWindow) {
         let p = window.global::<PlayerState>();
-        let position = self.playback.position();
-        p.set_playing(self.playback.playing());
+        let position = self.position;
+        p.set_playing(self.playing);
         p.set_position(position as f32);
         p.set_position_text(ui::format_time(position).into());
         let lyric = self
-            .playback
+            .queue
             .current()
-            .map(|i| self.catalog.lyrics(i))
+            .map(|&i| self.catalog.lyrics(i))
             .map_or(-1, |lines| {
                 current_line(lines.iter().map(|l| l.time_secs), position as f32)
             });
@@ -307,8 +493,8 @@ impl Controller {
         self.refresh_liked(window);
         self.refresh_search(window);
         let p = window.global::<PlayerState>();
-        p.set_queue(self.tracks_model(self.playback.queue.in_play_order().copied()));
-        if let Some(i) = self.playback.current() {
+        p.set_queue(self.tracks_model(self.queue.in_play_order().copied()));
+        if let Some(&i) = self.queue.current() {
             p.set_current(self.track_data(i));
         }
     }
@@ -323,45 +509,185 @@ impl Controller {
         if !self.dynamic_color {
             return;
         }
-        if let Some(art) = self
-            .playback
+        match self
+            .queue
             .current()
-            .and_then(|i| self.catalog.track_cover(i))
+            .and_then(|&i| self.catalog.track_cover(i))
         {
-            self.theme.transition_to_artwork(art.clone());
+            Some(art) => self.theme.transition_to_artwork(art.clone()),
+            None => self.theme.transition_to_brand(),
         }
     }
 
-    // ── Actions ─────────────────────────────────────────────────────────────
+    // ── Playback ────────────────────────────────────────────────────────────
+
+    fn new_token(&mut self) -> u64 {
+        self.next_token += 1;
+        self.next_token
+    }
+
+    /// (Re)start the queue's current item at `start_secs`.
+    fn start_current(&mut self, start_secs: f64) {
+        let Some(source) = self.queue.current().and_then(|&i| self.source_of(i)) else {
+            return;
+        };
+        let token = self.new_token();
+        self.engine.load(token, source, start_secs);
+        self.current_token = Some(token);
+        self.pending_next.clear();
+        self.infos.retain(|&t, _| t == token);
+        self.position = start_secs;
+        self.playing = true;
+        self.ended = false;
+        self.send_next();
+        self.on_track_changed();
+    }
+
+    /// Tell the engine what follows the current track (gapless / crossfade).
+    fn send_next(&mut self) {
+        let next = self
+            .queue
+            .peek_auto_next()
+            .and_then(|pos| self.queue.at(pos).map(|&item| (pos, item)));
+        match next.and_then(|(pos, item)| self.source_of(item).map(|s| (pos, item, s))) {
+            Some((pos, item, source)) => {
+                let token = self.new_token();
+                self.pending_next.insert(token, (pos, item));
+                self.engine.set_next(Some((token, source)));
+            }
+            None => self.engine.set_next(None),
+        }
+    }
+
+    /// The engine moved on to a follow-up track by itself.
+    fn follow_engine(&mut self, token: u64) {
+        let Some((pos, item)) = self.pending_next.remove(&token) else {
+            return;
+        };
+        // The queue may have been reshuffled since: find the item again if needed.
+        let pos = if self.queue.at(pos) == Some(&item) {
+            Some(pos)
+        } else {
+            let len = self.queue.in_play_order().count();
+            (0..len).find(|&p| self.queue.at(p) == Some(&item))
+        };
+        if let Some(pos) = pos {
+            self.queue.jump_to(pos);
+        }
+        self.current_token = Some(token);
+        self.pending_next.clear();
+        self.infos.retain(|&t, _| t == token);
+        self.send_next();
+        self.on_track_changed();
+    }
 
     fn tick(&mut self) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f64();
-        self.last_tick = now;
-        match self.playback.tick(dt) {
-            TickEvent::TrackChanged => self.on_track_changed(),
-            TickEvent::Ended => {
-                if let Some(w) = self.window() {
-                    self.refresh_player(&w);
+        let Some(window) = self.window() else { return };
+        let mut refresh = false;
+        for event in self.engine.poll() {
+            match event {
+                EngineEvent::TrackInfo { token, info } => {
+                    if let Some(index) = self.item_for(token)
+                        && let Some(slot) = index.checked_sub(self.catalog.tracks.len())
+                        && let Some(e) = self.externals.get_mut(slot)
+                    {
+                        if let Some(t) = &info.title {
+                            e.title.clone_from(t);
+                        }
+                        if let Some(a) = &info.artist {
+                            e.artist.clone_from(a);
+                        }
+                        e.duration = info.duration_secs;
+                    }
+                    if Some(token) == self.current_token {
+                        self.failures = 0;
+                    }
+                    self.infos.insert(token, info);
+                    refresh = true;
                 }
-            }
-            TickEvent::None => {
-                if self.playback.playing()
-                    && let Some(w) = self.window()
-                {
-                    self.refresh_position(&w);
+                EngineEvent::TrackError { token, message } => {
+                    tracing::warn!(token, %message, "could not play track");
+                    if Some(token) == self.current_token {
+                        self.skip_failed();
+                        refresh = true;
+                    }
                 }
+                EngineEvent::Output(info) => {
+                    self.output = Some(info);
+                    refresh = true;
+                }
+                EngineEvent::OutputError(message) => {
+                    tracing::warn!(%message, "audio output problem");
+                }
+                EngineEvent::Devices(devices) => {
+                    self.devices = devices;
+                    self.refresh_devices(&window);
+                }
+                EngineEvent::Segment(_) | EngineEvent::End { .. } => {}
             }
+        }
+
+        let now = self.engine.now();
+        if let Some(token) = now.token
+            && Some(token) != self.current_token
+            && self.pending_next.contains_key(&token)
+        {
+            self.follow_engine(token);
+        }
+        if now.token.is_some() && now.token == self.current_token {
+            self.position = now.position_secs;
+            if now.ended && !self.ended {
+                self.ended = true;
+                self.playing = false;
+                refresh = true;
+            }
+        }
+
+        let telemetry = self.engine.telemetry();
+        let p = window.global::<PlayerState>();
+        p.set_buffer_ms(telemetry.buffered_ms.min(i32::MAX as u32) as i32);
+        p.set_underruns(telemetry.underruns.min(i32::MAX as u64) as i32);
+        if refresh {
+            self.refresh_player(&window);
+        } else {
+            self.refresh_position(&window);
+        }
+    }
+
+    /// Queue item a token refers to (current or a pending follow-up).
+    fn item_for(&self, token: u64) -> Option<usize> {
+        if Some(token) == self.current_token {
+            return self.queue.current().copied();
+        }
+        self.pending_next.get(&token).map(|&(_, item)| item)
+    }
+
+    /// The current track could not be opened: move on, but stop after a full lap of failures.
+    fn skip_failed(&mut self) {
+        self.failures += 1;
+        let len = self.queue.in_play_order().count();
+        if self.failures < len && self.queue.advance(false).is_some() {
+            self.start_current(0.0);
+        } else {
+            self.failures = 0;
+            self.engine.stop();
+            self.playing = false;
+            self.ended = true;
         }
     }
 
     fn play_track(&mut self, id: &str) {
-        let Some(index) = self.catalog.track_index(id) else {
+        let Some(index) = self.track_index(id) else {
             tracing::warn!(id, "unknown track");
             return;
         };
-        self.playback.play_queue(self.catalog.radio_for(index), 0);
-        self.on_track_changed();
+        let queue = if index < self.catalog.tracks.len() {
+            self.catalog.radio_for(index)
+        } else {
+            vec![index]
+        };
+        self.queue.replace(queue, 0);
+        self.start_current(0.0);
     }
 
     fn play_collection(&mut self, id: &str, shuffle: bool) {
@@ -381,18 +707,123 @@ impl Controller {
         if tracks.is_empty() {
             return;
         }
-        self.playback.queue.set_shuffle(shuffle);
+        self.queue.set_shuffle(shuffle);
         let start = if shuffle {
-            (self.last_tick.elapsed().subsec_nanos() as usize) % tracks.len()
+            (self.started.elapsed().subsec_nanos() as usize) % tracks.len()
         } else {
             0
         };
-        self.playback.play_queue(tracks, start);
-        self.on_track_changed();
+        self.queue.replace(tracks, start);
+        self.start_current(0.0);
+    }
+
+    fn toggle_play(&mut self) {
+        if self.queue.current().is_none() {
+            return;
+        }
+        if self.ended {
+            let from = if self.position + 1.0 < self.duration_now() {
+                self.position
+            } else {
+                0.0
+            };
+            self.start_current(from);
+            return;
+        }
+        self.playing = !self.playing;
+        self.engine.set_paused(!self.playing);
+        if let Some(w) = self.window() {
+            self.refresh_position(&w);
+        }
+    }
+
+    fn duration_now(&self) -> f64 {
+        self.queue.current().map_or(0.0, |&i| self.duration_of(i))
+    }
+
+    fn next(&mut self) {
+        if self.queue.advance(false).is_some() {
+            self.start_current(0.0);
+        }
+    }
+
+    fn previous(&mut self) {
+        if self.position > RESTART_THRESHOLD_SECS {
+            self.seek(0.0);
+            return;
+        }
+        let before = self.queue.position();
+        self.queue.previous();
+        if self.queue.position() == before {
+            self.seek(0.0);
+        } else {
+            self.start_current(0.0);
+        }
+    }
+
+    fn seek(&mut self, seconds: f64) {
+        let seconds = seconds.clamp(0.0, self.duration_now().max(0.0));
+        if self.ended {
+            self.start_current(seconds);
+            self.playing = true;
+        } else {
+            self.engine.seek(seconds);
+            self.position = seconds;
+        }
+        if let Some(w) = self.window() {
+            self.refresh_position(&w);
+        }
+    }
+
+    fn jump_to(&mut self, position: usize) {
+        if self.queue.jump_to(position).is_some() {
+            self.start_current(0.0);
+        }
+    }
+
+    fn toggle_shuffle(&mut self) {
+        let on = !self.queue.shuffle();
+        self.queue.set_shuffle(on);
+        self.send_next();
+        if let Some(w) = self.window() {
+            self.refresh_player(&w);
+        }
+    }
+
+    fn cycle_repeat(&mut self) {
+        let mode = self.queue.repeat().next();
+        self.queue.set_repeat(mode);
+        self.send_next();
+        if let Some(w) = self.window() {
+            w.global::<PlayerState>().set_repeat_mode(mode.as_index());
+        }
+    }
+
+    fn apply_volume(&self) {
+        self.engine
+            .set_volume(if self.muted { 0.0 } else { self.volume });
+        if let Some(w) = self.window() {
+            let p = w.global::<PlayerState>();
+            p.set_volume(self.volume);
+            p.set_muted(self.muted);
+        }
+    }
+
+    fn select_device(&mut self, index: i32) {
+        let id = usize::try_from(index)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| self.devices.get(i))
+            .map(|d| d.id.clone());
+        self.device = id.clone();
+        self.engine.select_device(id);
+        if let Some(w) = self.window() {
+            self.refresh_devices(&w);
+        }
     }
 
     fn toggle_like(&mut self, id: &str) {
-        let Some(index) = self.catalog.track_index(id) else {
+        let Some(index) = self.track_index(id) else {
             return;
         };
         if !self.liked.remove(&index) {
@@ -401,6 +832,22 @@ impl Controller {
         if let Some(w) = self.window() {
             self.refresh_track_lists(&w);
         }
+    }
+
+    fn eq_changed(&self) {
+        self.engine.set_eq(&self.eq);
+        if let Some(w) = self.window() {
+            self.refresh_eq(&w);
+        }
+    }
+}
+
+/// "48 kHz", "44.1 kHz".
+fn khz(rate: u32) -> String {
+    if rate.is_multiple_of(1000) {
+        format!("{} kHz", rate / 1000)
+    } else {
+        format!("{:.1} kHz", f64::from(rate) / 1000.0)
     }
 }
 
@@ -521,64 +968,47 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     app.on_language_changed(apply_language);
 
     // Transport
-    on!(player, on_toggle_play, |c| {
-        c.playback.toggle_play();
-        c.last_tick = Instant::now();
-        if let Some(w) = c.window() {
-            c.refresh_position(&w);
-        }
-    });
-    on!(player, on_next, |c| {
-        if c.playback.next() {
-            c.on_track_changed();
-        }
-    });
-    on!(player, on_previous, |c| {
-        if c.playback.previous() {
-            c.on_track_changed();
-        } else if let Some(w) = c.window() {
-            c.refresh_position(&w);
-        }
-    });
+    on!(player, on_toggle_play, |c| { c.toggle_play() });
+    on!(player, on_next, |c| { c.next() });
+    on!(player, on_previous, |c| { c.previous() });
     on!(player, on_seek, |c, seconds: f32| {
-        c.playback.seek(f64::from(seconds));
-        if let Some(w) = c.window() {
-            c.refresh_position(&w);
-        }
+        c.seek(f64::from(seconds))
     });
     on!(player, on_play_queue_index, |c, index: i32| {
-        if usize::try_from(index).is_ok_and(|i| c.playback.jump_to(i)) {
-            c.on_track_changed();
+        if let Ok(i) = usize::try_from(index) {
+            c.jump_to(i);
         }
     });
-    on!(player, on_toggle_shuffle, |c| {
-        c.playback.toggle_shuffle();
-        if let Some(w) = c.window() {
-            c.refresh_player(&w);
-        }
-    });
-    on!(player, on_cycle_repeat, |c| {
-        let mode = c.playback.cycle_repeat();
-        if let Some(w) = c.window() {
-            w.global::<PlayerState>().set_repeat_mode(mode.as_index());
-        }
-    });
+    on!(player, on_toggle_shuffle, |c| { c.toggle_shuffle() });
+    on!(player, on_cycle_repeat, |c| { c.cycle_repeat() });
     on!(player, on_set_volume, |c, volume: f32| {
-        if let Some(w) = c.window() {
-            let p = w.global::<PlayerState>();
-            p.set_volume(volume.clamp(0.0, 1.0));
-            p.set_muted(false);
-        }
+        c.volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        c.muted = false;
+        c.apply_volume();
     });
     on!(player, on_toggle_mute, |c| {
-        if let Some(w) = c.window() {
-            let p = w.global::<PlayerState>();
-            p.set_muted(!p.get_muted());
-        }
+        c.muted = !c.muted;
+        c.apply_volume();
     });
     on!(player, on_select_device, |c, index: i32| {
+        c.select_device(index)
+    });
+    on!(player, on_refresh_devices, |c| {
+        c.engine.refresh_devices()
+    });
+    on!(player, on_set_crossfade, |c, seconds: f32| {
+        let seconds = if seconds.is_finite() {
+            seconds.clamp(0.0, crate::audio::MAX_CROSSFADE_SECS).round()
+        } else {
+            0.0
+        };
+        c.engine.set_crossfade(seconds);
         if let Some(w) = c.window() {
-            w.global::<PlayerState>().set_device_index(index);
+            w.global::<PlayerState>().set_crossfade(seconds);
         }
     });
 
@@ -588,36 +1018,32 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
             .map_err(|_| crate::audio::Error::NoSuchBand(usize::MAX))
             .and_then(|b| c.eq.set_band(b, gain));
         match result {
-            Ok(()) => {
-                if let Some(w) = c.window() {
-                    c.refresh_eq(&w);
-                }
-            }
+            Ok(()) => c.eq_changed(),
             Err(err) => tracing::warn!(%err, "ignored EQ edit"),
         }
     });
     on!(eq, on_select_preset, |c, index: i32| {
         if let Some(preset) = usize::try_from(index).ok().and_then(Preset::from_index) {
             c.eq.apply_preset(preset);
-            if let Some(w) = c.window() {
-                c.refresh_eq(&w);
-            }
+            c.eq_changed();
         }
     });
     on!(eq, on_set_preamp, |c, db: f32| {
         c.eq.set_preamp(db);
+        c.engine.set_eq(&c.eq);
         if let Some(w) = c.window() {
             w.global::<EqState>().set_preamp(c.eq.preamp_db);
         }
     });
     on!(eq, on_set_enabled, |c, enabled: bool| {
-        c.eq.enabled = enabled
+        c.eq.enabled = enabled;
+        c.engine.set_eq(&c.eq);
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::current_line;
+    use super::{current_line, khz};
 
     #[test]
     fn finds_the_active_lyric_line() {
@@ -626,5 +1052,12 @@ mod tests {
         assert_eq!(current_line(times.into_iter(), 0.0), 0);
         assert_eq!(current_line(times.into_iter(), 7.5), 1);
         assert_eq!(current_line(times.into_iter(), 99.0), 2);
+    }
+
+    #[test]
+    fn formats_sample_rates() {
+        assert_eq!(khz(48_000), "48 kHz");
+        assert_eq!(khz(44_100), "44.1 kHz");
+        assert_eq!(khz(96_000), "96 kHz");
     }
 }

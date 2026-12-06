@@ -145,8 +145,8 @@ msgstr "Çıkış"
 msgid "Stream format"
 msgstr "Akış biçimi"
 
-msgid "Placeholder values until the audio engine is connected"
-msgstr "Ses motoru bağlanana kadar örnek değerler"
+msgid "Generated placeholder audio until YouTube Music is connected"
+msgstr "YouTube Music bağlanana kadar üretilmiş örnek ses"
 
 msgid "Appearance & language"
 msgstr "Görünüm ve dil"
@@ -263,3 +263,24 @@ msgid "{n} song"
 msgid_plural "{n} songs"
 msgstr[0] "{n} şarkı"
 msgstr[1] "{n} şarkı"
+
+msgid "System default"
+msgstr "Sistem varsayılanı"
+
+msgid "Buffer"
+msgstr "Arabellek"
+
+msgid "{0} ms buffered · {1} underruns"
+msgstr "{0} ms arabellekte · {1} kesinti"
+
+msgid "Crossfade"
+msgstr "Geçiş efekti"
+
+msgid "Blend the end of a song into the next one"
+msgstr "Şarkının sonunu bir sonrakiyle harmanla"
+
+msgid "Off"
+msgstr "Kapalı"
+
+msgid "{0} s"
+msgstr "{0} sn"

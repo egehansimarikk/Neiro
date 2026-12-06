@@ -2,4 +2,4 @@
 
 pub mod queue;
 
-pub use queue::{PlayQueue, RepeatMode};
+pub use queue::PlayQueue;

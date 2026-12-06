@@ -1,9 +1,112 @@
-//! Audio. M1: equalizer model and presets (shared by the UI now and the DSP chain in M2).
+//! Audio engine (M2).
+//!
+//! Pipeline, one direction only:
+//!
+//! ```text
+//! Source ─► track thread ─► chunk ring ─► mixer thread ─► sample ring ─► cpal callback ─► device
+//!          (http / file,      (rtrb,       (gapless +       (rtrb,         (EQ, preamp,
+//!           symphonia,         per track)   crossfade,       f32 stereo)    volume, soft clip)
+//!           resample)                       coefficients)
+//! ```
+//!
+//! * Each playing (or preloaded) track has its own thread, so a slow network read never stalls
+//!   the mixer or another track.
+//! * The mixer thread owns the output stream and prepares DSP coefficients off the real-time
+//!   thread; the callback only reads atomics and the ring buffer (CLAUDE.md, constraint 3).
+//! * The UI talks to the engine through [`Engine`]: commands over a channel, events back over a
+//!   channel, and a handful of atomics for pause / volume / position.
 
+mod decode;
+mod dsp;
+mod engine;
 pub mod eq;
+mod http;
+mod mock;
+mod opus;
+mod output;
+mod resample;
+mod timeline;
+mod track;
+
+pub use engine::{DeviceInfo, Engine, EngineEvent, MAX_CROSSFADE_SECS, OutputInfo, TrackInfo};
+
+use std::path::PathBuf;
+
+/// Where a track's audio comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// A local file (any container / codec symphonia is built with, plus Opus).
+    File(PathBuf),
+    /// An HTTP(S) URL, streamed with range requests (M3 hands in YouTube stream URLs here).
+    Url(String),
+    /// MOCK: synthesized placeholder music for the mock catalogue (replaced in M3).
+    Mock { seed: u64, duration_secs: f64 },
+}
+
+impl Source {
+    /// Interpret a command-line argument: `http(s)://…` is a URL, anything else a file path.
+    pub fn from_arg(arg: &str) -> Self {
+        if arg.starts_with("http://") || arg.starts_with("https://") {
+            Source::Url(arg.to_owned())
+        } else {
+            Source::File(PathBuf::from(arg))
+        }
+    }
+
+    /// A short name for the UI when the container has no title tag.
+    pub fn display_name(&self) -> String {
+        match self {
+            Source::File(path) => path.file_stem().map_or_else(
+                || path.display().to_string(),
+                |s| s.to_string_lossy().into(),
+            ),
+            Source::Url(url) => url
+                .split(['?', '#'])
+                .next()
+                .and_then(|u| u.rsplit('/').find(|s| !s.is_empty()))
+                .unwrap_or(url)
+                .to_owned(),
+            Source::Mock { seed, .. } => format!("mock-{seed}"),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("equalizer band {0} does not exist (bands: 0..{max})", max = eq::BAND_COUNT)]
     NoSuchBand(usize),
+    #[error("could not open {path}: {source}")]
+    OpenFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("HTTP: {0}")]
+    Http(String),
+    #[error("unsupported or corrupt media: {0}")]
+    Media(#[from] symphonia::core::errors::Error),
+    #[error("no playable audio track")]
+    NoAudioTrack,
+    #[error("resampler: {0}")]
+    Resample(String),
+    #[error("audio output: {0}")]
+    Output(String),
+    #[error("could not start the {0} thread: {1}")]
+    Thread(&'static str, std::io::Error),
+    #[error("interrupted")]
+    Interrupted,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Source;
+
+    #[test]
+    fn classifies_arguments_and_names_them() {
+        let url = Source::from_arg("https://example.org/music/track.webm?x=1");
+        assert!(matches!(url, Source::Url(_)));
+        assert_eq!(url.display_name(), "track.webm");
+        let file = Source::from_arg("/tmp/Some Song.opus");
+        assert!(matches!(file, Source::File(_)));
+        assert_eq!(file.display_name(), "Some Song");
+    }
 }

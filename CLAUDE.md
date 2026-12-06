@@ -58,11 +58,20 @@ Paths are resolved only in `src/storage/paths.rs` (`AppPaths`). Never hard-code 
 
 ```
 src/
-  main.rs          logging, XDG app id, start the UI
+  main.rs          logging, CLI (`neiro [FILE|URL]...` queues and plays them), start the UI
   app.rs           UI controller: wires Slint callbacks ↔ domain services (UI thread only)
-  ui/              Slint glue: generated bindings, theme engine, artwork sampling, mock data
-  player/          playback queue (order, shuffle, repeat) — pure logic, no I/O
-  audio/           M2: streamer, ring buffer, decoder, DSP (eq.rs exists), cpal output
+  ui/              Slint glue: generated bindings, theme engine, artwork sampling, mock catalogue
+  player/          playback queue (order, shuffle, repeat, peek-next) — pure logic, no I/O
+  audio/           engine.rs   Engine handle (UI) + mixer thread: gapless, crossfade, seek, devices
+                   track.rs    per-track thread: open → decode → resample → chunk ring (epoch-stamped)
+                   decode.rs   symphonia probe/decode, trimming, downmix; PcmSource trait
+                   opus.rs     opus-decoder registered as a symphonia codec
+                   http.rs     reqwest range streamer (tokio) behind a blocking Read + Seek
+                   resample.rs rubato FFT, fixed ratio, delay-compensated
+                   dsp.rs      seqlock coefficient set, biquad chain, preamp, ramps, soft clip
+                   output.rs   cpal device list/open + the real-time callback
+                   timeline.rs read position → (track, position) mapping for the UI
+                   eq.rs       EQ model + presets; mock.rs MOCK synth for catalogue tracks (until M3)
   ytm/             M3: InnerTube client, OAuth2 device flow (auth.rs), cipher solver (rquickjs)
   linux/           M4: MPRIS2, desktop integration, install-type detection + self-updater
   storage/         XDG paths; M3: OAuth token file; M4: redb settings + LRU caches
@@ -88,8 +97,9 @@ types from the domain modules.
 |---|---|---|
 | UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here) | others only via channels / `invoke_from_event_loop` |
 | tokio runtime (M2+) | HTTP range streaming, InnerTube, cover downloads, MPRIS, OAuth polling/refresh, update check/download, child processes (`pkexec` waits for the user) | UI via `invoke_from_event_loop`; decoder via channels |
-| decoder thread (M2) | symphonia demux/decode, resampling, DSP coefficient preparation | fills `rtrb` producer |
-| cpal callback (M2) | — | `rtrb` consumer + atomics only (see constraint 3) |
+| mixer thread `neiro-mixer` | cpal stream, sample-ring producer, gapless/crossfade mixing, DSP coefficient preparation, device (re)opening | UI via event channel; tracks via their chunk rings + `TrackCtl` atomics |
+| track threads `neiro-track` (one per current / preloaded track) | source open (may block on network), symphonia decode, resampling | fill their own chunk `rtrb`; events to the UI channel |
+| cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only (see constraint 3) |
 | short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
 
 ## UI rules
@@ -131,6 +141,10 @@ types from the domain modules.
 - Generated bindings keep Slint field names (`MaterialScheme.surfaceTint` stays camelCase) and live in
   `src/ui/mod.rs`'s `generated` module, exempted from crate lints (it contains `unsafe` and `todo!`).
 - `slint::set_xdg_app_id` needs the platform, i.e. call it after `AppWindow::new()` and before `run()`.
+- (M2) A `Text`'s `preferred-width` is measured once and **not re-measured when its text changes
+  later** (also through layouts: `width: layout.preferred-width` stays stale). Anything sized to
+  text that changes at runtime must be recreated per value: see `TelemetryChip` in
+  `player_bar.slint` (a one-element `for` over the text).
 
 ## Decisions on record
 
@@ -139,7 +153,11 @@ types from the domain modules.
 | Opus (itag 251) | `symphonia` 0.6 demuxes WebM (`mkv` feature) but has **no Opus decoder**: register the pure-Rust `opus-decoder` crate as a symphonia codec. If it fails M2 testing, fall back to AAC (itag 140/141, symphonia `aac`). No libopus / C. | keeps the pure-Rust rule |
 | Stream URLs | **Split clients.** `WEB_REMIX` for home/search/library/lyrics/browse; a client that does not need a PO token (e.g. `ANDROID_VR` or `TV`) only for `/player` stream URLs, with the `rquickjs` signature / `n` solver where that client's URLs need it. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules; keep client selection in one place in `ytm/`. | WEB_REMIX audio requires a GVS PO token (yt-dlp PO-Token guide, 2026) |
 | Cipher solver | Fetch `base.js`, run the solver in embedded QuickJS (`rquickjs`), cache solver + player version under `~/.cache/neiro/player/`. Prefer executing the player's own functions (whole-script approach, as yt-dlp's `ejs` does) over brittle regex extraction of single functions. | regex extraction breaks with every player update |
-| Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. | native PipeWire graph node |
+| Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; Opus plays unresampled |
+| Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (EQ, preamp, volume, soft clip) runs **in the callback** so EQ/volume react instantly; coefficients come from the mixer through a sequence lock over atomics. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
+| Resampling (M2) | `rubato` `Fft` (fixed ratio) on the track thread, to the output rate; delay removed, tail flushed to the exact length. | quality + pure Rust |
+| Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made Opus/WebM, AAC/M4A, Ogg Opus |
+| Mock audio (M2) | Catalogue tracks play `Source::Mock` (generated tunes, `audio/mock.rs`), flagged `telemetry-mock` ("Demo" chip). Replaced by real `Source::Url` streams in M3. | exercise the whole engine before InnerTube exists |
 | Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
 | Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
@@ -237,12 +255,15 @@ package manager". If no package manager owns it → portable `.tar.gz`.
 
 ## Dependency pins
 
-Current (M1): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
-`thiserror` 2, `anyhow` 1, `tracing` 0.1, `tracing-subscriber` 0.3.
+Current (M1–M2): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
+`thiserror` 2, `anyhow` 1, `tracing` 0.1, `tracing-subscriber` 0.3, `symphonia` 0.6.1 (default
+features + `isomp4`, `aac`, `mp3`), `opus-decoder` 0.1.1, `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1,
+`crossbeam` 0.8.5, `biquad` 0.6.0, `rubato` 5.1.0 + `audioadapter-buffers` 5.2, `reqwest` 0.13.5
+(`rustls`, `stream`), `tokio` 1.54 (`rt-multi-thread`, `net`, `time`).
+Note: reqwest's `rustls` feature uses the `aws-lc-rs` crypto provider, which compiles C (aws-lc)
+with the system C compiler. Accepted as part of the planned `reqwest (rustls)` choice.
 
-Planned, versions verified on crates.io 2026-12: `symphonia` 0.6.1 (`mkv`, `isomp4`, `aac`),
-`opus-decoder` 0.1.1, `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1, `crossbeam` 0.8.5, `biquad` 0.6.0,
-`reqwest` 0.13.5 (rustls), `tokio` 1.54, `serde` / `serde_json` 1, `rquickjs` 0.15.0,
+Planned, versions verified on crates.io 2026-12: `serde` / `serde_json` 1, `rquickjs` 0.15.0,
 `mpris-server` 0.11.0 (`tokio`), `redb` 5.0.1, `image` 0.25.
 Planned for M4, versions **not yet verified** (check crates.io when adding): `semver`, `sha2`,
 `flate2` (default pure-Rust `miniz_oxide` backend), `tar`. CI-only tools (not crate deps):
@@ -272,15 +293,17 @@ Milestones are only "done" when all of the above pass and nothing is stubbed.
       home/explore/library/audio pages, player bar with waveform seek, side drawer
       (now playing / synced lyrics / queue / EQ), dynamic artwork theming with transitions,
       mock playback, Turkish/English.
-- [ ] **M2 Audio engine** — reqwest range streamer → `rtrb`, symphonia + opus-decoder, 10-band
-      biquad EQ (`audio/eq.rs` presets) + preamp + soft clip, crossfade, cpal/PipeWire output,
-      device selection, real telemetry. Replace `src/ui/player_mock.rs` with the engine (keep
-      `src/player/queue.rs`; `EqSettings::filters()` / `BandFilter::coefficients()` already give the
-      biquad chain).
+- [x] **M2 Audio engine** — reqwest range streamer, per-track decode threads, symphonia +
+      opus-decoder (AAC/MP3/FLAC/Vorbis too), rubato resampling, 10-band biquad EQ + preamp + soft
+      clip in the callback, gapless playback + crossfade (0–12 s), seek, cpal/PipeWire output with
+      device selection and hot-plug rescan, real telemetry (codec, rates, bitrate, buffer,
+      underruns), `neiro [FILE|URL]...`. Media test: `NEIRO_TEST_MEDIA=a.webm,b.m4a,http://…
+      cargo test decodes_media_files -- --ignored` (stereo 1 kHz sines made with ffmpeg).
 - [ ] **M3 InnerTube + cipher + login** — WEB_REMIX browse/search/playlist/lyrics, OAuth2 Device
       Flow login dialog + bearer auth + token refresh (see Authentication), split-client stream
-      URLs, rquickjs solver with cache. Replace `src/ui/mock.rs`.
-- [ ] **M4 Linux polish + distribution** — MPRIS2, redb settings/EQ, LRU covers cache, gapless
-      preload, desktop entry + SVG icon, AutoEQ import, release CI for deb/rpm/pkg.tar.zst/tar.gz,
+      URLs, rquickjs solver with cache. Replace `src/ui/mock.rs` and `src/audio/mock.rs`; stream
+      URLs go into `Source::Url` (the engine already streams them).
+- [ ] **M4 Linux polish + distribution** — MPRIS2, redb settings/EQ, LRU covers cache, audio
+      cache on disk, desktop entry + SVG icon, AutoEQ import, release CI for deb/rpm/pkg.tar.zst/tar.gz,
       install-type detection, GitHub self-updater with `pkexec` install + restart
       (see Packaging & self-updater).

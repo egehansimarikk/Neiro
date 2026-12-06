@@ -1,0 +1,312 @@
+//! cpal output (PipeWire host when available, ALSA otherwise) and the real-time callback.
+//!
+//! The callback obeys CLAUDE.md constraint 3: it reads the `rtrb` consumer, atomics and the
+//! sequence-locked coefficients, runs [`Dsp`] on stack data and writes the device buffer. No
+//! allocation, no locks, no logging, no I/O.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use super::{
+    Error,
+    dsp::{AtomicF32, Dsp, DspParams},
+};
+
+/// Output rate used when the device supports it (Opus's native rate).
+const PREFERRED_RATE: u32 = 48_000;
+/// Sample ring between mixer and callback, in seconds of audio.
+const RING_SECS: f32 = 0.5;
+
+/// State shared by the engine handle (UI thread), the mixer thread and the callback.
+pub struct Shared {
+    pub paused: AtomicBool,
+    pub volume: AtomicF32,
+    /// Frames the callback has taken from the ring (played or discarded), since engine start.
+    pub read_pos: AtomicU64,
+    /// Frames the mixer has written into the ring, since engine start.
+    pub write_pos: AtomicU64,
+    /// Everything before this frame is stale (seek / skip): drop it instead of playing it.
+    pub discard_until: AtomicU64,
+    pub underruns: AtomicU64,
+    /// A track is supposed to be playing (an empty ring then counts as an underrun).
+    pub active: AtomicBool,
+    pub stream_failed: AtomicBool,
+    pub params: DspParams,
+}
+
+impl Shared {
+    pub fn new() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            volume: AtomicF32::new(super::dsp::volume_curve(0.7)),
+            read_pos: AtomicU64::new(0),
+            write_pos: AtomicU64::new(0),
+            discard_until: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            active: AtomicBool::new(false),
+            stream_failed: AtomicBool::new(false),
+            params: DspParams::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// Stable cpal device id (string form).
+    pub id: String,
+    pub name: String,
+}
+
+pub struct Output {
+    /// Dropping the stream stops the callback.
+    _stream: cpal::Stream,
+    pub rate: u32,
+    pub channels: u16,
+    pub device: String,
+    pub host: &'static str,
+}
+
+pub fn list_devices(host: &cpal::Host) -> Vec<DeviceInfo> {
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    devices
+        .filter_map(|d| {
+            let id = d.id().ok()?.to_string();
+            let name = d
+                .description()
+                .map_or_else(|_| id.clone(), |desc| desc.name().to_owned());
+            Some(DeviceInfo { id, name })
+        })
+        .collect()
+}
+
+/// Open `device_id` (or the default device) and start the callback. Returns the output and the
+/// producer side of a fresh sample ring.
+pub fn open(
+    host: &cpal::Host,
+    device_id: Option<&str>,
+    shared: &Arc<Shared>,
+) -> Result<(Output, Producer<f32>), Error> {
+    let err = |e: &dyn std::fmt::Display| Error::Output(e.to_string());
+    let device = match device_id {
+        Some(id) => host
+            .output_devices()
+            .map_err(|e| err(&e))?
+            .find(|d| d.id().is_ok_and(|d| d.to_string() == id))
+            .ok_or_else(|| Error::Output(format!("device {id} is gone")))?,
+        None => host
+            .default_output_device()
+            .ok_or_else(|| Error::Output("no output device".into()))?,
+    };
+    let name = device
+        .description()
+        .map_or_else(|_| "Output".to_owned(), |d| d.name().to_owned());
+
+    let default = device.default_output_config().map_err(|e| err(&e))?;
+    // f32 at 48 kHz when offered: YouTube's Opus is 48 kHz, so it then plays without resampling
+    // (PipeWire advertises up to 192 kHz as its "default"). Otherwise the device's default rate.
+    let f32_configs: Vec<_> = device
+        .supported_output_configs()
+        .map_err(|e| err(&e))?
+        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+        .collect();
+    let pick = |rate: u32| {
+        f32_configs
+            .iter()
+            .filter(|c| c.channels() == default.channels())
+            .chain(f32_configs.iter())
+            .find_map(|c| c.try_with_sample_rate(rate))
+    };
+    let config = pick(PREFERRED_RATE)
+        .or_else(|| pick(default.sample_rate()))
+        .ok_or_else(|| Error::Output("device has no 32-bit float format".into()))?
+        .config();
+    let rate = config.sample_rate;
+    let config = cpal::StreamConfig {
+        buffer_size: cpal::BufferSize::Default,
+        ..config
+    };
+    let channels = usize::from(config.channels.max(1));
+
+    // Even capacity: the mixer writes and the callback reads whole stereo frames, so the ring's
+    // wrap point never splits a frame.
+    let capacity = ((rate as f32 * RING_SECS) as usize).max(1024) * 2;
+    let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+
+    let mut state = Callback {
+        consumer,
+        dsp: Dsp::new(rate),
+        read_pos: shared.read_pos.load(Ordering::Acquire),
+        starving: true,
+    };
+    let cb_shared = Arc::clone(shared);
+    let err_shared = Arc::clone(shared);
+    let stream = device
+        .build_output_stream::<f32, _, _>(
+            config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                render(data, channels, &mut state, &cb_shared);
+            },
+            move |_err| err_shared.stream_failed.store(true, Ordering::Relaxed),
+            None,
+        )
+        .map_err(|e| err(&e))?;
+    stream.play().map_err(|e| err(&e))?;
+
+    Ok((
+        Output {
+            _stream: stream,
+            rate,
+            channels: config.channels,
+            device: name,
+            host: host.id().name(),
+        },
+        producer,
+    ))
+}
+
+/// What the callback keeps between calls. Created before the stream starts; never reallocated.
+struct Callback {
+    consumer: Consumer<f32>,
+    dsp: Dsp,
+    read_pos: u64,
+    /// The ring ran dry and has not delivered since. Waiting after a seek or load counts as
+    /// starving too, so only a stall in running playback is reported as an underrun.
+    starving: bool,
+}
+
+/// The real-time callback body.
+fn render(data: &mut [f32], channels: usize, cb: &mut Callback, shared: &Shared) {
+    let Callback {
+        consumer,
+        dsp,
+        read_pos,
+        starving,
+    } = cb;
+    dsp.refresh(&shared.params);
+
+    // Drop stale audio after a seek or skip; fade the new audio in.
+    let until = shared.discard_until.load(Ordering::Acquire);
+    if *read_pos < until {
+        let stale = ((until - *read_pos) as usize * 2).min(consumer.slots()) & !1;
+        if let Ok(chunk) = consumer.read_chunk(stale) {
+            chunk.commit_all();
+            *read_pos += (stale / 2) as u64;
+        }
+        dsp.set_gain(0.0);
+        *starving = true;
+    }
+
+    let frames = data.len() / channels;
+    let paused = shared.paused.load(Ordering::Relaxed);
+    let target = if paused { 0.0 } else { shared.volume.load() };
+    let mut written = 0;
+    if *read_pos >= until && !(paused && dsp.gain() < 1e-4) {
+        let available = (consumer.slots() / 2).min(frames);
+        if let Ok(chunk) = consumer.read_chunk(available * 2) {
+            let (a, b) = chunk.as_slices();
+            for &[l, r] in a.as_chunks::<2>().0.iter().chain(b.as_chunks::<2>().0) {
+                let (l, r) = dsp.frame(l, r, target);
+                let out = &mut data[written * channels..(written + 1) * channels];
+                if channels == 1 {
+                    out[0] = 0.5 * (l + r);
+                } else {
+                    out[0] = l;
+                    out[1] = r;
+                    for s in &mut out[2..] {
+                        *s = 0.0;
+                    }
+                }
+                written += 1;
+            }
+            chunk.commit_all();
+        }
+        *read_pos += written as u64;
+        if written < frames && !paused && shared.active.load(Ordering::Relaxed) {
+            if !*starving {
+                shared.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+            *starving = true;
+        } else if written > 0 {
+            *starving = false;
+        }
+    }
+    for s in &mut data[written * channels..] {
+        *s = 0.0;
+    }
+    shared.read_pos.store(*read_pos, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(p: &mut Producer<f32>, frames: &[(f32, f32)]) {
+        for &(l, r) in frames {
+            p.push(l).unwrap();
+            p.push(r).unwrap();
+        }
+    }
+
+    fn callback(consumer: Consumer<f32>) -> Callback {
+        Callback {
+            consumer,
+            dsp: Dsp::new(48_000),
+            read_pos: 0,
+            starving: false,
+        }
+    }
+
+    #[test]
+    fn callback_discards_stale_audio_and_counts_underruns() {
+        let shared = Shared::new();
+        shared.volume.store(1.0);
+        shared.active.store(true, Ordering::Relaxed);
+        let (mut p, c) = RingBuffer::<f32>::new(64);
+        let mut cb = callback(c);
+        cb.dsp.set_gain(1.0);
+
+        push(&mut p, &[(9.0, 9.0); 4]);
+        shared.discard_until.store(4, Ordering::Release);
+        push(&mut p, &[(0.25, -0.25); 2]);
+
+        let mut out = [1.0f32; 3 * 4]; // 3 channels, 4 frames
+        render(&mut out, 3, &mut cb, &shared);
+        assert_eq!(cb.read_pos, 6);
+        // Stale 9.0 frames never reach the output; the new audio fades in from 0; ch 3 silent.
+        assert!(out.iter().all(|s| s.abs() < 0.3));
+        assert_eq!(out[2], 0.0);
+        assert_eq!(&out[6..], &[0.0; 6]);
+        assert_eq!(shared.read_pos.load(Ordering::Relaxed), 6);
+        // Running short right after a flush is buffering, not an underrun.
+        assert_eq!(shared.underruns.load(Ordering::Relaxed), 0);
+
+        // Playback flows, then the ring runs dry: one underrun, not one per callback.
+        push(&mut p, &[(0.1, 0.1); 4]);
+        render(&mut out, 3, &mut cb, &shared);
+        assert_eq!(shared.underruns.load(Ordering::Relaxed), 0);
+        for _ in 0..3 {
+            render(&mut out, 3, &mut cb, &shared);
+        }
+        assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn paused_callback_stops_consuming_after_the_ramp() {
+        let shared = Shared::new();
+        shared.paused.store(true, Ordering::Relaxed);
+        let (mut p, c) = RingBuffer::<f32>::new(64);
+        push(&mut p, &[(0.5, 0.5); 8]);
+        let mut cb = callback(c);
+        let mut out = [0.0f32; 8];
+        render(&mut out, 2, &mut cb, &shared);
+        assert_eq!(cb.read_pos, 0);
+        assert_eq!(cb.consumer.slots(), 16);
+    }
+}

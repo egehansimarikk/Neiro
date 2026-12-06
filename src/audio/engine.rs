@@ -1,0 +1,836 @@
+//! The engine handle (UI thread) and the mixer thread.
+//!
+//! The mixer owns the cpal stream and the sample ring's producer. It pulls frames from the
+//! current track (and the next one while crossfading), writes them to the ring, reports
+//! timeline segments, preloads the next track and prepares DSP coefficients.
+
+use std::{
+    f32::consts::FRAC_PI_2,
+    sync::{Arc, atomic::Ordering},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use crossbeam::channel::{self, Receiver, RecvTimeoutError, Sender};
+use rtrb::Producer;
+
+pub use super::output::DeviceInfo;
+use super::{
+    Error, Source,
+    decode::OpenContext,
+    dsp::{CoeffSet, volume_curve},
+    eq::EqSettings,
+    output::{self, Output, Shared},
+    timeline::{Now, Segment, Timeline},
+    track::{Pulled, Track},
+};
+
+/// Start opening the next track this long before the current one ends (plus the crossfade).
+const PRELOAD_SECS: f64 = 20.0;
+/// Mixer wake-up interval when idle.
+const TICK: Duration = Duration::from_millis(5);
+/// Retry opening the output this often after a failure.
+const OUTPUT_RETRY: Duration = Duration::from_secs(2);
+pub const MAX_CROSSFADE_SECS: f32 = 12.0;
+
+/// What the decoder found out about a track.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrackInfo {
+    /// "Opus", "AAC", "FLAC", … ("Synth" for mock tracks).
+    pub codec: String,
+    pub source_rate: u32,
+    pub channels: usize,
+    pub bitrate_kbps: Option<u32>,
+    pub duration_secs: Option<f64>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    /// MOCK: generated placeholder audio, not a real stream.
+    pub mock: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputInfo {
+    pub device: String,
+    pub host: &'static str,
+    pub rate: u32,
+    pub channels: u16,
+}
+
+/// Live numbers for the telemetry readout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Telemetry {
+    pub buffered_ms: u32,
+    pub underruns: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineEvent {
+    TrackInfo { token: u64, info: TrackInfo },
+    TrackError { token: u64, message: String },
+    Output(OutputInfo),
+    OutputError(String),
+    Devices(Vec<DeviceInfo>),
+    // Consumed by the handle's timeline, not returned by `poll`.
+    Segment(Segment),
+    End { at: u64 },
+}
+
+enum Command {
+    Load {
+        token: u64,
+        source: Source,
+        start_secs: f64,
+    },
+    SetNext(Option<(u64, Source)>),
+    Seek(f64),
+    Stop,
+    Eq(EqSettings),
+    Crossfade(f32),
+    Device(Option<String>),
+    RefreshDevices,
+    Shutdown,
+}
+
+/// UI-thread handle. Cheap calls only: they send a command or store an atomic.
+pub struct Engine {
+    tx: Sender<Command>,
+    events: Receiver<EngineEvent>,
+    shared: Arc<Shared>,
+    timeline: Timeline,
+    rate: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Engine {
+    pub fn start(runtime: tokio::runtime::Handle) -> Result<Self, Error> {
+        let (tx, rx) = channel::unbounded();
+        let (ev_tx, events) = channel::unbounded();
+        let shared = Arc::new(Shared::new());
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("neiro/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| Error::Http(e.to_string()))?;
+        let mixer = Mixer::new(rx, ev_tx, Arc::clone(&shared), runtime, client);
+        let thread = thread::Builder::new()
+            .name("neiro-mixer".into())
+            .spawn(move || mixer.run())
+            .map_err(|e| Error::Thread("mixer", e))?;
+        Ok(Self {
+            tx,
+            events,
+            shared,
+            timeline: Timeline::default(),
+            rate: 48_000,
+            thread: Some(thread),
+        })
+    }
+
+    fn send(&self, cmd: Command) {
+        // The mixer only exits on Shutdown; a send error means it is already gone.
+        if self.tx.send(cmd).is_err() {
+            tracing::warn!("audio mixer thread is not running");
+        }
+    }
+
+    /// Play `source` from `start_secs`, replacing whatever plays now. `token` identifies it in
+    /// events and in [`Now`].
+    pub fn load(&self, token: u64, source: Source, start_secs: f64) {
+        self.shared.paused.store(false, Ordering::Relaxed);
+        self.send(Command::Load {
+            token,
+            source,
+            start_secs,
+        });
+    }
+
+    /// What follows the current track (gapless / crossfade). `None` ends playback after it.
+    pub fn set_next(&self, next: Option<(u64, Source)>) {
+        self.send(Command::SetNext(next));
+    }
+
+    pub fn seek(&self, secs: f64) {
+        self.send(Command::Seek(secs));
+    }
+
+    pub fn stop(&self) {
+        self.send(Command::Stop);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// `volume` is the 0..1 slider value; the perceptual curve is applied here.
+    pub fn set_volume(&self, volume: f32) {
+        self.shared.volume.store(volume_curve(volume));
+    }
+
+    pub fn set_eq(&self, eq: &EqSettings) {
+        self.send(Command::Eq(eq.clone()));
+    }
+
+    pub fn set_crossfade(&self, secs: f32) {
+        self.send(Command::Crossfade(secs));
+    }
+
+    /// `None` selects the system default output.
+    pub fn select_device(&self, id: Option<String>) {
+        self.send(Command::Device(id));
+    }
+
+    pub fn refresh_devices(&self) {
+        self.send(Command::RefreshDevices);
+    }
+
+    /// Drain pending events. Timeline events are applied internally; the rest are returned.
+    pub fn poll(&mut self) -> Vec<EngineEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.events.try_recv() {
+            match ev {
+                EngineEvent::Segment(seg) => self.timeline.push_segment(seg),
+                EngineEvent::End { at } => self.timeline.push_end(at),
+                EngineEvent::Output(ref info) => {
+                    self.rate = info.rate;
+                    out.push(ev);
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    /// What is audible right now (call after `poll`).
+    pub fn now(&mut self) -> Now {
+        let read = self.shared.read_pos.load(Ordering::Acquire);
+        self.timeline.now(read)
+    }
+
+    pub fn telemetry(&self) -> Telemetry {
+        let read = self.shared.read_pos.load(Ordering::Acquire);
+        let write = self.shared.write_pos.load(Ordering::Acquire);
+        let frames = write.saturating_sub(read);
+        Telemetry {
+            buffered_ms: (frames * 1000 / u64::from(self.rate.max(1))) as u32,
+            underruns: self.shared.underruns.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Command::Shutdown);
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::warn!("audio mixer thread panicked");
+        }
+    }
+}
+
+struct Fade {
+    done: u64,
+    total: u64,
+}
+
+struct Mixer {
+    rx: Receiver<Command>,
+    events: Sender<EngineEvent>,
+    shared: Arc<Shared>,
+    runtime: tokio::runtime::Handle,
+    client: reqwest::Client,
+    host: cpal::Host,
+    output: Option<Output>,
+    producer: Option<Producer<f32>>,
+    device: Option<String>,
+    rate: u32,
+    next_output_attempt: Instant,
+    eq: EqSettings,
+    crossfade_secs: f32,
+    current: Option<Track>,
+    /// The previous track while it fades out under `current`.
+    outgoing: Option<(Track, Fade)>,
+    /// Preloaded follow-up track.
+    next: Option<Track>,
+    next_request: Option<(u64, Source)>,
+    /// (token, next track position) of the last frame written, to detect discontinuities.
+    last_written: Option<(u64, u64)>,
+    ended_sent: bool,
+    buf: Vec<f32>,
+    fade_buf: Vec<f32>,
+}
+
+impl Mixer {
+    fn new(
+        rx: Receiver<Command>,
+        events: Sender<EngineEvent>,
+        shared: Arc<Shared>,
+        runtime: tokio::runtime::Handle,
+        client: reqwest::Client,
+    ) -> Self {
+        Self {
+            rx,
+            events,
+            shared,
+            runtime,
+            client,
+            host: cpal::default_host(),
+            output: None,
+            producer: None,
+            device: None,
+            rate: 48_000,
+            next_output_attempt: Instant::now(),
+            eq: EqSettings::default(),
+            crossfade_secs: 0.0,
+            current: None,
+            outgoing: None,
+            next: None,
+            next_request: None,
+            last_written: None,
+            ended_sent: true,
+            buf: Vec::new(),
+            fade_buf: Vec::new(),
+        }
+    }
+
+    fn run(mut self) {
+        self.open_output();
+        self.send_devices();
+        loop {
+            match self.rx.recv_timeout(TICK) {
+                Ok(cmd) => {
+                    if !self.handle(cmd) {
+                        return;
+                    }
+                    while let Ok(cmd) = self.rx.try_recv() {
+                        if !self.handle(cmd) {
+                            return;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.check_output();
+            self.preload();
+            self.pump();
+        }
+    }
+
+    fn emit(&self, ev: EngineEvent) {
+        let _ = self.events.send(ev);
+    }
+
+    fn ctx(&self) -> OpenContext {
+        OpenContext {
+            client: self.client.clone(),
+            runtime: self.runtime.clone(),
+            out_rate: self.rate,
+        }
+    }
+
+    fn spawn(&self, token: u64, source: Source, start_secs: f64) -> Option<Track> {
+        match Track::spawn(token, source, start_secs, self.ctx(), self.events.clone()) {
+            Ok(t) => Some(t),
+            Err(err) => {
+                self.emit(EngineEvent::TrackError {
+                    token,
+                    message: err.to_string(),
+                });
+                None
+            }
+        }
+    }
+
+    /// Returns false on shutdown.
+    fn handle(&mut self, cmd: Command) -> bool {
+        match cmd {
+            Command::Load {
+                token,
+                source,
+                start_secs,
+            } => {
+                self.clear_tracks();
+                self.flush();
+                self.current = self.spawn(token, source, start_secs);
+                self.ended_sent = self.current.is_none();
+                self.shared
+                    .active
+                    .store(self.current.is_some(), Ordering::Relaxed);
+            }
+            Command::SetNext(next) => {
+                let same = |t: &Track| next.as_ref().is_some_and(|(tok, _)| *tok == t.token);
+                if self.next.as_ref().is_some_and(|t| !same(t)) {
+                    self.next = None;
+                }
+                self.next_request = if self.next.is_some() { None } else { next };
+                // Playback already ran out and the UI now has something to follow it.
+                if self.current.is_none() && self.ended_sent && self.next_request.is_some() {
+                    self.advance();
+                }
+            }
+            Command::Seek(secs) => {
+                if let Some(track) = &mut self.current {
+                    self.outgoing = None;
+                    track.seek(secs);
+                    // Anything preloaded assumed the old position; keep it, it is still next.
+                    self.flush();
+                    self.ended_sent = false;
+                    self.shared.active.store(true, Ordering::Relaxed);
+                }
+            }
+            Command::Stop => {
+                self.clear_tracks();
+                self.next = None;
+                self.next_request = None;
+                self.flush();
+                self.end();
+            }
+            Command::Eq(eq) => {
+                self.eq = eq;
+                self.publish_eq();
+            }
+            Command::Crossfade(secs) => {
+                self.crossfade_secs = if secs.is_finite() {
+                    secs.clamp(0.0, MAX_CROSSFADE_SECS)
+                } else {
+                    0.0
+                };
+            }
+            Command::Device(id) => {
+                self.device = id;
+                self.reopen_output();
+            }
+            Command::RefreshDevices => self.send_devices(),
+            Command::Shutdown => return false,
+        }
+        true
+    }
+
+    fn clear_tracks(&mut self) {
+        self.current = None;
+        self.outgoing = None;
+        self.next = None;
+        self.next_request = None;
+    }
+
+    /// Make everything already written stale; the callback drops it.
+    fn flush(&mut self) {
+        let write = self.shared.write_pos.load(Ordering::Relaxed);
+        self.shared.discard_until.store(write, Ordering::Release);
+        self.last_written = None;
+    }
+
+    fn end(&mut self) {
+        if !self.ended_sent {
+            self.ended_sent = true;
+            self.shared.active.store(false, Ordering::Relaxed);
+            let at = self.shared.write_pos.load(Ordering::Relaxed);
+            self.emit(EngineEvent::End { at });
+        }
+    }
+
+    // ── Output ──────────────────────────────────────────────────────────────
+
+    fn send_devices(&self) {
+        self.emit(EngineEvent::Devices(output::list_devices(&self.host)));
+    }
+
+    fn open_output(&mut self) {
+        self.next_output_attempt = Instant::now() + OUTPUT_RETRY;
+        self.shared.stream_failed.store(false, Ordering::Relaxed);
+        // The new ring starts empty: continue the frame count where the mixer is.
+        let write = self.shared.write_pos.load(Ordering::Relaxed);
+        self.shared.read_pos.store(write, Ordering::Release);
+        self.shared.discard_until.store(write, Ordering::Release);
+        match output::open(&self.host, self.device.as_deref(), &self.shared) {
+            Ok((out, producer)) => {
+                let rate_changed = out.rate != self.rate;
+                self.rate = out.rate;
+                tracing::info!(device = %out.device, host = out.host, rate = out.rate, channels = out.channels, "audio output open");
+                self.emit(EngineEvent::Output(OutputInfo {
+                    device: out.device.clone(),
+                    host: out.host,
+                    rate: out.rate,
+                    channels: out.channels,
+                }));
+                self.output = Some(out);
+                self.producer = Some(producer);
+                self.publish_eq();
+                if rate_changed {
+                    self.restart_tracks();
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "could not open audio output");
+                self.emit(EngineEvent::OutputError(err.to_string()));
+            }
+        }
+    }
+
+    fn reopen_output(&mut self) {
+        self.output = None;
+        self.producer = None;
+        self.last_written = None;
+        self.open_output();
+    }
+
+    fn check_output(&mut self) {
+        let failed = self.shared.stream_failed.load(Ordering::Relaxed);
+        if failed && self.output.is_some() {
+            tracing::warn!("audio output stream failed; reopening");
+            self.emit(EngineEvent::OutputError("output stream failed".into()));
+            self.output = None;
+            self.producer = None;
+            // A vanished device falls back to the default one.
+            self.device = None;
+        }
+        if self.output.is_none() && Instant::now() >= self.next_output_attempt {
+            self.open_output();
+        }
+    }
+
+    /// Tracks resample to the output rate: after a rate change, reopen them where they were.
+    fn restart_tracks(&mut self) {
+        self.outgoing = None;
+        if let Some(t) = self.current.take() {
+            let (token, source, pos) = (t.token, t.source.clone(), t.position_secs());
+            drop(t);
+            self.current = self.spawn(token, source, pos);
+        }
+        if let Some(t) = self.next.take() {
+            self.next_request = Some((t.token, t.source.clone()));
+        }
+        self.last_written = None;
+    }
+
+    fn publish_eq(&self) {
+        self.shared
+            .params
+            .publish(&CoeffSet::from_settings(&self.eq, self.rate));
+    }
+
+    // ── Track flow ──────────────────────────────────────────────────────────
+
+    fn crossfade_frames(&self) -> u64 {
+        (f64::from(self.crossfade_secs) * f64::from(self.rate)) as u64
+    }
+
+    fn preload(&mut self) {
+        let Some(cur) = &self.current else { return };
+        if self.next.is_some() || self.next_request.is_none() {
+            return;
+        }
+        let lead = (PRELOAD_SECS + f64::from(self.crossfade_secs)) * f64::from(self.rate);
+        let due = match cur.remaining_frames() {
+            Some(left) => (left as f64) <= lead,
+            None => cur.reached_eof(),
+        };
+        if due && let Some((token, source)) = self.next_request.take() {
+            self.next = self.spawn(token, source, 0.0);
+        }
+    }
+
+    /// The current track has finished: move on to the next one or end.
+    fn advance(&mut self) {
+        self.current = self.next.take().or_else(|| {
+            self.next_request
+                .take()
+                .and_then(|(token, source)| self.spawn(token, source, 0.0))
+        });
+        if self.current.is_some() {
+            self.ended_sent = false;
+            self.shared.active.store(true, Ordering::Relaxed);
+        } else {
+            self.end();
+        }
+    }
+
+    fn maybe_start_crossfade(&mut self) {
+        let cf = self.crossfade_frames();
+        if cf == 0 || self.outgoing.is_some() {
+            return;
+        }
+        let Some(left) = self.current.as_ref().and_then(Track::remaining_frames) else {
+            return;
+        };
+        if left > cf || left == 0 {
+            return;
+        }
+        if !self.next.as_mut().is_some_and(Track::has_audio) {
+            return;
+        }
+        if let (Some(cur), Some(next)) = (self.current.take(), self.next.take()) {
+            self.outgoing = Some((
+                cur,
+                Fade {
+                    done: 0,
+                    total: left,
+                },
+            ));
+            self.current = Some(next);
+        }
+    }
+
+    /// Fill the sample ring as far as possible.
+    fn pump(&mut self) {
+        let Some(mut producer) = self.producer.take() else {
+            return;
+        };
+        loop {
+            let free = producer.slots() / 2;
+            if free == 0 {
+                break;
+            }
+            self.maybe_start_crossfade();
+            let Some(cur) = &mut self.current else { break };
+            self.buf.clear();
+            let pulled = cur.pull(&mut self.buf, free.min(4096));
+            let (pos, frames) = match pulled {
+                Pulled::Frames { pos, frames } => (pos, frames),
+                Pulled::Starved => break,
+                Pulled::Finished => {
+                    self.current = None;
+                    self.outgoing = None;
+                    self.advance();
+                    if self.current.is_none() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let token = cur.token;
+            self.mix_outgoing(frames);
+            self.write(&mut producer, token, pos, frames);
+        }
+        self.producer = Some(producer);
+    }
+
+    /// Blend the fading-out track under the `frames` just pulled into `buf`.
+    fn mix_outgoing(&mut self, frames: usize) {
+        let Some((track, fade)) = &mut self.outgoing else {
+            return;
+        };
+        self.fade_buf.clear();
+        // Whatever the outgoing track cannot deliver right now counts as silence.
+        let mut got = 0;
+        while got < frames {
+            match track.pull(&mut self.fade_buf, frames - got) {
+                Pulled::Frames { frames: n, .. } => got += n,
+                Pulled::Starved | Pulled::Finished => break,
+            }
+        }
+        let total = fade.total.max(1) as f32;
+        for i in 0..frames {
+            let t = ((fade.done + i as u64) as f32 / total).min(1.0);
+            let (g_out, g_in) = ((t * FRAC_PI_2).cos(), (t * FRAC_PI_2).sin());
+            let (a_l, a_r) = if i < got {
+                (self.fade_buf[2 * i], self.fade_buf[2 * i + 1])
+            } else {
+                (0.0, 0.0)
+            };
+            self.buf[2 * i] = self.buf[2 * i] * g_in + a_l * g_out;
+            self.buf[2 * i + 1] = self.buf[2 * i + 1] * g_in + a_r * g_out;
+        }
+        fade.done += frames as u64;
+        if fade.done >= fade.total || (got < frames && track.reached_eof()) {
+            self.outgoing = None;
+        }
+    }
+
+    fn write(&mut self, producer: &mut Producer<f32>, token: u64, pos: u64, frames: usize) {
+        if self.last_written != Some((token, pos)) {
+            let at = self.shared.write_pos.load(Ordering::Relaxed);
+            self.emit(EngineEvent::Segment(Segment {
+                at,
+                token,
+                offset_secs: pos as f64 / f64::from(self.rate),
+                rate: self.rate,
+            }));
+        }
+        let samples = frames * 2;
+        match producer.write_chunk_uninit(samples) {
+            Ok(chunk) => {
+                chunk.fill_from_iter(self.buf[..samples].iter().copied());
+            }
+            Err(_) => {
+                // Cannot happen: `frames` was limited to the free space.
+                tracing::error!(samples, "sample ring overflow");
+                return;
+            }
+        }
+        self.shared
+            .write_pos
+            .fetch_add(frames as u64, Ordering::Release);
+        self.last_written = Some((token, pos + frames as u64));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rtrb::{Consumer, RingBuffer};
+
+    use super::*;
+
+    const RATE: u32 = 8_000;
+
+    /// A mixer without a device: it writes into a ring the test drains.
+    struct Harness {
+        mixer: Mixer,
+        ring: Consumer<f32>,
+        events: Receiver<EngineEvent>,
+        _runtime: tokio::runtime::Runtime,
+        frames: u64,
+        segments: Vec<Segment>,
+        end: Option<u64>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let (_tx, rx) = channel::unbounded();
+            let (ev_tx, events) = channel::unbounded();
+            let mut mixer = Mixer::new(
+                rx,
+                ev_tx,
+                Arc::new(Shared::new()),
+                runtime.handle().clone(),
+                reqwest::Client::new(),
+            );
+            let (producer, ring) = RingBuffer::new(RATE as usize * 2);
+            mixer.rate = RATE;
+            mixer.producer = Some(producer);
+            Self {
+                mixer,
+                ring,
+                events,
+                _runtime: runtime,
+                frames: 0,
+                segments: Vec::new(),
+                end: None,
+            }
+        }
+
+        fn mock(seed: u64, secs: f64) -> Source {
+            Source::Mock {
+                seed,
+                duration_secs: secs,
+            }
+        }
+
+        /// Run the mixer like its thread does until the queue ends.
+        fn run_to_end(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while self.end.is_none() {
+                assert!(Instant::now() < deadline, "mixer stalled");
+                self.step();
+            }
+        }
+
+        fn step(&mut self) {
+            self.mixer.preload();
+            self.mixer.pump();
+            let n = self.ring.slots();
+            if let Ok(chunk) = self.ring.read_chunk(n) {
+                chunk.commit_all();
+            }
+            self.frames += (n / 2) as u64;
+            while let Ok(ev) = self.events.try_recv() {
+                match ev {
+                    EngineEvent::Segment(s) => self.segments.push(s),
+                    EngineEvent::End { at } => self.end = Some(at),
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn plays_gaplessly_into_the_next_track() {
+        let mut h = Harness::new();
+        h.mixer.handle(Command::Load {
+            token: 1,
+            source: Harness::mock(1, 1.0),
+            start_secs: 0.0,
+        });
+        h.mixer
+            .handle(Command::SetNext(Some((2, Harness::mock(2, 0.5)))));
+        h.run_to_end();
+
+        let rate = u64::from(RATE);
+        assert_eq!(h.end, Some(rate + rate / 2));
+        assert_eq!(h.frames, rate + rate / 2);
+        let tokens: Vec<(u64, u64)> = h.segments.iter().map(|s| (s.token, s.at)).collect();
+        assert_eq!(tokens, vec![(1, 0), (2, rate)]);
+        assert_eq!(h.segments[1].offset_secs, 0.0);
+    }
+
+    #[test]
+    fn crossfades_into_the_next_track() {
+        let mut h = Harness::new();
+        h.mixer.handle(Command::Crossfade(0.5));
+        h.mixer.handle(Command::Load {
+            token: 1,
+            source: Harness::mock(1, 2.0),
+            start_secs: 0.0,
+        });
+        h.mixer
+            .handle(Command::SetNext(Some((2, Harness::mock(2, 1.0)))));
+        h.run_to_end();
+
+        let rate = u64::from(RATE);
+        let next = h
+            .segments
+            .iter()
+            .find(|s| s.token == 2)
+            .expect("next track");
+        // The fade starts at most 0.5 s before the end of track 1 (later if track 2 was not
+        // decoded yet), and the overlap shortens the total accordingly.
+        assert!(
+            next.at >= 2 * rate - rate / 2 && next.at <= 2 * rate,
+            "{next:?}"
+        );
+        assert_eq!(h.end, Some(next.at + rate));
+    }
+
+    #[test]
+    fn seeking_restarts_the_timeline_at_the_target() {
+        let mut h = Harness::new();
+        h.mixer.handle(Command::Load {
+            token: 1,
+            source: Harness::mock(1, 2.0),
+            start_secs: 0.0,
+        });
+        while h.frames == 0 {
+            h.step();
+        }
+        h.mixer.handle(Command::Seek(1.5));
+        let flushed_at = h.mixer.shared.discard_until.load(Ordering::Relaxed);
+        h.run_to_end();
+
+        let seg = h.segments.last().unwrap();
+        assert_eq!((seg.token, seg.at, seg.offset_secs), (1, flushed_at, 1.5));
+        assert_eq!(h.end, Some(flushed_at + u64::from(RATE) / 2));
+    }
+
+    #[test]
+    fn stop_ends_playback_and_a_late_next_restarts_it() {
+        let mut h = Harness::new();
+        h.mixer.handle(Command::Load {
+            token: 1,
+            source: Harness::mock(1, 0.25),
+            start_secs: 0.0,
+        });
+        h.run_to_end();
+        // Repeat was switched on after the queue ran out: playback resumes.
+        h.end = None;
+        h.mixer
+            .handle(Command::SetNext(Some((5, Harness::mock(1, 0.25)))));
+        h.run_to_end();
+        assert_eq!(h.segments.last().map(|s| s.token), Some(5));
+        assert_eq!(h.frames, u64::from(RATE) / 2);
+    }
+}

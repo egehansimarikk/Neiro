@@ -131,12 +131,19 @@ export global PlayerState {
     in property <int> queue-index;
     in property <[LyricLine]> lyrics;
     in property <int> lyric-index: -1;
+    // Output devices; an empty name is the system default (shown as "System default").
     in property <[string]> devices;
     in-out property <int> device-index;
-    // Output telemetry, e.g. sample rate / codec / bitrate. `telemetry-mock` marks placeholder values.
+    // Stream telemetry, e.g. "44.1 → 48 kHz" and "AAC · 128 kbps". `telemetry-mock` is set while
+    // the current track is generated placeholder audio (mock catalogue, until M3).
     in property <string> sample-rate-text;
     in property <string> codec-text;
     in property <bool> telemetry-mock: true;
+    // Output details, e.g. "PipeWire · Built-in Audio · 48 kHz · 2 ch" (names, not translated).
+    in property <string> output-text;
+    in property <int> buffer-ms;
+    in property <int> underruns;
+    in-out property <float> crossfade: 0; // seconds, 0 = gapless
 
     callback toggle-play();
     callback next();
@@ -147,6 +154,9 @@ export global PlayerState {
     callback toggle-shuffle();
     callback cycle-repeat();
     callback select-device(index: int);
+    // Re-scan outputs (the device menu was opened; a DAC may have been plugged in).
+    callback refresh-devices();
+    callback set-crossfade(seconds: float);
     callback play-queue-index(index: int);
 }
 

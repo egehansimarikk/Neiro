@@ -25,7 +25,6 @@ pub struct Track {
     pub explicit: bool,
     /// Lowercase search tags in English and Turkish (mood tiles search by these).
     pub tags: &'static [&'static str],
-    pub codec: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -286,11 +285,6 @@ impl Catalog {
                     duration_secs,
                     explicit,
                     tags,
-                    codec: if i % 3 == 2 {
-                        "AAC 256 kbps"
-                    } else {
-                        "Opus 160 kbps"
-                    },
                 },
             )
             .collect();
