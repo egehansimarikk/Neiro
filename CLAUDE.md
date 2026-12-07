@@ -112,7 +112,8 @@ ui/
   icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
   vendor/material-1.1.0/   official Slint Material 3 library (MIT) — never edit; upgrade by replacing
 translations/tr/LC_MESSAGES/neiro.po   Turkish catalogue (bundled at compile time)
-packaging/         .desktop file, SVG icon, arch/PKGBUILD, build-packages.sh (deb, rpm, tar.gz)
+packaging/         .desktop file, SVG icon, arch/PKGBUILD, build-packages.sh (deb, rpm, tar.gz),
+                   install.sh / uninstall.sh (tarball: per-user, under ~/.local, no root)
 .github/workflows/ release CI
 ```
 
@@ -273,7 +274,7 @@ downloading by hand; the updater uses the API's `digest`) on a GitHub Release of
 | Debian | `neiro_<ver>_amd64.deb` | `cargo-deb` | Debian / Ubuntu / PikaOS |
 | RPM | `neiro-<ver>-1.x86_64.rpm` | `cargo-generate-rpm` | Fedora / openSUSE |
 | Arch | `neiro-<ver>-1-x86_64.pkg.tar.zst` | `makepkg` in an `archlinux` container, `packaging/arch/PKGBUILD` | Arch / CachyOS |
-| Portable | `neiro-<ver>-x86_64.tar.gz` | CI script | anything else: `neiro` binary + `.desktop` + SVG icon |
+| Portable | `neiro-<ver>-x86_64.tar.gz` | CI script | anything else: `neiro` binary + `.desktop` + SVG icon + `install.sh` / `uninstall.sh` |
 
 - Packages install `/usr/bin/neiro`, `/usr/share/applications/io.github.egehansimarikk.neiro.desktop`
   and `/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg`. Declare runtime

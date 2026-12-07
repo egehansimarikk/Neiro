@@ -162,14 +162,13 @@ updating a root-owned install).
 ```sh
 tar -xzf neiro-<ver>-x86_64.tar.gz
 cd neiro-<ver>-x86_64
-install -Dm755 neiro ~/.local/bin/neiro
-install -Dm644 io.github.egehansimarikk.neiro.desktop \
-  ~/.local/share/applications/io.github.egehansimarikk.neiro.desktop
-install -Dm644 io.github.egehansimarikk.neiro.svg \
-  ~/.local/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg
+./install.sh
 ```
 
-Make sure `~/.local/bin` is on your `PATH`.
+`install.sh` needs no root, so it also works on immutable/atomic systems. It installs the binary to
+`~/.local/bin/neiro` and adds the menu entry and icon under `~/.local/share`. Run it for the icon to
+show: Wayland desktops take it from the installed menu entry. `./uninstall.sh` removes these files
+and keeps your settings and caches.
 
 Releases are not signed. Each one ships a `SHA256SUMS` file for checking manual downloads:
 
