@@ -3164,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "neiro"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "audioadapter-buffers",

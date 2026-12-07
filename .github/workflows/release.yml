@@ -105,6 +105,17 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+        # --notes-file goes above the generated changelog. Keep it short: the in-app update
+        # dialog shows the whole body.
         run: |
+          cat > notes.md <<'EOF'
+          ### Kurulum / Installation
+          - **Debian / Ubuntu / PikaOS:** `sudo apt install ./neiro_@VERSION@_amd64.deb`
+          - **Arch Linux / CachyOS:** `sudo pacman -U neiro-@VERSION@-1-x86_64.pkg.tar.zst`
+          - **Fedora:** `sudo dnf install ./neiro-@VERSION@-1.x86_64.rpm`
+          - **openSUSE:** `sudo zypper install --allow-unsigned-rpm ./neiro-@VERSION@-1.x86_64.rpm`
+          - **Portable:** extract `neiro-@VERSION@-x86_64.tar.gz` and run `./neiro`
+          EOF
+          sed -i "s/@VERSION@/${GITHUB_REF_NAME#v}/g" notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "Neiro ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
+            --title "Neiro ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes --verify-tag
