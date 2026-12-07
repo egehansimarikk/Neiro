@@ -1,5 +1,5 @@
-//! Which of the account's playlists hold which songs (the status badges), and the dialog that
-//! changes that. Nothing here is written to disk: it is all about the account.
+//! Which of the account's playlists hold which songs (the status badges), the dialog that changes
+//! that, and making new playlists. Nothing here is written to disk: it is all about the account.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +12,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
     ui::{LoadState, NoticeKind, PlaylistChoice, PlaylistState},
-    ytm::model::{Card, editable_playlist},
+    ytm::model::{Card, CardKind, Privacy, account_playlist_card, editable_playlist},
 };
 
 use super::{Controller, Msg};
@@ -67,6 +67,19 @@ impl Memberships {
 
     fn knows(&self, playlist: &str) -> bool {
         self.playlists.iter().any(|p| p.id == playlist)
+    }
+
+    /// A playlist that was just made: listed at once, and empty. Returns whether it is new here.
+    fn add(&mut self, id: &str, title: &str) -> bool {
+        if self.knows(id) {
+            return false;
+        }
+        self.playlists.push(Playlist {
+            id: id.to_owned(),
+            title: title.to_owned(),
+        });
+        self.videos.insert(id.to_owned(), HashSet::new());
+        true
     }
 
     /// What a playlist holds, or `None` if it could not be read.
@@ -142,6 +155,17 @@ struct Dialog {
     changes: HashMap<String, bool>,
 }
 
+/// A playlist being made.
+struct Creating {
+    request: u64,
+    title: String,
+    /// The song of the "Add to playlists" dialog that asked: it goes in. `None` from the library.
+    video_id: Option<String>,
+}
+
+/// The id of a playlist that was made (`PL…`), and whether its song went in.
+pub(super) type Created = (String, Result<(), String>);
+
 #[derive(Default)]
 pub(super) struct Playlists {
     pub known: Memberships,
@@ -149,9 +173,24 @@ pub(super) struct Playlists {
     generation: u64,
     reading: Option<tokio::task::JoinHandle<()>>,
     dialog: Option<Dialog>,
+    /// The library's "New playlist" dialog is open.
+    naming: bool,
+    /// One at a time.
+    creating: Option<Creating>,
+    requests: u64,
+    /// Playlists made here that the library does not list yet.
+    unlisted: Vec<Card>,
 }
 
 impl Playlists {
+    /// The library's playlists, preceded by those made here that it does not list yet: YouTube
+    /// can take a moment to include a new one.
+    pub fn with_unlisted(&mut self, listed: Vec<Card>) -> Vec<Card> {
+        self.unlisted
+            .retain(|new| listed.iter().all(|c| c.id != new.id));
+        self.unlisted.iter().cloned().chain(listed).collect()
+    }
+
     fn stop_reading(&mut self) {
         if let Some(task) = self.reading.take() {
             task.abort();
@@ -235,7 +274,11 @@ impl Controller {
     pub(super) fn clear_playlists(&mut self) {
         self.playlists.stop_reading();
         self.playlists.known = Memberships::default();
+        self.playlists.creating = None;
+        self.playlists.unlisted.clear();
+        self.set_playlist_ui(|ui| ui.set_creating(false));
         self.close_playlist_dialog();
+        self.close_new_playlist();
     }
 
     pub(super) fn open_playlist_dialog(&mut self, id: &str) {
@@ -254,6 +297,7 @@ impl Controller {
         });
         self.set_playlist_ui(|ui| {
             ui.set_track_title(title.into());
+            ui.set_create_error(Default::default());
             ui.set_dialog_open(true);
         });
         if self.playlists.known.listed == Some(false) {
@@ -269,25 +313,32 @@ impl Controller {
         self.load_library();
     }
 
-    /// Build the dialog's rows from the list of playlists.
+    /// Build the dialog's rows from the list of playlists, keeping what the user has ticked.
     fn fill_playlist_dialog(&mut self) {
         let Some(dialog) = &mut self.playlists.dialog else {
             return;
         };
         let known = &self.playlists.known;
-        dialog.changes.clear();
+        dialog.changes.retain(|id, _| known.knows(id));
         dialog.rows = Rc::new(VecModel::from(
             known
                 .playlists
                 .iter()
-                .map(|p| known.choice(p, &dialog.video_id))
+                .map(|p| {
+                    let mut choice = known.choice(p, &dialog.video_id);
+                    if let Some(&before) = dialog.changes.get(&p.id) {
+                        choice.checked = !before;
+                    }
+                    choice
+                })
                 .collect::<Vec<_>>(),
         ));
         let (rows, state) = (Rc::clone(&dialog.rows), known.state());
+        let changed = !dialog.changes.is_empty();
         self.set_playlist_ui(|ui| {
             ui.set_choices(ModelRc::from(rows));
             ui.set_state(state);
-            ui.set_changed(false);
+            ui.set_changed(changed);
         });
     }
 
@@ -334,6 +385,152 @@ impl Controller {
             ui.set_dialog_open(false);
             ui.set_choices(ModelRc::default());
         });
+    }
+
+    pub(super) fn open_new_playlist(&mut self) {
+        if !self.yt.session().is_signed_in() {
+            self.sign_in();
+            return;
+        }
+        self.playlists.naming = true;
+        self.set_playlist_ui(|ui| {
+            ui.set_create_error(Default::default());
+            ui.set_new_open(true);
+        });
+    }
+
+    pub(super) fn close_new_playlist(&mut self) {
+        self.playlists.naming = false;
+        self.set_playlist_ui(|ui| ui.set_new_open(false));
+    }
+
+    /// From the library's dialog; `privacy` is the index of its choice.
+    pub(super) fn create_playlist(&mut self, title: &str, description: &str, privacy: i32) {
+        let privacy = match privacy {
+            1 => Privacy::Unlisted,
+            2 => Privacy::Public,
+            _ => Privacy::Private,
+        };
+        self.start_creating(title, description, privacy, None);
+    }
+
+    /// From the "Add to playlists" dialog: a private playlist with the dialog's song in it.
+    pub(super) fn create_playlist_for_song(&mut self, title: &str) {
+        let Some(video_id) = self.playlists.dialog.as_ref().map(|d| d.video_id.clone()) else {
+            return;
+        };
+        self.start_creating(title, "", Privacy::default(), Some(video_id));
+    }
+
+    fn start_creating(
+        &mut self,
+        title: &str,
+        description: &str,
+        privacy: Privacy,
+        video_id: Option<String>,
+    ) {
+        let title = title.trim().to_owned();
+        if title.is_empty() || self.playlists.creating.is_some() {
+            return;
+        }
+        self.playlists.requests += 1;
+        let request = self.playlists.requests;
+        self.playlists.creating = Some(Creating {
+            request,
+            title: title.clone(),
+            video_id: video_id.clone(),
+        });
+        self.set_playlist_ui(|ui| {
+            ui.set_creating(true);
+            ui.set_create_error(Default::default());
+        });
+        let yt = Arc::clone(&self.yt);
+        let description = description.trim().to_owned();
+        self.spawn(async move {
+            let result = match yt.create_playlist(&title, &description, privacy).await {
+                Ok(id) => {
+                    let added = match &video_id {
+                        Some(video_id) => yt.set_in_playlist(&id, video_id, true).await,
+                        None => Ok(()),
+                    };
+                    Ok((id, added.map_err(|e| e.to_string())))
+                }
+                Err(err) => Err(err.to_string()),
+            };
+            Msg::PlaylistCreated { request, result }
+        });
+    }
+
+    pub(super) fn on_playlist_created(&mut self, request: u64, result: Result<Created, String>) {
+        // Not there any more after a sign-out.
+        let Some(creating) = self.playlists.creating.take_if(|c| c.request == request) else {
+            return;
+        };
+        self.set_playlist_ui(|ui| ui.set_creating(false));
+        if !self.yt.session().is_signed_in() {
+            return;
+        }
+        // Whether the dialog that asked is still there.
+        let waiting = match &creating.video_id {
+            Some(video_id) => self
+                .playlists
+                .dialog
+                .as_ref()
+                .is_some_and(|d| &d.video_id == video_id),
+            None => self.playlists.naming,
+        };
+        let (id, added) = match result {
+            Ok(created) => created,
+            Err(err) => {
+                tracing::warn!(%err, "could not create a playlist");
+                if waiting {
+                    self.set_playlist_ui(|ui| ui.set_create_error(err.into()));
+                } else {
+                    self.notice(NoticeKind::PlaylistCreateFailed, &creating.title, &err);
+                }
+                return;
+            }
+        };
+
+        let card = Card {
+            id: account_playlist_card(&id),
+            title: creating.title,
+            subtitle: String::new(),
+            thumbnail: None,
+            kind: CardKind::Playlist,
+        };
+        let appended = self.playlists.known.add(&card.id, &card.title);
+        if let Some(video_id) = &creating.video_id {
+            match added {
+                Ok(()) => self.playlists.known.set(&card.id, video_id, true),
+                Err(err) => {
+                    tracing::warn!(%err, "could not put the song into the new playlist");
+                    self.notice(NoticeKind::PlaylistFailed, &card.title, &err);
+                }
+            }
+        }
+        if appended
+            && let Some(dialog) = &self.playlists.dialog
+            && let Some(playlist) = self.playlists.known.playlists.last()
+        {
+            dialog
+                .rows
+                .push(self.playlists.known.choice(playlist, &dialog.video_id));
+        }
+        self.refresh_playlist_dialog();
+        self.apply_status();
+        self.playlists.unlisted.insert(0, card.clone());
+        self.add_library_playlist(card);
+
+        if creating.video_id.is_none() {
+            if waiting {
+                self.close_new_playlist();
+            }
+            self.load_library();
+        } else if waiting {
+            // The dialog puts its title field away and shows the new row.
+            self.set_playlist_ui(|ui| ui.set_created(ui.get_created().wrapping_add(1)));
+        }
     }
 
     /// Show the changes at once, send them, undo what YouTube refuses.
@@ -452,6 +649,29 @@ mod tests {
         known.set("TV:VLPLa", "old", false);
         known.loaded("TV:VLPLa", videos(&["old"]));
         assert!(known.contains("new") && !known.contains("old"));
+    }
+
+    #[test]
+    fn a_new_playlist_is_listed_before_youtube_lists_it() {
+        let mut playlists = Playlists::default();
+        playlists.known.list(Some(&[card("TV:VLPLa")]));
+        assert!(playlists.known.add("TV:VLPLnew", "New"));
+        assert!(!playlists.known.add("TV:VLPLnew", "New"));
+        playlists.known.set("TV:VLPLnew", "v", true);
+        assert!(playlists.known.contains("v"));
+        playlists.unlisted.push(card("TV:VLPLnew"));
+
+        let ids = |cards: &[Card]| cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        let early = playlists.with_unlisted(vec![card("TV:VLPLa")]);
+        assert_eq!(ids(&early), ["TV:VLPLnew", "TV:VLPLa"]);
+        playlists.known.list(Some(&early));
+        assert!(playlists.known.contains("v"));
+
+        let later = playlists.with_unlisted(vec![card("TV:VLPLa"), card("TV:VLPLnew")]);
+        assert_eq!(ids(&later), ["TV:VLPLa", "TV:VLPLnew"]);
+        // Once listed, its absence means it was deleted.
+        let deleted = playlists.with_unlisted(vec![card("TV:VLPLa")]);
+        assert_eq!(ids(&deleted), ["TV:VLPLa"]);
     }
 
     #[test]

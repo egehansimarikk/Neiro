@@ -60,6 +60,8 @@ pub(super) struct Content {
     liked: Listing,
     pub hero: Option<Card>,
     library_requested: bool,
+    /// The tiles of the library's playlists.
+    library: Vec<Card>,
 }
 
 fn search_filter(filter: SearchFilter) -> model::SearchFilter {
@@ -584,13 +586,12 @@ impl Controller {
             Ok(library) => {
                 self.liked = library.liked.iter().map(|s| s.video_id.clone()).collect();
                 self.content.liked.songs = self.tracks.add_songs(&library.liked);
-                let playlists = self.cards_model(&library.playlists);
-                self.set_app(|app| {
-                    app.set_library_playlists(playlists);
-                    app.set_library_state(LoadState::Ready);
-                });
+                let playlists = self.playlists.with_unlisted(library.playlists);
+                self.content.library.clone_from(&playlists);
+                self.show_library_playlists();
+                self.set_app(|app| app.set_library_state(LoadState::Ready));
                 self.refresh_liked();
-                self.on_playlists((!library.playlists_missing).then_some(&library.playlists));
+                self.on_playlists((!library.playlists_missing).then_some(&playlists));
                 self.refresh_player();
             }
             Err(err) => {
@@ -599,6 +600,20 @@ impl Controller {
                 self.on_playlists(None);
             }
         }
+    }
+
+    fn show_library_playlists(&mut self) {
+        let cards = std::mem::take(&mut self.content.library);
+        let playlists = self.cards_model(&cards);
+        self.content.library = cards;
+        self.set_app(|app| app.set_library_playlists(playlists));
+    }
+
+    /// A playlist was just made: show its tile first.
+    pub(super) fn add_library_playlist(&mut self, card: Card) {
+        self.content.library.retain(|c| c.id != card.id);
+        self.content.library.insert(0, card);
+        self.show_library_playlists();
     }
 
     pub(super) fn refresh_liked(&mut self) {
@@ -625,6 +640,7 @@ impl Controller {
     pub(super) fn clear_library(&mut self) {
         self.content.library_requested = false;
         self.content.liked = Listing::default();
+        self.content.library.clear();
         self.content.pages.retain(|id, _| !id.starts_with("TV:"));
         self.set_app(|app| {
             app.set_library_playlists(ModelRc::new(VecModel::default()));

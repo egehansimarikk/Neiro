@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{
     json::{at, find, str_at, text, text_at, walk},
-    model::{Card, CardKind, Continuation, Item, Shelf, Song},
+    model::{Card, CardKind, Continuation, Item, Shelf, Song, account_playlist_card},
     parse::duration,
 };
 
@@ -33,9 +33,8 @@ fn artist_name(channel: &str) -> String {
 }
 
 fn playlist_card(id: &str, title: String, subtitle: String, thumbnail: Option<String>) -> Card {
-    let id = id.strip_prefix("VL").unwrap_or(id);
     Card {
-        id: format!("TV:VL{id}"),
+        id: account_playlist_card(id),
         title,
         subtitle,
         thumbnail,

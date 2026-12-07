@@ -29,6 +29,7 @@ export component Notice {
                     : AppState.notice == NoticeKind.update-unavailable ? @tr("Updates are unavailable for this copy of Neiro")
                     : AppState.notice == NoticeKind.update-check-failed ? @tr("Couldn't check for updates: {}", AppState.notice-detail)
                     : AppState.notice == NoticeKind.playlist-failed ? @tr("Couldn't update “{}”: {}", AppState.notice-title, AppState.notice-detail)
+                    : AppState.notice == NoticeKind.playlist-create-failed ? @tr("Couldn't create “{}”: {}", AppState.notice-title, AppState.notice-detail)
                     : @tr("Something went wrong: {}", AppState.notice-detail);
                 style: MaterialTypography.body_medium;
                 color: MaterialPalette.inverse_on_surface;

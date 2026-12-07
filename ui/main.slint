@@ -12,6 +12,7 @@ import { DetailView } from "views/detail.slint";
 import { LoginDialog } from "components/login_dialog.slint";
 import { UpdateDialog } from "components/update_dialog.slint";
 import { PlaylistDialog } from "components/playlist_dialog.slint";
+import { NewPlaylistDialog } from "components/new_playlist_dialog.slint";
 import { TooltipHost } from "components/tooltip.slint";
 import { Notice } from "components/notice.slint";
 import { MiniPlayer } from "components/mini_player.slint";
@@ -42,6 +43,7 @@ export component AppWindow inherits MaterialWindow {
     property <bool> dialog-open: AuthState.dialog-open;
     property <bool> update-open: UpdateState.dialog-open;
     property <bool> playlists-open: PlaylistState.dialog-open;
+    property <bool> new-playlist-open: PlaylistState.new-open;
     property <bool> mini: AppState.mini;
     property <bool> now-playing: AppState.now-playing-open;
 
@@ -58,6 +60,12 @@ export component AppWindow inherits MaterialWindow {
     }
     changed update-open => {
         if !root.update-open {
+            keys.focus();
+        }
+    }
+
+    changed new-playlist-open => {
+        if !root.new-playlist-open {
             keys.focus();
         }
     }
@@ -170,6 +178,11 @@ export component AppWindow inherits MaterialWindow {
     }
 
     if PlaylistState.dialog-open && !AppState.mini: PlaylistDialog {
+        width: 100%;
+        height: 100%;
+    }
+
+    if PlaylistState.new-open && !AppState.mini: NewPlaylistDialog {
         width: 100%;
         height: 100%;
     }

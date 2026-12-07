@@ -557,3 +557,39 @@ msgstr "Sistem Tepsisinde Küçültülmüş Başlat"
 
 msgid "Only the tray icon appears when Neiro starts"
 msgstr "Neiro açılırken yalnızca tepsi simgesi görünür"
+
+msgid "New playlist"
+msgstr "Yeni Çalma Listesi"
+
+msgid "Create new playlist"
+msgstr "Yeni çalma listesi oluştur"
+
+msgid "Title"
+msgstr "Başlık"
+
+msgid "Description (optional)"
+msgstr "Açıklama (isteğe bağlı)"
+
+msgid "Privacy"
+msgstr "Gizlilik"
+
+msgid "Private"
+msgstr "Gizli"
+
+msgid "Unlisted"
+msgstr "Liste Dışı"
+
+msgid "Public"
+msgstr "Herkese Açık"
+
+msgid "Create"
+msgstr "Oluştur"
+
+msgid "Creating the playlist…"
+msgstr "Çalma listesi oluşturuluyor…"
+
+msgid "Couldn't create the playlist: {}"
+msgstr "Çalma listesi oluşturulamadı: {}"
+
+msgid "Couldn't create “{}”: {}"
+msgstr "“{}” oluşturulamadı: {}"

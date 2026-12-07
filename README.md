@@ -57,7 +57,8 @@ relies on private APIs that can change or stop working without notice.
   the song's title, artists and length.
 - Liked songs and playlists can be filtered by title or artist and sorted. Signed in, songs you
   already have are marked in Home, Search and Explore, and a song can be added to or removed from
-  several playlists at once.
+  several playlists at once. New playlists (private, unlisted or public) can be made from the
+  Library, or while adding a song.
 - Signed in, stream URLs are asked for with the TV client first (its signature challenge is solved
   in an embedded QuickJS runtime), which is how Premium accounts can get 256 kbps. Otherwise, or if
   that fails, they come from the anonymous `VISIONOS` client (128 kbps).

@@ -1,0 +1,122 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, TextField, LinearProgressIndicator, Elevation } from "@material";
+import { PlaylistState } from "../state.slint";
+import { Chip } from "chip.slint";
+
+// Material 3 dialog: name a new playlist, drawn over the whole window. A click outside does not
+// close it, so that what was typed is not lost.
+export component NewPlaylistDialog inherits Rectangle {
+    background: MaterialPalette.scrim.with-alpha(0.55);
+    accessible-role: groupbox;
+    accessible-label: @tr("New playlist");
+
+    // 0 private, 1 unlisted, 2 public
+    property <int> privacy: 0;
+    property <string> name;
+    property <string> description;
+    property <bool> ready: root.name != "" && !PlaylistState.creating;
+
+    function create() {
+        if root.ready {
+            PlaylistState.create(root.name, root.description, root.privacy);
+        }
+    }
+
+    // Swallow clicks and scrolling aimed at the window behind.
+    TouchArea {
+        scroll-event => { accept }
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                PlaylistState.cancel-new();
+            }
+            accept
+        }
+
+        Elevation {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 440px;
+            height: card.min-height;
+            border_radius: MaterialStyleMetrics.border_radius_28;
+            background: MaterialPalette.surface_container_high;
+
+            TouchArea { }
+
+            card := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                MaterialText {
+                    text: @tr("New playlist");
+                    style: MaterialTypography.headline_small;
+                    color: MaterialPalette.on_surface;
+                }
+
+                TextField {
+                    label: @tr("Title");
+                    text <=> root.name;
+                    init => { self.focus(); }
+                    accepted => { root.create(); }
+                }
+
+                TextField {
+                    label: @tr("Description (optional)");
+                    text <=> root.description;
+                    accepted => { root.create(); }
+                }
+
+                VerticalLayout {
+                    spacing: 8px;
+
+                    MaterialText {
+                        text: @tr("Privacy");
+                        style: MaterialTypography.label_large;
+                        color: MaterialPalette.on_surface_variant;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+
+                        for label[i] in [@tr("Private"), @tr("Unlisted"), @tr("Public")]: Chip {
+                            text: label;
+                            selected: root.privacy == i;
+                            clicked => { root.privacy = i; }
+                        }
+                    }
+                }
+
+                if PlaylistState.creating: LinearProgressIndicator {
+                    indeterminate: true;
+                    accessible-label: @tr("Creating the playlist…");
+                }
+
+                if PlaylistState.create-error != "": MaterialText {
+                    text: @tr("Couldn't create the playlist: {}", PlaylistState.create-error);
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.error;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    TextButton {
+                        text: @tr("Cancel");
+                        clicked => { PlaylistState.cancel-new(); }
+                    }
+
+                    FilledButton {
+                        text: @tr("Create");
+                        enabled: root.ready;
+                        clicked => { root.create(); }
+                    }
+                }
+            }
+        }
+    }
+}

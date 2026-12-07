@@ -62,7 +62,7 @@ use self::{
     identity::Identity,
     models::{Bound, External, Tracks},
     playback::Playback,
-    playlists::Playlists,
+    playlists::{Created, Playlists},
     settings::Settings,
     update::{Checked, UpdateFailure, UpdateFlow},
     visualizer::Visualizer,
@@ -128,6 +128,11 @@ enum Msg {
         video_id: String,
         add: bool,
         result: Result<(), String>,
+    },
+    /// A new playlist was asked for.
+    PlaylistCreated {
+        request: u64,
+        result: Result<Created, String>,
     },
     Liked {
         video_id: String,
@@ -473,6 +478,7 @@ impl Controller {
                 add,
                 result,
             } => self.on_playlist_saved(&id, &video_id, add, result),
+            Msg::PlaylistCreated { request, result } => self.on_playlist_created(request, result),
             Msg::Liked {
                 video_id,
                 liked,
@@ -678,6 +684,18 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(playlists, on_save, |c| { c.save_playlists() });
     on!(playlists, on_cancel, |c| { c.close_playlist_dialog() });
     on!(playlists, on_retry, |c| { c.retry_playlists() });
+    on!(playlists, on_new_playlist, |c| { c.open_new_playlist() });
+    on!(playlists, on_cancel_new, |c| { c.close_new_playlist() });
+    on!(
+        playlists,
+        on_create,
+        |c, title: SharedString, description: SharedString, privacy: i32| {
+            c.create_playlist(&title, &description, privacy)
+        }
+    );
+    on!(playlists, on_create_for_song, |c, title: SharedString| {
+        c.create_playlist_for_song(&title)
+    });
 
     // Updates
     on!(update, on_check_now, |c| {

@@ -19,7 +19,8 @@ use super::{
     json::str_at,
     lyrics,
     model::{
-        Account, Card, Continuation, Feed, Item, Lyrics, Page, Radio, SearchFilter, Shelf, Song,
+        Account, Card, Continuation, Feed, Item, Lyrics, Page, Privacy, Radio, SearchFilter, Shelf,
+        Song,
     },
     parse,
     personal::{self, Station},
@@ -106,6 +107,27 @@ fn playlist_edit(playlist_id: &str, video_id: &str, add: bool) -> Map<String, Va
     let mut request = body("playlistId", playlist_id);
     request.insert("actions".into(), Value::Array(vec![action]));
     request
+}
+
+/// The body of a `playlist/create` request.
+fn playlist_creation(title: &str, description: &str, privacy: Privacy) -> Map<String, Value> {
+    let privacy = match privacy {
+        Privacy::Private => "PRIVATE",
+        Privacy::Unlisted => "UNLISTED",
+        Privacy::Public => "PUBLIC",
+    };
+    let mut request = body("title", title);
+    request.insert("description".into(), description.into());
+    request.insert("privacyStatus".into(), privacy.into());
+    request
+}
+
+/// The new playlist's id (`PL…`) in the answer to `playlist/create`.
+fn created_playlist(response: &Value) -> Option<String> {
+    str_at(response, "/playlistId")
+        .map(|id| id.strip_prefix("VL").unwrap_or(id))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 fn search_params(filter: SearchFilter) -> Option<&'static str> {
@@ -661,6 +683,22 @@ impl YtMusic {
         Ok(songs.into_iter().map(|s| s.video_id).collect())
     }
 
+    /// Make a new, empty playlist on the account. Returns its id (`PL…`).
+    pub async fn create_playlist(
+        &self,
+        title: &str,
+        description: &str,
+        privacy: Privacy,
+    ) -> Result<String, Error> {
+        let request = playlist_creation(title, description, privacy);
+        let response = self
+            .innertube
+            .call(&TV, "playlist/create", request, Auth::Account)
+            .await?;
+        dump("tv-playlist-create", &response);
+        created_playlist(&response).ok_or(Error::Parse("no id for the new playlist"))
+    }
+
     /// Put a video into one of the account's playlists (`playlist_id` is `PL…`), or take it out.
     pub async fn set_in_playlist(
         &self,
@@ -997,6 +1035,36 @@ mod tests {
                 "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
                 "removedVideoId": "vid00000001",
             }])
+        );
+    }
+
+    #[test]
+    fn a_new_playlist_says_who_can_see_it() {
+        let request = Value::Object(playlist_creation("Road", "", Privacy::default()));
+        assert_eq!(
+            request,
+            serde_json::json!({
+                "title": "Road",
+                "description": "",
+                "privacyStatus": "PRIVATE",
+            })
+        );
+        for (privacy, status) in [(Privacy::Unlisted, "UNLISTED"), (Privacy::Public, "PUBLIC")] {
+            let request = playlist_creation("Road", "Songs", privacy);
+            assert_eq!(request["privacyStatus"], status);
+        }
+    }
+
+    #[test]
+    fn the_new_playlists_id_comes_without_vl() {
+        for id in ["PLnew", "VLPLnew"] {
+            let response = serde_json::json!({ "playlistId": id });
+            assert_eq!(created_playlist(&response).as_deref(), Some("PLnew"));
+        }
+        assert_eq!(created_playlist(&serde_json::json!({})), None);
+        assert_eq!(
+            created_playlist(&serde_json::json!({ "playlistId": "VL" })),
+            None
         );
     }
 

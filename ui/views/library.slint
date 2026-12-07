@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, FilledButton, TextButton } from "@material";
-import { AppState, AuthState, AppIcons, LoadState, Page } from "../state.slint";
+import { AppState, AuthState, PlaylistState, AppIcons, LoadState, Page } from "../state.slint";
 import { SectionHeader, CardGrid } from "../components/shelf.slint";
 import { TrackList } from "../components/track_list.slint";
 import { ListFilter } from "../components/list_filter.slint";
@@ -77,6 +77,16 @@ export component LibraryView {
             if AuthState.signed-in: LoadStatus {
                 state: AppState.library-state;
                 retry => { AppState.reload(Page.library); }
+            }
+
+            if AuthState.signed-in && root.section == 0: HorizontalLayout {
+                alignment: start;
+
+                FilledButton {
+                    icon: AppIcons.add;
+                    text: @tr("New playlist");
+                    clicked => { PlaylistState.new-playlist(); }
+                }
             }
 
             if AuthState.signed-in && root.section == 0: CardGrid {

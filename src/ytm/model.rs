@@ -87,6 +87,22 @@ pub fn editable_playlist(card_id: &str) -> Option<&str> {
         .filter(|id| id.starts_with("PL"))
 }
 
+/// The library tile id of a playlist read with the account; `playlist_id` with or without `VL`.
+pub fn account_playlist_card(playlist_id: &str) -> String {
+    let id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    format!("TV:VL{id}")
+}
+
+/// Who can see a playlist.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Privacy {
+    #[default]
+    Private,
+    /// Anyone with the link.
+    Unlisted,
+    Public,
+}
+
 /// How to ask for the next part of a list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Continuation {

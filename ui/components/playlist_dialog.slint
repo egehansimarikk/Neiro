@@ -1,5 +1,5 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, LinearProgressIndicator, Elevation, ScrollView, CheckBoxTile, CheckState } from "@material";
-import { PlaylistState, LoadState } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, TextField, LinearProgressIndicator, Elevation, ScrollView, CheckBoxTile, CheckState } from "@material";
+import { PlaylistState, LoadState, AppIcons } from "../state.slint";
 
 // Material 3 dialog: tick the playlists a song belongs to, drawn over the whole window.
 export component PlaylistDialog inherits Rectangle {
@@ -7,13 +7,24 @@ export component PlaylistDialog inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: @tr("Add to playlists");
 
+    // The title field for a new playlist is out.
+    property <bool> naming;
+    property <int> created: PlaylistState.created;
+
+    function stop-naming() {
+        root.naming = false;
+        keys.focus();
+    }
+
+    changed created => { root.stop-naming(); }
+
     // Swallow clicks and scrolling aimed at the window behind; a click outside closes.
     TouchArea {
         scroll-event => { accept }
         clicked => { PlaylistState.cancel(); }
     }
 
-    FocusScope {
+    keys := FocusScope {
         init => { self.focus(); }
         key-pressed(event) => {
             if event.text == Key.Escape {
@@ -73,6 +84,10 @@ export component PlaylistDialog inherits Rectangle {
                     height: min(PlaylistState.choices.length, 4) * 72px;
                     content_height: PlaylistState.choices.length * 72px;
 
+                    // A new playlist is the last row: bring it into view.
+                    property <int> created: PlaylistState.created;
+                    changed created => { self.content_y = self.height - self.content_height; }
+
                     for choice[i] in PlaylistState.choices: CheckBoxTile {
                         y: i * 72px;
                         width: parent.width;
@@ -86,6 +101,70 @@ export component PlaylistDialog inherits Rectangle {
                         checked_state_changed(state) => {
                             PlaylistState.toggle(i, state == CheckState.checked);
                         }
+                    }
+                }
+
+                if PlaylistState.state == LoadState.ready && !root.naming: HorizontalLayout {
+                    alignment: start;
+
+                    TextButton {
+                        icon: AppIcons.add;
+                        text: @tr("Create new playlist");
+                        clicked => { root.naming = true; }
+                    }
+                }
+
+                if PlaylistState.state == LoadState.ready && root.naming: form := VerticalLayout {
+                    spacing: 8px;
+
+                    property <string> title;
+
+                    function create() {
+                        if form.title != "" && !PlaylistState.creating {
+                            PlaylistState.create-for-song(form.title);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        TextField {
+                            horizontal-stretch: 1;
+                            label: @tr("Title");
+                            text <=> form.title;
+                            enabled: !PlaylistState.creating;
+                            init => { self.focus(); }
+                            accepted => { form.create(); }
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    root.stop-naming();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+
+                            TextButton {
+                                text: @tr("Create");
+                                enabled: form.title != "" && !PlaylistState.creating;
+                                clicked => { form.create(); }
+                            }
+                        }
+                    }
+
+                    if PlaylistState.creating: LinearProgressIndicator {
+                        indeterminate: true;
+                        accessible-label: @tr("Creating the playlist…");
+                    }
+
+                    if PlaylistState.create-error != "": MaterialText {
+                        text: @tr("Couldn't create the playlist: {}", PlaylistState.create-error);
+                        style: MaterialTypography.body_small;
+                        color: MaterialPalette.error;
+                        wrap: word-wrap;
                     }
                 }
 

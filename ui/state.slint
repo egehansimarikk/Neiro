@@ -74,7 +74,7 @@ export struct PlaylistChoice {
 
 export enum LyricsState { none, loading, synced, plain }
 
-export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, update-latest, update-managed, update-unavailable, update-check-failed, playlist-failed }
+export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, update-latest, update-managed, update-unavailable, update-check-failed, playlist-failed, playlist-create-failed }
 
 export enum SignInState { requesting, waiting, failed }
 
@@ -126,6 +126,7 @@ export global AppIcons {
     out property <image> check: @image-url("icons/check.svg");
     out property <image> arrow-back: @image-url("icons/arrow_back.svg");
     out property <image> playlist-add: @image-url("icons/playlist_add.svg");
+    out property <image> add: @image-url("icons/add.svg");
     out property <image> fullscreen: @image-url("icons/fullscreen.svg");
     out property <image> mini-player: @image-url("icons/picture_in_picture.svg");
     out property <image> full-window: @image-url("icons/open_in_full.svg");
@@ -309,7 +310,7 @@ export global EqState {
     callback set-enabled(enabled: bool);
 }
 
-// The "Add to playlists" dialog.
+// The "Add to playlists" and "New playlist" dialogs.
 export global PlaylistState {
     in property <bool> dialog-open;
     in property <string> track-title;
@@ -322,6 +323,18 @@ export global PlaylistState {
     callback save();
     callback cancel();
     callback retry();
+
+    // Making a playlist: one at a time. `create-error` is why the last one failed, empty if it
+    // did not; `created` counts those made from the "Add to playlists" dialog.
+    in property <bool> new-open; // the library's dialog
+    in property <bool> creating;
+    in property <string> create-error;
+    in property <int> created;
+
+    callback new-playlist();
+    callback cancel-new();
+    callback create(title: string, description: string, privacy: int); // 0 private, 1 unlisted, 2 public
+    callback create-for-song(title: string); // private, with the dialog's song
 }
 
 // The self-updater.
