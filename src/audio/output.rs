@@ -17,7 +17,7 @@ use super::{
     dsp::{AtomicF32, Dsp, DspParams},
 };
 
-/// Output rate used when the device supports it (Opus's native rate).
+/// Output rate used when the device supports it.
 const PREFERRED_RATE: u32 = 48_000;
 /// Sample ring between mixer and callback, in seconds of audio.
 const RING_SECS: f32 = 0.5;
@@ -109,8 +109,8 @@ pub fn open(
         .map_or_else(|_| "Output".to_owned(), |d| d.name().to_owned());
 
     let default = device.default_output_config().map_err(|e| err(&e))?;
-    // f32 at 48 kHz when offered: YouTube's Opus is 48 kHz, so it then plays without resampling
-    // (PipeWire advertises up to 192 kHz as its "default"). Otherwise the device's default rate.
+    // f32 at 48 kHz when offered: the usual PipeWire graph rate (PipeWire advertises up to 192 kHz
+    // as its "default"). Otherwise the device's default rate.
     let f32_configs: Vec<_> = device
         .supported_output_configs()
         .map_err(|e| err(&e))?

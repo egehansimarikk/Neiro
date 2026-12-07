@@ -66,7 +66,7 @@ component DeviceMenu inherits PopupWindow {
     }
 }
 
-// Small "48 kHz · Opus 160 kbps" chip.
+// Small "48 kHz · AAC 128 kbps" chip.
 // Use `TelemetryChip`, not this: a Text's preferred width is measured once and not re-measured when
 // its text changes later (Slint 1.19), so the chip is recreated for every new text (see below).
 component TelemetryPill inherits Rectangle {

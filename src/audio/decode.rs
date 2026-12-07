@@ -9,7 +9,10 @@ use std::{
 use symphonia::core::{
     codecs::{CodecParameters, audio::AudioDecoderOptions},
     errors::Error as SymError,
-    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
+    formats::{
+        FormatOptions, FormatReader, SeekMode, SeekTo, TrackType, probe::Hint,
+        well_known::FORMAT_ID_MKV,
+    },
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::{MetadataOptions, StandardTag},
     units::{Time, TimeBase, Timestamp},
@@ -18,7 +21,6 @@ use symphonia::core::{
 use super::{
     Error, Remote, Source, TrackInfo,
     http::{Abort, HttpSource},
-    opus::CODECS,
     resample::StereoResampler,
 };
 
@@ -180,8 +182,8 @@ struct Decoded {
     skip_frames: u64,
     /// Source-rate position of the next frame we output.
     src_pos: u64,
-    /// The container's stated length in source-rate frames. Output stops there, which removes
-    /// end padding that demuxers do not trim (Matroska `DiscardPadding`).
+    /// Matroska only: the stated length in source-rate frames. Output stops there, which removes
+    /// end padding the demuxer does not trim (`DiscardPadding`).
     end_frame: Option<u64>,
     flushed: bool,
 }
@@ -199,7 +201,8 @@ impl Decoded {
         let Some(CodecParameters::Audio(params)) = &track.codec_params else {
             return Err(Error::NoAudioTrack);
         };
-        let decoder = CODECS.make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
         let track_id = track.id;
         let time_base = track.time_base;
         let source_rate = decoder
@@ -226,7 +229,9 @@ impl Decoded {
             .or_else(|| {
                 let tb = media.time_base?;
                 tb.calc_duration(media.duration?).map(|t| t.as_secs_f64())
-            });
+            })
+            // A fragmented MP4 without an index states a length of zero: that is "unknown".
+            .filter(|&secs| secs > 0.0);
         let bitrate_kbps = match (byte_len, duration_secs) {
             (Some(bytes), Some(secs)) if secs > 1.0 => {
                 Some((bytes as f64 * 8.0 / secs / 1000.0).round() as u32)
@@ -257,6 +262,10 @@ impl Decoded {
         let resampler = (source_rate != out_rate)
             .then(|| StereoResampler::new(source_rate, out_rate))
             .transpose()?;
+        // Not for MP4: a fragmented one may state only its first fragment's length.
+        let end_frame = duration_secs
+            .filter(|_| format.format_info().format == FORMAT_ID_MKV)
+            .map(|d| (d * f64::from(source_rate)).round() as u64);
         Ok(Self {
             format,
             decoder,
@@ -269,7 +278,7 @@ impl Decoded {
             stereo: Vec::new(),
             skip_frames: 0,
             src_pos: 0,
-            end_frame: duration_secs.map(|d| (d * f64::from(source_rate)).round() as u64),
+            end_frame,
             flushed: false,
         })
     }
@@ -424,7 +433,6 @@ fn downmix_to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
 
 fn codec_display_name(short: &str) -> String {
     match short {
-        "opus" => "Opus".into(),
         "aac" => "AAC".into(),
         "flac" => "FLAC".into(),
         "vorbis" => "Vorbis".into(),
@@ -450,7 +458,7 @@ mod tests {
 
     /// Decodes the files or URLs in `NEIRO_TEST_MEDIA` (comma-separated): each must be a stereo 1 kHz
     /// sine of known length, e.g. made with
-    /// `ffmpeg -f lavfi -i sine=frequency=1000:duration=6 -ac 2 -c:a libopus tone.webm`.
+    /// `ffmpeg -f lavfi -i sine=frequency=1000:duration=6 -ac 2 -c:a aac tone.m4a`.
     /// Checks length, pitch (zero crossings) and seek accuracy at a 48 kHz output rate.
     #[test]
     #[ignore = "needs media files: set NEIRO_TEST_MEDIA"]
@@ -533,7 +541,7 @@ mod tests {
 
     #[test]
     fn names_codecs() {
-        assert_eq!(codec_display_name("opus"), "Opus");
+        assert_eq!(codec_display_name("aac"), "AAC");
         assert_eq!(codec_display_name("pcm_s16le"), "PCM");
         assert_eq!(codec_display_name("mp3"), "MP3");
     }

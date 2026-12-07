@@ -21,9 +21,10 @@ use super::{
     solver::Solver,
 };
 
-/// Preference: Opus ~160k, AAC 128k, then the smaller Opus streams. HE-AAC (139) only as a
-/// last resort: symphonia decodes it without its high band.
-const ITAGS: [u64; 5] = [251, 140, 250, 249, 139];
+/// The only itags played, best first: AAC 256k, AAC 128k, and HE-AAC as a last resort (symphonia
+/// decodes it without its high band). All are M4A. The WebM/Opus streams are never picked: there is
+/// no Opus decoder (see "Decisions on record" in CLAUDE.md).
+const ITAGS: [u64; 3] = [141, 140, 139];
 /// Stop using a cached URL this long before it expires.
 const EXPIRY_MARGIN_SECS: u64 = 600;
 /// Assumed lifetime when a URL does not say.
@@ -65,15 +66,18 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The best audio-only format of a `/player` response.
+/// The best playable audio-only format of a `/player` response.
 fn pick(response: &Value) -> Option<&Value> {
     let formats = response
         .pointer("/streamingData/adaptiveFormats")?
         .as_array()?;
+    let rank = |f: &Value| {
+        let itag = f.get("itag").and_then(Value::as_u64)?;
+        ITAGS.iter().position(|&i| i == itag)
+    };
     formats
         .iter()
         .filter(|f| {
-            let audio = str_at(f, "/mimeType").is_some_and(|m| m.starts_with("audio/"));
             // Skip loudness-compressed variants and dubbed languages.
             let drc = f.get("isDrc").and_then(Value::as_bool) == Some(true);
             let dubbed = f
@@ -81,14 +85,11 @@ fn pick(response: &Value) -> Option<&Value> {
                 .and_then(Value::as_bool)
                 == Some(false);
             let usable = f.get("url").is_some() || f.get("signatureCipher").is_some();
-            audio && !drc && !dubbed && usable
+            !drc && !dubbed && usable
         })
-        .min_by_key(|f| {
-            let itag = f.get("itag").and_then(Value::as_u64).unwrap_or(0);
-            let rank = ITAGS.iter().position(|&i| i == itag).unwrap_or(ITAGS.len());
-            let bitrate = f.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
-            (rank, u64::MAX - bitrate)
-        })
+        .filter_map(|f| Some((rank(f)?, f)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, f)| f)
 }
 
 /// `playabilityStatus` as an error, unless it is `OK`.
@@ -247,20 +248,37 @@ mod tests {
     }
 
     #[test]
-    fn prefers_opus_then_aac_and_skips_unusable_formats() {
-        let mut drc = format(251, "audio/webm");
+    fn prefers_the_best_aac_and_skips_unusable_formats() {
+        let mut drc = format(141, "audio/mp4");
         drc["isDrc"] = true.into();
-        let mut dubbed = format(251, "audio/webm");
+        let mut dubbed = format(141, "audio/mp4");
         dubbed["audioTrack"] = json!({"audioIsDefault": false});
         let response = json!({"streamingData": {"adaptiveFormats": [
             drc, dubbed,
             format(137, "video/mp4"),
+            format(251, "audio/webm"),
             format(139, "audio/mp4"),
             format(140, "audio/mp4"),
-            {"itag": 251, "mimeType": "audio/webm"},
+            {"itag": 141, "mimeType": "audio/mp4"},
         ]}});
         assert_eq!(pick(&response).unwrap()["itag"], 140);
         assert!(pick(&json!({})).is_none());
+
+        let premium = json!({"streamingData": {"adaptiveFormats": [
+            format(140, "audio/mp4"),
+            format(141, "audio/mp4"),
+        ]}});
+        assert_eq!(pick(&premium).unwrap()["itag"], 141);
+    }
+
+    #[test]
+    fn never_picks_opus() {
+        let response = json!({"streamingData": {"adaptiveFormats": [
+            format(249, "audio/webm"),
+            format(250, "audio/webm"),
+            format(251, "audio/webm"),
+        ]}});
+        assert!(pick(&response).is_none());
     }
 
     #[test]

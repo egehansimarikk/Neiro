@@ -70,7 +70,6 @@ src/
   audio/           engine.rs   Engine handle (UI) + mixer thread: gapless, crossfade, seek, devices
                    track.rs    per-track thread: open → decode → resample → chunk ring (epoch-stamped)
                    decode.rs   symphonia probe/decode, trimming, downmix; PcmSource trait
-                   opus.rs     opus-decoder registered as a symphonia codec
                    http.rs     reqwest range streamer (tokio) behind a blocking Read + Seek
                    resample.rs rubato FFT, fixed ratio, delay-compensated
                    dsp.rs      seqlock coefficient set, biquad chain, preamp, ramps, soft clip
@@ -167,14 +166,14 @@ types from the domain modules.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Opus (itag 251) | `symphonia` 0.6 demuxes WebM (`mkv` feature) but has **no Opus decoder**: register the pure-Rust `opus-decoder` crate as a symphonia codec. If it fails M2 testing, fall back to AAC (itag 140/141, symphonia `aac`). No libopus / C. | keeps the pure-Rust rule |
-| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` (anonymous) for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only, `VISIONOS` for `/player` stream URLs (needs a `visitorData` id; direct Opus 251 / AAC 140, no cipher). If it refuses a track and the user is signed in, retry with the TV client + signature / `n` solver. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused |
+| Stream format | **M4A/AAC only**: itag 141 (256 kbps) if offered, else 140 (128 kbps), else 139, decoded by symphonia's own `isomp4` + `aac`. `opus-decoder` 0.1.1 **failed live CELT testing** (2026-12: panic "attempt to shift left with overflow" in `celt/vq.rs` on real YouTube frames, playback silent) and was removed. WebM/Opus streams are never picked, and Opus files do not play. No libopus / C. Do not reintroduce an Opus decoder without asking. | keeps the pure-Rust rule |
+| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` (anonymous) for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only, `VISIONOS` for `/player` stream URLs (needs a `visitorData` id; direct AAC 140, no cipher). If it refuses a track and the user is signed in, retry with the TV client + signature / `n` solver. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused |
 | Cipher solver | `yt-dlp/ejs` 0.9.0 vendored in `ytm/solver_js/` (Unlicense; bundles astring MIT, meriyah ISC), run with the player's whole script in embedded QuickJS (`rquickjs`); player + preprocessed solver cached under `~/.cache/neiro/player/<id>/`. Upgrade by replacing both files. | regex extraction breaks with every player update |
 | Account (M3, owner decision) | The OAuth token is sent **only with the TV client** (library, playlists, likes, stream fallback). Home, search and lyrics stay anonymous, so Home is not personalised. | Google rejects OAuth tokens on `WEB_REMIX` since 2025-08 |
-| Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; Opus plays unresampled |
+| Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; YouTube's AAC (44.1 kHz) is resampled by rubato |
 | Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (EQ, preamp, volume, soft clip) runs **in the callback** so EQ/volume react instantly; coefficients come from the mixer through a sequence lock over atomics. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
 | Resampling (M2) | `rubato` `Fft` (fixed ratio) on the track thread, to the output rate; delay removed, tail flushed to the exact length. | quality + pure Rust |
-| Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made Opus/WebM, AAC/M4A, Ogg Opus |
+| Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration, **Matroska only**: fragmented MP4 without one global `sidx` states a length of 0 or of the first fragment); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made WebM, AAC/M4A, Ogg |
 | Test audio | `Source::Synth` (generated tones, `audio/test_synth.rs`) exists only under `cfg(test)`. The app plays `Source::Remote` (video id, URL resolved on the track thread), `Url` and `File`. | engine tests without network or media files |
 | Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
 | Caches (M4) | `cache.redb` indexes one file per entry under `covers/` (200 MiB), `audio/` (1 GiB) and `metadata/` (32 MiB), least recently used evicted first. Metadata = Home (1 h), Explore and pages (6 h), lyrics (30 d), keyed by language; an expired answer still serves when the request fails. **Account data is never cached.** A stream is cached only once downloaded completely. | replay and startup without the network; no personal data left behind after sign-out |
@@ -288,7 +287,7 @@ package manager". If no package manager owns it → portable `.tar.gz`.
 
 Current (M1–M3): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
 `thiserror` 2, `anyhow` 1, `tracing` 0.1, `tracing-subscriber` 0.3, `symphonia` 0.6.1 (default
-features + `isomp4`, `aac`, `mp3`), `opus-decoder` 0.1.1, `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1,
+features + `isomp4`, `aac`, `mp3`), `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1,
 `crossbeam` 0.8.5, `biquad` 0.6.0, `rubato` 5.1.0 + `audioadapter-buffers` 5.2, `reqwest` 0.13.5
 (`rustls`, `stream`, `form`, `query`, `gzip`), `tokio` 1.54 (`rt-multi-thread`, `net`, `time`, `sync`,
 `process`), `serde` / `serde_json` 1, `rquickjs` 0.15.0 (compiles QuickJS, C, with the system compiler),
@@ -333,8 +332,8 @@ Milestones are only "done" when all of the above pass and nothing is stubbed.
       home/explore/library/audio pages, player bar with waveform seek, side drawer
       (now playing / synced lyrics / queue / EQ), dynamic artwork theming with transitions,
       mock playback, Turkish/English.
-- [x] **M2 Audio engine** — reqwest range streamer, per-track decode threads, symphonia +
-      opus-decoder (AAC/MP3/FLAC/Vorbis too), rubato resampling, 10-band biquad EQ + preamp + soft
+- [x] **M2 Audio engine** — reqwest range streamer, per-track decode threads, symphonia
+      (AAC/MP3/FLAC/Vorbis; Opus dropped after M4, see Decisions), rubato resampling, 10-band biquad EQ + preamp + soft
       clip in the callback, gapless playback + crossfade (0–12 s), seek, cpal/PipeWire output with
       device selection and hot-plug rescan, real telemetry (codec, rates, bitrate, buffer,
       underruns), `neiro [FILE|URL]...`. Media test: `NEIRO_TEST_MEDIA=a.webm,b.m4a,http://…

@@ -22,7 +22,6 @@ mod dsp;
 mod engine;
 pub mod eq;
 mod http;
-mod opus;
 mod output;
 mod resample;
 #[cfg(test)]
@@ -103,7 +102,7 @@ impl PartialEq for Remote {
 /// Where a track's audio comes from.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
-    /// A local file (any container / codec symphonia is built with, plus Opus).
+    /// A local file (any container / codec symphonia is built with).
     File(PathBuf),
     /// An HTTP(S) URL, streamed with range requests.
     Url(String),

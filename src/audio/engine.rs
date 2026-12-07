@@ -36,7 +36,7 @@ pub const MAX_CROSSFADE_SECS: f32 = 12.0;
 /// What the decoder found out about a track.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackInfo {
-    /// "Opus", "AAC", "FLAC", …
+    /// "AAC", "FLAC", "MP3", …
     pub codec: String,
     pub source_rate: u32,
     pub channels: usize,
