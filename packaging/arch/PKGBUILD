@@ -2,7 +2,7 @@
 # Builds the checked-out source (used by the release workflow): `cd packaging/arch && makepkg`.
 # The package must be called `neiro`: the self-updater only updates packages of that name.
 pkgname=neiro
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Native YouTube Music client for the Linux desktop'
 arch=('x86_64')
