@@ -1079,6 +1079,21 @@ impl YtMusic {
         Ok(url)
     }
 
+    /// Look up the URL of the song that comes next, so that it starts without waiting.
+    pub async fn prefetch_stream(self: &Arc<Self>, video_id: &str) {
+        let (this, id) = (Arc::clone(self), video_id.to_owned());
+        let on_disk = tokio::task::spawn_blocking(move || {
+            !this.distrusted().contains(&id) && this.audio_path(&id).is_some()
+        });
+        // A cached song is played from the disk: nothing to ask for.
+        if on_disk.await.unwrap_or(false) {
+            return;
+        }
+        if let Err(err) = self.stream_url(video_id).await {
+            tracing::debug!(%err, video_id, "could not look up the next stream ahead");
+        }
+    }
+
     /// Playing failed: the URL expired (or the network changed), or the cached copy is damaged.
     pub fn forget_stream(&self, video_id: &str) {
         self.streams.forget(video_id);
@@ -1091,13 +1106,17 @@ impl YtMusic {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    // The three below touch the disk: call them off the UI thread.
+    // The four below touch the disk: call them off the UI thread.
 
     pub fn cached_audio(&self, video_id: &str) -> Option<PathBuf> {
         if self.distrusted().remove(video_id) {
             self.discard_audio(video_id);
             return None;
         }
+        self.audio_path(video_id)
+    }
+
+    fn audio_path(&self, video_id: &str) -> Option<PathBuf> {
         let disk = self.disk.as_ref()?;
         let account_only =
             self.session.is_signed_in() && self.remembered().gets_premium != Some(false);

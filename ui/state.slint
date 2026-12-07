@@ -225,6 +225,7 @@ export global AppState {
     // Space used by the artwork, audio and metadata caches; negative when there is no cache.
     in property <int> cache-mb: -1;
     callback clear-cache();
+    callback open-support(); // the donation page, in the web browser
 }
 
 export global PlayerState {

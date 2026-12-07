@@ -129,7 +129,8 @@ jobs:
           - **Arch Linux / CachyOS:** \`sudo pacman -U neiro-@VERSION@-1-x86_64.pkg.tar.zst\`
           - **Fedora:** \`sudo dnf install ./neiro-@VERSION@-1.x86_64.rpm\`
           - **openSUSE:** \`sudo zypper install --allow-unsigned-rpm ./neiro-@VERSION@-1.x86_64.rpm\`
-          - **Portable / Taşınabilir:** Extract / Çıkarın \`neiro-@VERSION@-x86_64.tar.gz\` → \`./neiro\`
+          - **Portable / Taşınabilir:** Extract / Çıkarın \`neiro-@VERSION@-x86_64.tar.gz\` → \`./install.sh\`
+          - **Upgrading a .tar.gz install from 0.1.2 or older:** run \`./install.sh\` once to update the menu entry and icon. / **0.1.2 veya daha eski .tar.gz kurulumundan geçiyorsanız:** menü girdisi ve simge için \`./install.sh\` dosyasını bir kez çalıştırın.
           EOF
           sed -i "s/@VERSION@/${GITHUB_REF_NAME#v}/g" notes.md
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \

@@ -1,7 +1,6 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, Icon, Elevation, HorizontalDivider } from "@material";
 import { AppState, PlayerState, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
-import { Spectrum } from "spectrum.slint";
 import { WaveformSeek } from "waveform_seek.slint";
 import { LevelSlider } from "eq_slider.slint";
 import { TipIconButton, TipFilledIconButton, TooltipArea } from "tooltip.slint";
@@ -137,9 +136,11 @@ export component PlayerBar inherits Rectangle {
         padding-right: 16px;
         spacing: 16px;
 
+        // The two sides are sized alike, which puts the centre column in the middle of the bar.
         // ── Left: current track ──────────────────────────────────────────────
         HorizontalLayout {
-            min-width: 240px;
+            min-width: 308px;
+            preferred-width: 308px;
             max-width: 360px;
             horizontal-stretch: 1;
             spacing: 12px;
@@ -217,12 +218,8 @@ export component PlayerBar inherits Rectangle {
             spacing: 2px;
 
             HorizontalLayout {
+                alignment: center;
                 spacing: 8px;
-
-                // Two equal spacers keep the buttons centred; the visualizer sits in one.
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
 
                 VerticalLayout {
                     alignment: center;
@@ -272,17 +269,6 @@ export component PlayerBar inherits Rectangle {
                         clicked => { PlayerState.cycle-repeat(); }
                     }
                 }
-
-                Rectangle {
-                    horizontal-stretch: 1;
-
-                    if AppState.visualizer: Spectrum {
-                        x: 12px;
-                        y: (parent.height - self.height) / 2;
-                        width: clamp(parent.width - 12px, 0px, 140px);
-                        height: 28px;
-                    }
-                }
             }
 
             HorizontalLayout {
@@ -321,7 +307,8 @@ export component PlayerBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             spacing: 4px;
-            min-width: 300px;
+            min-width: 308px;
+            preferred-width: 308px;
             max-width: 360px;
             horizontal-stretch: 1;
 

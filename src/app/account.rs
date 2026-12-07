@@ -12,6 +12,8 @@ use crate::{
 use super::{Controller, Msg, content::FeedKind};
 
 const XDG_OPEN: &str = "/usr/bin/xdg-open";
+/// Also in `.github/FUNDING.yml`.
+const SUPPORT_URL: &str = "https://kreosus.com/egehansimarikk";
 
 #[derive(Default)]
 pub(super) struct SignIn {
@@ -188,8 +190,16 @@ impl Controller {
     }
 
     pub(super) fn open_browser(&self) {
-        let url = self.sign_in.url.clone();
-        // It came from Google's answer; still, only ever hand a web address to the desktop.
+        // It came from Google's answer.
+        self.open_url(self.sign_in.url.clone());
+    }
+
+    pub(super) fn open_support(&self) {
+        self.open_url(SUPPORT_URL.to_owned());
+    }
+
+    fn open_url(&self, url: String) {
+        // Only ever hand a web address to the desktop.
         if !url.starts_with("https://") {
             return;
         }

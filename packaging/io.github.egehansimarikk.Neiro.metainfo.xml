@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.egehansimarikk.Neiro</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+
+  <name>Neiro</name>
+  <summary>Native YouTube Music client for the Linux desktop</summary>
+  <summary xml:lang="tr">Linux masaüstü için yerel YouTube Music istemcisi</summary>
+
+  <developer id="io.github.egehansimarikk">
+    <name>Egehan Şımarık</name>
+  </developer>
+
+  <description>
+    <p>
+      Neiro is a native YouTube Music client for the Linux desktop, written in Rust. It extracts,
+      decodes and plays audio itself, without a browser engine or external media programs.
+    </p>
+    <ul>
+      <li>Material 3 interface whose colours follow the album cover</li>
+      <li>Gapless playback, crossfade and a 10-band equalizer with AutoEQ import</li>
+      <li>Synced lyrics, radio, search and your library and playlists</li>
+      <li>Media keys and desktop media widgets, with an optional system tray icon</li>
+      <li>English and Turkish interface</li>
+    </ul>
+    <p>
+      Neiro is an unofficial client. It is not affiliated with or endorsed by Google or YouTube, and
+      it relies on private APIs that can change or stop working without notice.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.egehansimarikk.Neiro.desktop</launchable>
+
+  <url type="homepage">https://github.com/egehansimarikk/Neiro</url>
+  <url type="bugtracker">https://github.com/egehansimarikk/Neiro/issues</url>
+  <url type="vcs-browser">https://github.com/egehansimarikk/Neiro</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Home page and player bar</caption>
+      <image>https://raw.githubusercontent.com/egehansimarikk/Neiro/main/assets/screenshots/main-player.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Now Playing view with lyrics</caption>
+      <image>https://raw.githubusercontent.com/egehansimarikk/Neiro/main/assets/screenshots/now-playing.png</image>
+    </screenshot>
+  </screenshots>
+
+  <releases>
+    <release version="0.1.3" date="2026-12-07">
+      <description>
+        <p>
+          Neiro decodes audio with its own built-in decoder, inside the application: no external
+          player, converter or other tool is needed.
+        </p>
+        <p xml:lang="tr">
+          Neiro sesi uygulamanın içindeki kendi çözücüsüyle çözer: harici bir oynatıcı, dönüştürücü
+          veya başka bir araç gerekmez.
+        </p>
+        <ul>
+          <li>Songs start sooner: the next song's stream is looked up ahead of time</li>
+          <li xml:lang="tr">Şarkılar daha çabuk başlar: sıradaki şarkının akışı önceden hazırlanır</li>
+          <li>The spectrum visualizer now appears only in the window-filling Now Playing view</li>
+          <li xml:lang="tr">Spektrum görselleştirici artık yalnızca pencereyi kaplayan Şimdi çalıyor görünümünde</li>
+          <li>New application ID io.github.egehansimarikk.Neiro, as Flathub requires, with an updated desktop entry and icon</li>
+          <li xml:lang="tr">Flathub kurallarına uygun yeni uygulama kimliği io.github.egehansimarikk.Neiro, güncellenmiş masaüstü girdisi ve simge</li>
+          <li>A "Support Neiro" button</li>
+          <li xml:lang="tr">"Neiro'yu Destekle" düğmesi</li>
+        </ul>
+        <p>
+          If you installed an earlier version from the .tar.gz archive, run ./install.sh from the new
+          archive once, so that the desktop entry and icon are updated. An in-app update does not do
+          this.
+        </p>
+        <p xml:lang="tr">
+          Önceki bir sürümü .tar.gz arşivinden kurduysanız, masaüstü girdisi ve simgenin
+          güncellenmesi için yeni arşivdeki ./install.sh dosyasını bir kez çalıştırın. Uygulama içi
+          güncelleme bunu yapmaz.
+        </p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-12-07" />
+  </releases>
+
+  <content_rating type="oars-1.1" />
+</component>

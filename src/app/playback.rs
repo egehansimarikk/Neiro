@@ -595,11 +595,30 @@ impl Controller {
                 let token = self.new_token();
                 self.player.pending_next.insert(token, (pos, item));
                 self.player.engine.set_next(Some((token, source)));
+                self.prefetch_next();
             }
             None => {
                 self.player.pending_next.clear();
                 self.player.engine.set_next(None);
             }
+        }
+    }
+
+    /// Once the current track is open, fetch the follow-up's stream URL: the engine only opens
+    /// it near the end, and a skip would have to wait for the lookup.
+    fn prefetch_next(&self) {
+        if self.current_info().is_none() {
+            return;
+        }
+        let song = self
+            .player
+            .pending_next
+            .values()
+            .find_map(|&(_, item)| self.tracks.song(item));
+        if let Some(song) = song {
+            let (yt, video_id) = (Arc::clone(&self.yt), song.video_id.clone());
+            self.runtime
+                .spawn(async move { yt.prefetch_stream(&video_id).await });
         }
     }
 
@@ -720,6 +739,9 @@ impl Controller {
             self.player.failures = 0;
         }
         self.player.infos.insert(token, info);
+        if Some(token) == self.player.current_token {
+            self.prefetch_next();
+        }
     }
 
     fn on_track_failed(&mut self, message: &str) {

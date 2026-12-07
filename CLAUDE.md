@@ -10,7 +10,7 @@ do not quietly work around it.
 |---|---|
 | Crate / binary | `neiro` |
 | Display name | Neiro |
-| App ID (Wayland `app_id`, desktop entry) | `io.github.egehansimarikk.neiro` → `io.github.egehansimarikk.neiro.desktop` |
+| App ID (Wayland `app_id`, desktop entry) | `io.github.egehansimarikk.Neiro` → `io.github.egehansimarikk.Neiro.desktop` |
 | MPRIS2 bus name | `org.mpris.MediaPlayer2.neiro` |
 | Config + database | `$XDG_CONFIG_HOME/neiro` (fallback `~/.config/neiro`) |
 | Audio + artwork cache, cached player JS | `$XDG_CACHE_HOME/neiro` (fallback `~/.cache/neiro`) |
@@ -29,7 +29,7 @@ Paths are resolved only in `src/storage/paths.rs` (`AppPaths`). Never hard-code 
 2. **No external binaries.** Never spawn `yt-dlp`, `mpv`, `vlc`, `ffmpeg`, `node`, `deno` or any other
    process for playback, extraction or decoding. Everything runs inside the `neiro` process.
    The **only** allowed child processes are this closed list:
-   `xdg-open <url>` (M3 login), `dpkg -S` / `rpm -qf` / `pacman -Qo` (M4 install-type detection),
+   `xdg-open <url>` (M3 login; the "Support Neiro" button's fixed Kreosus address), `dpkg -S` / `rpm -qf` / `pacman -Qo` (M4 install-type detection),
    `pkexec` + `apt` / `dnf` / `rpm` / `pacman` / `install` (M4 updater, see below), and re-executing
    `neiro` itself for restart-after-update. Spawn them with `std::process::Command` /
    `tokio::process::Command` using absolute paths and separate argv entries — never through
@@ -130,7 +130,7 @@ types from the domain modules.
 | mixer thread `neiro-mixer` | cpal stream, sample-ring producer, gapless/crossfade mixing, DSP coefficient preparation, device (re)opening | UI via event channel; tracks via their chunk rings + `TrackCtl` atomics |
 | track threads `neiro-track` (one per current / preloaded track) | source open (may block on network), symphonia decode, resampling | fill their own chunk `rtrb`; events to the UI channel |
 | cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only, and the producer of the visualizer's tap ring (see constraint 3) |
-| `neiro-solver` (one per solve, big stack) | the QuickJS runtime running the player script | result back to tokio |
+| `neiro-solver` (one, big stack, started by the first challenge) | the QuickJS runtime, which keeps the prepared player loaded | fed jobs over a channel; answers back to tokio |
 | short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
 | `neiro-store` | writing settings to the database | fed snapshots by the UI over a channel; joined on exit |
 
@@ -190,8 +190,8 @@ types from the domain modules.
 | Topic | Decision | Why |
 |---|---|---|
 | Stream format | **M4A/AAC only**: itag 141 (256 kbps) if offered, else 140 (128 kbps), else 139, decoded by symphonia's own `isomp4` + `aac`. `opus-decoder` 0.1.1 **failed live CELT testing** (2026-12: panic "attempt to shift left with overflow" in `celt/vq.rs` on real YouTube frames, playback silent) and was removed. WebM/Opus streams are never picked, and Opus files do not play. No libopus / C. Do not reintroduce an Opus decoder without asking. | keeps the pure-Rust rule |
-| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only. `/player` stream URLs (owner decision, 2026-12-07): **signed in, the TV client + signature / `n` solver first** (Premium accounts get itag 141), with a visitor id and the `tcl` player script (`TV_PLAYER_PATH`, eight-digit `signatureTimestamp`, as yt-dlp does), checked with a one-byte range request; **signed out, or if that fails, `VISIONOS`** (needs a `visitorData` id; direct AAC 140, no cipher). A video whose account URL fails while playing is retried with `VISIONOS`. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused. **The TV-first path has not been verified live** |
-| Cipher solver | `yt-dlp/ejs` 0.9.0 vendored in `ytm/solver_js/` (Unlicense; bundles astring MIT, meriyah ISC), run with the player's whole script in embedded QuickJS (`rquickjs`); player + preprocessed solver cached under `~/.cache/neiro/player/<id>/`. Upgrade by replacing both files. | regex extraction breaks with every player update |
+| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only. `/player` stream URLs (owner decision, 2026-12-07): **signed in, the TV client + signature / `n` solver first** (Premium accounts get itag 141), with a visitor id and the `tcl` player script (`TV_PLAYER_PATH`, eight-digit `signatureTimestamp`, as yt-dlp does), checked with a one-byte range request; **signed out, or if that fails, `VISIONOS`** (needs a `visitorData` id; direct AAC 140, no cipher). A video whose account URL fails while playing is retried with `VISIONOS`. An account lookup still running after 1 s gets `VISIONOS` asked beside it (used only if the account's fails). URLs are kept in memory until shortly before `expire`, one lookup per video at a time, and the next queued song's is fetched as soon as the current one has opened. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused. **The TV-first path has not been verified live** |
+| Cipher solver | `yt-dlp/ejs` 0.9.0 vendored in `ytm/solver_js/` (Unlicense; bundles astring MIT, meriyah ISC), run with the player's whole script in embedded QuickJS (`rquickjs`); player + preprocessed solver cached under `~/.cache/neiro/player/<id>/`, and kept loaded in memory (loading it costs ~300 ms, a solve then almost nothing). Upgrade by replacing both files. | regex extraction breaks with every player update |
 | Account (M3, owner decision) | The OAuth token is sent with the TV client (library, playlists, likes, streams, account name, Home and Explore), always with a visitor id, **and to nothing else**. `WEB_REMIX` and `ANDROID_MUSIC` never get it. It cannot change playlists (see "Browser session"). | live 2026-12-07: with this token `playlist/create` and `browse/edit_playlist` answer HTTP 400 (`FAILED_PRECONDITION`) to `TVHTML5`, `ANDROID_MUSIC`, `ANDROID` and `IOS`. Do not try further clients with it |
 | Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; YouTube's AAC (44.1 kHz) is resampled by rubato |
 | Progressive playback | Streams start while downloading. For MP4, `HttpSource` keeps the length from symphonia's probe, which would otherwise jump to the end of the file before reading its header. | start within the first requests' bytes |
@@ -215,7 +215,7 @@ types from the domain modules.
 | Playlist creation (owner request, 2026-12-07) | `playlist/create` with `title`, `privacyStatus` and, only if not empty, `description` (see Browser session); private unless chosen otherwise. A write is never repeated, so that no playlist is made twice. From "Add to playlists" only a title is asked, and the song is put in at once with `browse/edit_playlist`. A new playlist is listed from memory until YouTube's library lists it. | YouTube may not list a new playlist right away. **Not verified live** |
 | Track list order | YouTube gives no "date added": the sort menu offers the listed order and its reverse, named "Recently added" / "Oldest first" only for the liked songs (listed newest first). Playing queues what the filtered, sorted list shows. | other playlists append at the end by default, so those names would be wrong there |
 | Lyrics fallback (owner request, 2026-12-07) | When `ANDROID_MUSIC` has no synced lyrics, `GET lrclib.net/api/get` with `artist_name`, `track_name`, `duration` (then once more with the first artist and the title without "(Official Video)"). Synced beats plain; YouTube's plain beats LRCLIB's. YouTube songs only. `User-Agent: neiro/<version>`, no account data; answers are cached like other lyrics. | timed lyrics for songs YouTube has none for. **Not verified live** (`NEIRO_LIVE_LRCLIB="artist\|title\|secs" cargo test asks_lrclib -- --ignored --nocapture`). LRCLIB's docs ask for a project link in the `User-Agent`; none is sent |
-| Visualizer | The callback pushes mono samples (after the EQ, **before** the volume) into an `rtrb` ring only while an atomic says someone watches; a new ring per output. The UI timer runs `realfft` (2048 points, 28 log bands) only while the bars are visible. | bars do not shrink with the volume; no cost when hidden |
+| Visualizer | Shown only in the Now Playing view (owner request: not in the player bar). The callback pushes mono samples (after the EQ, **before** the volume) into an `rtrb` ring only while an atomic says someone watches; a new ring per output. The UI timer runs `realfft` (2048 points, 28 log bands) only while the bars are visible. | bars do not shrink with the volume; no cost when hidden |
 | Tray and window (owner request, 2026-12-07) | `ksni` (StatusNotifierItem), off by default. The icon is drawn in code (`pixmap`, after the SVG: change both) and published without an icon name, which Plasma would prefer and show as "?" when not installed. The event loop is `run_event_loop_until_quit`; closing quits unless "close to tray" is on **and** the icon is registered. A hidden window with no tray is shown again. Menu labels come from the `TrayText` Slint global. On Wayland, hiding destroys the window and the backend does not re-apply size limits, hence `AppState.window-epoch`. | never leave Neiro running with no way back |
 | Mini player | The same window, resized to 420×120 (a second window would need its own copy of every Slint global). `always-on-top` is set, but Wayland has no protocol for it: there it only works through the compositor's window menu. | |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
@@ -276,8 +276,9 @@ downloading by hand; the updater uses the API's `digest`) on a GitHub Release of
 | Arch | `neiro-<ver>-1-x86_64.pkg.tar.zst` | `makepkg` in an `archlinux` container, `packaging/arch/PKGBUILD` | Arch / CachyOS |
 | Portable | `neiro-<ver>-x86_64.tar.gz` | CI script | anything else: `neiro` binary + `.desktop` + SVG icon + `install.sh` / `uninstall.sh` |
 
-- Packages install `/usr/bin/neiro`, `/usr/share/applications/io.github.egehansimarikk.neiro.desktop`
-  and `/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg`. Declare runtime
+- Packages install `/usr/bin/neiro`, `/usr/share/applications/io.github.egehansimarikk.Neiro.desktop`,
+  `/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.Neiro.svg` and
+  `/usr/share/metainfo/io.github.egehansimarikk.Neiro.metainfo.xml`. Declare runtime
   deps: PipeWire client library, `polkit` (for `pkexec`) and `xdg-utils` (for `xdg-open`).
 - Build `.deb` / `.rpm` / `.tar.gz` (`packaging/build-packages.sh`) on **`ubuntu-24.04`**, so the
   glibc requirement stays low (2.39). Not 22.04: it ships PipeWire 0.3.48 and `cpal`'s bindings do not

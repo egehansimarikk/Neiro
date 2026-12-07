@@ -12,7 +12,7 @@ use mpris_server::{
 use tokio::{runtime::Handle, sync::mpsc};
 
 const BUS_SUFFIX: &str = "neiro";
-const DESKTOP_ENTRY: &str = "io.github.egehansimarikk.neiro";
+const DESKTOP_ENTRY: &str = "io.github.egehansimarikk.Neiro";
 const TRACK_PATH: &str = "/io/github/egehansimarikk/neiro/track/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

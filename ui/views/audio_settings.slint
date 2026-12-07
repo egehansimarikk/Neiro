@@ -200,7 +200,7 @@ export component AudioSettingsView {
                 SettingRow {
                     icon: AppIcons.graphic-eq;
                     title: @tr("Spectrum visualizer");
-                    subtitle: @tr("Moving frequency bars in the player bar and the Now playing view");
+                    subtitle: @tr("Moving frequency bars in the Now playing view");
 
                     VerticalLayout {
                         alignment: center;
@@ -392,6 +392,21 @@ export component AudioSettingsView {
                         TonalButton {
                             text: @tr("Restart");
                             clicked => { UpdateState.restart(); }
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.favorite;
+                    title: @tr("Support Neiro");
+                    subtitle: @tr("Support development on Kreosus");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TonalButton {
+                            text: @tr("Support Neiro");
+                            clicked => { AppState.open-support(); }
                         }
                     }
                 }

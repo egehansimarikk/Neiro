@@ -3,14 +3,19 @@
 //! 1. Signed in: `TVHTML5` with the account, which is how Premium accounts get itag 141. Its
 //!    URLs are ciphered and go through the [`solver`](super::solver).
 //! 2. Signed out, or when that fails: `VISIONOS`, anonymous: direct URLs, no PO token, no player
-//!    script, at most itag 140.
+//!    script, at most itag 140. It is also asked alongside an account lookup that is slow, so
+//!    that a failing one does not cost both waits.
+//!
+//! URLs are kept in memory until shortly before they expire.
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Mutex, MutexGuard, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
+    pin::pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::future::{Either, select};
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 
@@ -30,6 +35,8 @@ const ITAGS: [u64; 3] = [141, 140, 139];
 const EXPIRY_MARGIN_SECS: u64 = 600;
 /// Assumed lifetime when a URL does not say.
 const DEFAULT_LIFETIME_SECS: u64 = 3600;
+/// How long the account's lookup runs alone before the anonymous one is started too.
+const ACCOUNT_HEAD_START: Duration = Duration::from_secs(1);
 
 struct Resolved {
     url: String,
@@ -43,6 +50,8 @@ struct Urls {
     resolved: HashMap<String, Resolved>,
     /// Videos whose account stream failed while playing.
     anonymous_only: HashSet<String>,
+    /// One lookup per video at a time (see [`Cache::get_or_look_up`]).
+    turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 #[derive(Default)]
@@ -71,6 +80,41 @@ impl Cache {
             account,
         };
         self.urls().resolved.insert(video_id.to_owned(), resolved);
+    }
+
+    fn turn(&self, video_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut urls = self.urls();
+        urls.turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        Arc::clone(urls.turns.entry(video_id.to_owned()).or_default())
+    }
+
+    /// The cached URL, or what `look_up` finds (with whether the account was used). A second
+    /// caller for the same video waits for the first one's answer, so that playing a song whose
+    /// URL is still being fetched ahead does not ask YouTube twice.
+    async fn get_or_look_up(
+        &self,
+        video_id: &str,
+        look_up: impl Future<Output = Result<(String, bool), Error>>,
+    ) -> Result<String, Error> {
+        if let Some(url) = self.get(video_id, now()) {
+            return Ok(url);
+        }
+        let turn = self.turn(video_id);
+        let _turn = turn.lock().await;
+        if let Some(url) = self.get(video_id, now()) {
+            return Ok(url);
+        }
+        let started = Instant::now();
+        let (url, with_account) = look_up.await?;
+        tracing::info!(
+            video_id,
+            with_account,
+            itag = query(&url, "itag").as_deref().unwrap_or("?"),
+            ms = started.elapsed().as_millis() as u64,
+            "stream resolved"
+        );
+        self.put(video_id, &url, with_account, now());
+        Ok(url)
     }
 
     /// Whether the URL handed out for this video was the account's.
@@ -223,17 +267,39 @@ async fn decipher(solver: &Solver, format: &Value) -> Result<String, Error> {
 }
 
 /// The account's stream if there is one to ask for and it works, else the anonymous one. The
-/// flag says which it is.
+/// flag says which it is. The anonymous one is only asked for once the account's has failed or
+/// taken `head_start`, and is only used if the account's fails.
 async fn prefer(
     account: Option<impl Future<Output = Result<String, Error>>>,
     anonymous: impl Future<Output = Result<String, Error>>,
+    head_start: Duration,
 ) -> Result<(String, bool), Error> {
-    if let Some(account) = account {
-        match account.await {
-            Ok(url) => return Ok((url, true)),
-            Err(err) => {
-                tracing::warn!(%err, "no stream with the account; using the anonymous one");
-            }
+    let refused = |err: Error| {
+        tracing::warn!(%err, "no stream with the account; using the anonymous one");
+    };
+    let Some(account) = account else {
+        return Ok((anonymous.await?, false));
+    };
+    let mut account = pin!(account);
+    let anonymous = pin!(anonymous);
+    match tokio::time::timeout(head_start, &mut account).await {
+        Ok(Ok(url)) => return Ok((url, true)),
+        Ok(Err(err)) => refused(err),
+        Err(_slow) => {
+            return match select(account, anonymous).await {
+                Either::Left((Ok(url), _)) => Ok((url, true)),
+                Either::Left((Err(err), anonymous)) => {
+                    refused(err);
+                    Ok((anonymous.await?, false))
+                }
+                Either::Right((spare, account)) => match account.await {
+                    Ok(url) => Ok((url, true)),
+                    Err(err) => {
+                        refused(err);
+                        Ok((spare?, false))
+                    }
+                },
+            };
         }
     }
     Ok((anonymous.await?, false))
@@ -249,20 +315,12 @@ pub struct Streams<'a> {
 
 impl Streams<'_> {
     pub async fn resolve(&self, video_id: &str) -> Result<String, Error> {
-        if let Some(url) = self.cache.get(video_id, now()) {
-            return Ok(url);
-        }
-        let account = (self.signed_in && self.cache.account_allowed(video_id))
-            .then(|| self.account(video_id));
-        let (url, with_account) = prefer(account, self.anonymous(video_id)).await?;
-        tracing::info!(
-            video_id,
-            with_account,
-            itag = query(&url, "itag").as_deref().unwrap_or("?"),
-            "stream resolved"
-        );
-        self.cache.put(video_id, &url, with_account, now());
-        Ok(url)
+        let look_up = async {
+            let account = (self.signed_in && self.cache.account_allowed(video_id))
+                .then(|| self.account(video_id));
+            prefer(account, self.anonymous(video_id), ACCOUNT_HEAD_START).await
+        };
+        self.cache.get_or_look_up(video_id, look_up).await
     }
 
     async fn anonymous(&self, video_id: &str) -> Result<String, Error> {
@@ -412,22 +470,95 @@ mod tests {
 
     #[tokio::test]
     async fn the_account_is_asked_first_and_the_anonymous_stream_is_the_fallback() {
+        const LONG: Duration = Duration::from_secs(60);
         let url = |u: &'static str| async move { Ok(u.to_owned()) };
-        let unused = async { Err(Error::Parse("must not be asked")) };
+        let unused = async { panic!("must not be asked") };
         assert_eq!(
-            prefer(Some(url("account")), unused).await.unwrap(),
+            prefer(Some(url("account")), unused, LONG).await.unwrap(),
             ("account".into(), true)
         );
         let broken = async { Err(Error::Unplayable("no".into())) };
         assert_eq!(
-            prefer(Some(broken), url("anonymous")).await.unwrap(),
+            prefer(Some(broken), url("anonymous"), LONG).await.unwrap(),
             ("anonymous".into(), false)
         );
         let signed_out = None::<std::future::Ready<Result<String, Error>>>;
         assert_eq!(
-            prefer(signed_out, url("anonymous")).await.unwrap(),
+            prefer(signed_out, url("anonymous"), LONG).await.unwrap(),
             ("anonymous".into(), false)
         );
+    }
+
+    #[tokio::test]
+    async fn a_slow_account_lookup_runs_beside_the_anonymous_one() {
+        let slow = |result: Result<&'static str, ()>| async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            result
+                .map(str::to_owned)
+                .map_err(|()| Error::Unplayable("no".into()))
+        };
+        let anonymous = || async { Ok("anonymous".to_owned()) };
+        // The account's answer still wins, though the other one was there first.
+        assert_eq!(
+            prefer(Some(slow(Ok("account"))), anonymous(), Duration::ZERO)
+                .await
+                .unwrap(),
+            ("account".into(), true)
+        );
+        assert_eq!(
+            prefer(Some(slow(Err(()))), anonymous(), Duration::ZERO)
+                .await
+                .unwrap(),
+            ("anonymous".into(), false)
+        );
+    }
+
+    #[tokio::test]
+    async fn one_video_is_looked_up_once_however_many_ask() {
+        let cache = Cache::default();
+        let first = async {
+            tokio::task::yield_now().await;
+            Ok(("https://x.example/v?itag=140".to_owned(), false))
+        };
+        let second = async { panic!("the first lookup's answer is used") };
+        let (a, b) = futures_util::future::join(
+            cache.get_or_look_up("a", first),
+            cache.get_or_look_up("a", second),
+        )
+        .await;
+        assert_eq!(a.unwrap(), b.unwrap());
+
+        // A failed lookup is not remembered.
+        let failed = async { Err(Error::Unplayable("no".into())) };
+        assert!(cache.get_or_look_up("b", failed).await.is_err());
+        let again = async { Ok(("https://x.example/b".to_owned(), false)) };
+        assert!(cache.get_or_look_up("b", again).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn both_challenges_of_a_ciphered_url_are_solved() {
+        let dir = std::env::temp_dir().join(format!("neiro-decipher-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Invented transforms, in the form of a prepared player.
+        std::fs::write(
+            dir.join("solver.js"),
+            "_result.sig = (s) => s.slice(1); _result.n = (n) => n + '-solved';",
+        )
+        .unwrap();
+        let solver = Solver::new(reqwest::Client::new(), std::env::temp_dir());
+        solver.pin_player(dir.clone()).await;
+
+        let ciphered = json!({
+            "signatureCipher": "s=xabc&sp=sig&url=https%3A%2F%2Fx.example%2Fv%3Fn%3Dslow"
+        });
+        let url = decipher(&solver, &ciphered).await.unwrap();
+        assert_eq!(query(&url, "n").as_deref(), Some("slow-solved"));
+        assert_eq!(query(&url, "sig").as_deref(), Some("abc"));
+        // A direct URL's throttling parameter too, by the player already loaded.
+        let direct = json!({"url": "https://x.example/v?n=other"});
+        let url = decipher(&solver, &direct).await.unwrap();
+        assert_eq!(query(&url, "n").as_deref(), Some("other-solved"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

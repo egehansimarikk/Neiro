@@ -5,7 +5,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-app_id=io.github.egehansimarikk.neiro
+app_id=io.github.egehansimarikk.Neiro
 
 cargo build --release --locked
 mkdir -p dist

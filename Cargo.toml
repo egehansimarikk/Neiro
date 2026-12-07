@@ -1,6 +1,6 @@
 [package]
 name = "neiro"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.97"
 description = "Neiro (音色) — a native YouTube Music client for the Linux desktop"
@@ -77,8 +77,9 @@ revision = ""
 depends = "$auto, libgl1, libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, pkexec | policykit-1, xdg-utils"
 assets = [
     ["target/release/neiro", "usr/bin/", "755"],
-    ["packaging/io.github.egehansimarikk.neiro.desktop", "usr/share/applications/", "644"],
-    ["packaging/io.github.egehansimarikk.neiro.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["packaging/io.github.egehansimarikk.Neiro.desktop", "usr/share/applications/", "644"],
+    ["packaging/io.github.egehansimarikk.Neiro.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["packaging/io.github.egehansimarikk.Neiro.metainfo.xml", "usr/share/metainfo/", "644"],
     ["LICENSE", "usr/share/licenses/neiro/", "644"],
 ]
 
@@ -86,8 +87,9 @@ assets = [
 release = "1"
 assets = [
     { source = "target/release/neiro", dest = "/usr/bin/neiro", mode = "755" },
-    { source = "packaging/io.github.egehansimarikk.neiro.desktop", dest = "/usr/share/applications/io.github.egehansimarikk.neiro.desktop", mode = "644" },
-    { source = "packaging/io.github.egehansimarikk.neiro.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg", mode = "644" },
+    { source = "packaging/io.github.egehansimarikk.Neiro.desktop", dest = "/usr/share/applications/io.github.egehansimarikk.Neiro.desktop", mode = "644" },
+    { source = "packaging/io.github.egehansimarikk.Neiro.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.Neiro.svg", mode = "644" },
+    { source = "packaging/io.github.egehansimarikk.Neiro.metainfo.xml", dest = "/usr/share/metainfo/io.github.egehansimarikk.Neiro.metainfo.xml", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/neiro/LICENSE", mode = "644" },
 ]
 

@@ -9,7 +9,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 source_dir=$(cd "$(dirname "$0")" && pwd)
-app_id=io.github.egehansimarikk.neiro
+app_id=io.github.egehansimarikk.Neiro
 bin="$HOME/.local/bin/neiro"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 applications="$data/applications"
@@ -27,6 +27,9 @@ while IFS= read -r line; do
     esac
 done <"$source_dir/$app_id.desktop" >"$applications/$app_id.desktop"
 chmod 644 "$applications/$app_id.desktop"
+# Versions up to 0.1.2 used a lower-case name: remove those, or the menu would list Neiro twice.
+rm -f "$applications/io.github.egehansimarikk.neiro.desktop" \
+    "$icons/scalable/apps/io.github.egehansimarikk.neiro.svg"
 
 # Tell the desktop about the new files. All of this is optional, so failures are ignored.
 if command -v update-desktop-database >/dev/null; then

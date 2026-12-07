@@ -35,7 +35,7 @@ pub(super) struct Settings {
     pub theme_mode: i32,
     pub dynamic_color: bool,
     pub rail_expanded: bool,
-    /// Spectrum bars in the player bar and the Now Playing view.
+    /// Spectrum bars in the Now Playing view.
     pub visualizer: bool,
     pub tray: bool,
     /// Closing the window hides it, while the tray icon is there.

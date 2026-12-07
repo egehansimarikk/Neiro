@@ -531,8 +531,8 @@ msgstr "Tam pencere"
 msgid "Spectrum visualizer"
 msgstr "Spektrum görselleştirici"
 
-msgid "Moving frequency bars in the player bar and the Now playing view"
-msgstr "Oynatıcı çubuğunda ve Şimdi çalıyor görünümünde hareketli frekans çubukları"
+msgid "Moving frequency bars in the Now playing view"
+msgstr "Şimdi çalıyor görünümünde hareketli frekans çubukları"
 
 msgid "Desktop & System Tray"
 msgstr "Masaüstü ve Sistem Tepsisi"
@@ -662,3 +662,9 @@ msgstr "Bağlı tarayıcı: {}"
 
 msgid "Disconnect"
 msgstr "Bağlantıyı kes"
+
+msgid "Support Neiro"
+msgstr "Neiro'yu Destekle"
+
+msgid "Support development on Kreosus"
+msgstr "Geliştirmeye Kreosus üzerinden katkıda bulun"

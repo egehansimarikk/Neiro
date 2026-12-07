@@ -80,8 +80,8 @@ const NOTICE_TIME: Duration = Duration::from_secs(6);
 /// Settings → Language: 0 = system, 1 = English, 2 = Türkçe.
 const LANGUAGES: [&str; 2] = ["en", "tr"];
 
-/// Wayland `app_id` / X11 WM_CLASS; matches `io.github.egehansimarikk.neiro.desktop`.
-const APP_ID: &str = "io.github.egehansimarikk.neiro";
+/// Wayland `app_id` / X11 WM_CLASS; matches `io.github.egehansimarikk.Neiro.desktop`.
+const APP_ID: &str = "io.github.egehansimarikk.Neiro";
 
 /// An answer from the I/O runtime.
 enum Msg {
@@ -689,6 +689,7 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     });
 
     on!(app, on_clear_cache, |c| { c.clear_cache() });
+    on!(app, on_open_support, |c| { c.open_support() });
     on!(app, on_set_mini, |c, mini: bool| { c.set_mini(mini) });
 
     // Add to playlists

@@ -10,10 +10,20 @@
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/egehansimarikk/Neiro)](https://github.com/egehansimarikk/Neiro/releases/latest)
 
-<!-- ![Neiro Screenshot](docs/screenshot.png) -->
-
 Neiro is an unofficial client. It is not affiliated with or endorsed by Google or YouTube, and it
 relies on private APIs that can change or stop working without notice.
+
+## Screenshots
+
+Shown with the Turkish interface. Artwork, lyrics and the account picture are blurred.
+
+### Home and player bar
+
+![Neiro's home page with quick picks, mixes and the player bar](assets/screenshots/main-player.png)
+
+### Now Playing
+
+![Neiro's Now Playing view with the cover, spectrum visualizer and lyrics](assets/screenshots/now-playing.png)
 
 ## Features
 

@@ -100,6 +100,7 @@ impl Controller {
         let Some(window) = self.window() else { return };
         let app = window.global::<AppState>();
         let watched = app.get_visualizer()
+            && app.get_now_playing_open()
             && !app.get_mini()
             && window.window().is_visible()
             && !window.window().is_minimized();
