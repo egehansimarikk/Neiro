@@ -3,8 +3,8 @@
 //! Split clients (CLAUDE.md, "Decisions on record"):
 //! * `WEB_REMIX` for search, pages, radio, plain lyrics, the signed-out Home and Explore, and
 //!   the radios and related rows of the signed-in ones: always anonymous;
-//! * `ANDROID_MUSIC` for time-synced lyrics, and with the account (then `WEB_REMIX` if refused)
-//!   for making and changing playlists;
+//! * `ANDROID_MUSIC` for time-synced lyrics;
+//! * `ANDROID` (then `IOS` if refused) with the account, for making and changing playlists;
 //! * `TVHTML5` for everything else that needs the OAuth account (library, likes, name, the signed-in
 //!   Home and Explore) and first for stream URLs when signed in (Premium quality), with the [`solver`]
 //!   for its ciphered URLs;

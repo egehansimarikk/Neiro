@@ -11,6 +11,22 @@ use super::{
     json::str_at,
 };
 
+/// Endpoints whose refusals are logged in full.
+const PLAYLIST_WRITES: [&str; 2] = ["playlist/create", "browse/edit_playlist"];
+
+/// An error answer that is safe to log: without `responseContext` (visitor id, tracking) and with
+/// any echo of the request's secrets blanked out.
+fn sanitized(mut body: Value, secrets: &[Option<&str>]) -> String {
+    if let Some(object) = body.as_object_mut() {
+        object.remove("responseContext");
+    }
+    let mut text = body.to_string();
+    for secret in secrets.iter().flatten().filter(|s| !s.is_empty()) {
+        text = text.replace(secret, "[redacted]");
+    }
+    text
+}
+
 /// Interface language and country of the responses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Locale {
@@ -28,7 +44,7 @@ impl Default for Locale {
 }
 
 /// Whom a request is made as. The bearer token is only for the TV clients and, for playlist
-/// changes, `ANDROID_MUSIC_EDIT` and `WEB_REMIX`.
+/// changes, `ANDROID_EDIT` and `IOS_EDIT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
     Anonymous,
@@ -214,6 +230,16 @@ impl InnerTube {
         let bytes = response.bytes().await?;
         let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if !status.is_success() {
+            // Which field YouTube objects to is only in the details, not in the message.
+            if status.is_client_error() && PLAYLIST_WRITES.contains(&endpoint) {
+                tracing::warn!(
+                    client = profile.name,
+                    endpoint,
+                    status = status.as_u16(),
+                    body = %sanitized(value.clone(), &[token, visitor]),
+                    "playlist change refused"
+                );
+            }
             return Err(Error::Status {
                 status: status.as_u16(),
                 message: str_at(&value, "/error/message")
@@ -240,7 +266,7 @@ mod tests {
     use super::*;
     use crate::{
         storage::TokenStore,
-        ytm::clients::{ANDROID_MUSIC_EDIT, TV_STREAMS},
+        ytm::clients::{ANDROID_EDIT, IOS_EDIT, TV_STREAMS},
     };
 
     fn transport() -> InnerTube {
@@ -251,27 +277,54 @@ mod tests {
     }
 
     #[test]
-    fn playlists_are_changed_as_the_music_app_with_the_account() {
+    fn playlists_are_changed_as_the_mobile_apps_with_the_account() {
         let it = transport();
-        let context = it.context(&ANDROID_MUSIC_EDIT, Some("visitor".into()));
-        let client = &context["client"];
-        assert_eq!(client["clientName"], "ANDROID_MUSIC");
-        assert_eq!(client["clientVersion"], "7.29.52");
-        assert_eq!(client["androidSdkVersion"], 34);
-        let request = it
-            .request(
-                &ANDROID_MUSIC_EDIT,
-                "playlist/create",
-                "{}",
-                &[],
-                Some("token"),
-                Some("visitor"),
-            )
-            .build()
-            .unwrap();
-        assert_eq!(request.headers()["x-goog-visitor-id"], "visitor");
-        assert_eq!(request.headers()["authorization"], "Bearer token");
-        assert_eq!(request.url().host_str(), Some("music.youtube.com"));
+        let android = it.context(&ANDROID_EDIT, Some("visitor".into()));
+        assert_eq!(android["client"]["clientName"], "ANDROID");
+        assert_eq!(android["client"]["clientVersion"], "19.44.38");
+        assert_eq!(android["client"]["androidSdkVersion"], 34);
+        let ios = it.context(&IOS_EDIT, Some("visitor".into()));
+        assert_eq!(ios["client"]["clientName"], "IOS");
+        assert_eq!(ios["client"]["clientVersion"], "19.45.4");
+        assert_eq!(ios["client"]["deviceMake"], "Apple");
+        assert_eq!(ios["client"]["deviceModel"], "iPhone16,2");
+        assert_eq!(ios["client"]["osVersion"], "18.1.0");
+        assert!(ios["client"].get("androidSdkVersion").is_none());
+
+        for profile in [&ANDROID_EDIT, &IOS_EDIT] {
+            let request = it
+                .request(
+                    profile,
+                    "playlist/create",
+                    "{}",
+                    &[],
+                    Some("token"),
+                    Some("visitor"),
+                )
+                .build()
+                .unwrap();
+            assert_eq!(request.headers()["user-agent"], profile.user_agent);
+            assert_eq!(request.headers()["x-goog-visitor-id"], "visitor");
+            assert_eq!(request.headers()["authorization"], "Bearer token");
+            assert_eq!(request.url().host_str(), Some("www.youtube.com"));
+        }
+    }
+
+    #[test]
+    fn a_logged_refusal_keeps_the_details_and_no_secrets() {
+        let body = json!({
+            "error": {
+                "message": "Request contains an invalid argument.",
+                "details": [{ "field": "title", "echo": "Bearer tok-1 vis-1" }],
+            },
+            "responseContext": { "visitorData": "another" },
+        });
+        let logged = sanitized(body, &[Some("tok-1"), Some("vis-1")]);
+        assert!(logged.contains("invalid argument") && logged.contains(r#""field":"title""#));
+        for secret in ["tok-1", "vis-1", "another"] {
+            assert!(!logged.contains(secret), "{logged}");
+        }
+        assert_eq!(sanitized(Value::Null, &[None, Some("")]), "null");
     }
 
     #[test]

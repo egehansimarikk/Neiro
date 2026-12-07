@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use super::{
     Error,
     auth::Session,
-    clients::{ANDROID_MUSIC, ANDROID_MUSIC_EDIT, TV, WEB_REMIX},
+    clients::{ANDROID_EDIT, ANDROID_MUSIC, IOS_EDIT, TV, WEB_REMIX},
     innertube::{Auth, InnerTube, Locale},
     json::str_at,
     lyrics,
@@ -120,7 +120,9 @@ fn playlist_creation(title: &str, description: &str, privacy: Privacy) -> Map<St
         Privacy::Public => "PUBLIC",
     };
     let mut request = body("title", title);
-    request.insert("description".into(), description.into());
+    if !description.is_empty() {
+        request.insert("description".into(), description.into());
+    }
     request.insert("privacyStatus".into(), privacy.into());
     request
 }
@@ -196,10 +198,10 @@ async fn unless_refused<T>(
         Err(err) if refused(&err) => err,
         answer => return answer,
     };
-    tracing::warn!(err = %reason, "refused as ANDROID_MUSIC, trying WEB_REMIX");
+    tracing::warn!(err = %reason, "refused as ANDROID, trying IOS");
     match second.await {
         Err(err) if refused(&err) => {
-            tracing::warn!(%err, "refused as WEB_REMIX too");
+            tracing::warn!(%err, "refused as IOS too");
             Err(reason)
         }
         answer => answer,
@@ -723,14 +725,10 @@ impl YtMusic {
         request: Map<String, Value>,
     ) -> Result<Value, Error> {
         unless_refused(
-            self.innertube.call(
-                &ANDROID_MUSIC_EDIT,
-                endpoint,
-                request.clone(),
-                Auth::Account,
-            ),
             self.innertube
-                .call(&WEB_REMIX, endpoint, request, Auth::Account),
+                .call(&ANDROID_EDIT, endpoint, request.clone(), Auth::Account),
+            self.innertube
+                .call(&IOS_EDIT, endpoint, request, Auth::Account),
         )
         .await
     }
@@ -1158,13 +1156,13 @@ mod tests {
             request,
             serde_json::json!({
                 "title": "Road",
-                "description": "",
                 "privacyStatus": "PRIVATE",
             })
         );
         for (privacy, status) in [(Privacy::Unlisted, "UNLISTED"), (Privacy::Public, "PUBLIC")] {
             let request = playlist_creation("Road", "Songs", privacy);
             assert_eq!(request["privacyStatus"], status);
+            assert_eq!(request["description"], "Songs");
         }
     }
 
