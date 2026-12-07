@@ -15,7 +15,7 @@ import { TooltipHost } from "components/tooltip.slint";
 
 // Re-exported so Rust can read/write them.
 export { AppState, PlayerState, EqState, AuthState, UpdateState }
-export { TrackData, CardData, CardKind, ShelfKind, ShelfData, PageData, LyricLine, EqBand, Page, SearchFilter, LoadState, LyricsState, NoticeKind, SignInState, SignInError, UpdateStage, UpdateError } from "state.slint";
+export { TrackData, CardData, CardKind, ShelfKind, ShelfData, PageData, LyricLine, EqBand, Page, SearchFilter, LoadState, LyricsState, NoticeKind, SignInState, SignInError, UpdateStage, UpdateError, UpdateCheck } from "state.slint";
 export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
 
 export component AppWindow inherits MaterialWindow {
@@ -128,6 +128,10 @@ export component AppWindow inherits MaterialWindow {
                                         : AppState.notice == NoticeKind.import-format ? @tr("That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt.")
                                         : AppState.notice == NoticeKind.import-too-many ? @tr("That EQ has more than 10 filters.")
                                         : AppState.notice == NoticeKind.import-failed ? @tr("Couldn't import the EQ profile: {}", AppState.notice-detail)
+                                        : AppState.notice == NoticeKind.update-latest ? @tr("You are on the latest version.")
+                                        : AppState.notice == NoticeKind.update-managed ? @tr("Updates are managed by your package manager")
+                                        : AppState.notice == NoticeKind.update-unavailable ? @tr("Updates are unavailable for this copy of Neiro")
+                                        : AppState.notice == NoticeKind.update-check-failed ? @tr("Couldn't check for updates: {}", AppState.notice-detail)
                                         : @tr("Something went wrong: {}", AppState.notice-detail);
                                     style: MaterialTypography.body_medium;
                                     color: MaterialPalette.inverse_on_surface;

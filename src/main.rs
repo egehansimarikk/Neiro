@@ -26,12 +26,8 @@ fn main() -> anyhow::Result<()> {
         .inspect_err(|err| tracing::warn!(%err, "updates are unavailable"))
         .ok();
 
-    // `neiro [FILE|URL]...` queues local files or HTTP(S) streams and starts playing.
-    let open = std::env::args()
-        .skip(1)
-        .map(|arg| audio::Source::from_arg(&arg))
-        .collect();
-    if app::run(open, &paths, exe.clone())?
+    let (open, check) = parse_args(std::env::args().skip(1));
+    if app::run(open, &paths, exe.clone(), check)?
         && let Some(exe) = exe
     {
         // Everything is closed by now, so the new process finds the database and bus name free.
@@ -41,4 +37,35 @@ fn main() -> anyhow::Result<()> {
             .with_context(|| format!("could not restart {}", exe.display()))?;
     }
     Ok(())
+}
+
+/// `neiro [--check-update] [FILE|URL]...` queues local files or HTTP(S) streams and starts playing;
+/// `--check-update` asks for a new release at once.
+fn parse_args(args: impl Iterator<Item = String>) -> (Vec<audio::Source>, app::Trigger) {
+    let mut check = app::Trigger::Automatic;
+    let mut open = Vec::new();
+    for arg in args {
+        if arg == "--check-update" {
+            check = app::Trigger::CommandLine;
+        } else {
+            open.push(audio::Source::from_arg(&arg));
+        }
+    }
+    (open, check)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_the_update_flag_out_of_the_files() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(|a| (*a).to_owned()));
+        let (open, check) = parse(&["a.flac", "--check-update", "https://example.org/b.mp3"]);
+        assert_eq!(check, app::Trigger::CommandLine);
+        assert_eq!(open.len(), 2);
+        let (open, check) = parse(&["a.flac"]);
+        assert_eq!(check, app::Trigger::Automatic);
+        assert_eq!(open.len(), 1);
+    }
 }

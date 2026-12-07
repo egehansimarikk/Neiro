@@ -387,8 +387,8 @@ msgstr "Profili kaldır"
 msgid "An imported profile is active. Choose a preset to use the sliders."
 msgstr "İçe aktarılmış bir profil etkin. Kaydırıcıları kullanmak için bir hazır ayar seçin."
 
-msgid "Storage & updates"
-msgstr "Depolama ve güncellemeler"
+msgid "Storage"
+msgstr "Depolama"
 
 msgid "Cache"
 msgstr "Önbellek"
@@ -399,8 +399,8 @@ msgstr "{} MB albüm kapağı, ses ve sayfa"
 msgid "Clear"
 msgstr "Temizle"
 
-msgid "Neiro {}"
-msgstr "Neiro {}"
+msgid "Neiro v{}"
+msgstr "Neiro v{}"
 
 msgid "Updates are managed by your package manager"
 msgstr "Güncellemeleri paket yöneticiniz yönetiyor"
@@ -410,6 +410,27 @@ msgstr "{} sürümü çıktı"
 
 msgid "New releases are looked for once a day"
 msgstr "Yeni sürümler günde bir kez denetlenir"
+
+msgid "About & updates"
+msgstr "Hakkında ve güncellemeler"
+
+msgid "Check for updates"
+msgstr "Güncellemeleri denetle"
+
+msgid "Checking…"
+msgstr "Denetleniyor…"
+
+msgid "Up to date"
+msgstr "Güncel"
+
+msgid "You are on the latest version."
+msgstr "En son sürümü kullanıyorsunuz."
+
+msgid "Couldn't check for updates: {}"
+msgstr "Güncellemeler denetlenemedi: {}"
+
+msgid "Updates are unavailable for this copy of Neiro"
+msgstr "Neiro'nun bu kopyası için güncelleme kullanılamıyor"
 
 msgid "For you"
 msgstr "Sana özel"

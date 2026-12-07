@@ -1,4 +1,4 @@
-//! The self-update dialog: look for a release once a day, download, install, restart.
+//! The self-updater: look for a release once a day or when asked, download, install, restart.
 
 use std::{
     path::PathBuf,
@@ -16,7 +16,7 @@ use crate::{
         update::{self, CHECK_EVERY, Outcome, Release, Updater},
     },
     storage::Store,
-    ui::{UpdateError, UpdateStage, UpdateState},
+    ui::{NoticeKind, UpdateCheck, UpdateError, UpdateStage, UpdateState},
 };
 
 use super::{Controller, Msg};
@@ -32,9 +32,33 @@ struct Memory {
     release: Option<Release>,
 }
 
+/// Who asked for a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    /// Every start: GitHub is only asked if a day has passed since the last time.
+    Automatic,
+    /// The button in Settings.
+    Button,
+    /// `--check-update`.
+    CommandLine,
+}
+
+/// What a check found out.
+pub(super) struct Checked {
+    kind: InstallKind,
+    trigger: Trigger,
+    /// The newer release if there is one, or why GitHub could not tell.
+    result: Result<Option<Release>, String>,
+    /// GitHub was asked just now, rather than remembered.
+    fresh: bool,
+}
+
 #[derive(Default)]
 pub(super) struct UpdateFlow {
     updater: Option<Arc<Updater>>,
+    /// Where the last check is remembered.
+    store: Option<Arc<Store>>,
+    checking: bool,
     kind: Option<InstallKind>,
     release: Option<Release>,
     /// Downloading or installing.
@@ -44,7 +68,7 @@ pub(super) struct UpdateFlow {
 }
 
 impl UpdateFlow {
-    pub fn new(updates_dir: PathBuf, exe: Option<PathBuf>) -> Self {
+    pub fn new(updates_dir: PathBuf, exe: Option<PathBuf>, store: Option<Arc<Store>>) -> Self {
         let updater = exe.and_then(|exe| match Updater::new(updates_dir, exe) {
             Ok(updater) => Some(Arc::new(updater)),
             Err(err) => {
@@ -54,8 +78,14 @@ impl UpdateFlow {
         });
         Self {
             updater,
+            store,
             ..Self::default()
         }
+    }
+
+    /// Let go of the database, so a restarted Neiro finds it free.
+    pub fn close(&mut self) {
+        self.store = None;
     }
 }
 
@@ -91,42 +121,60 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Find out how Neiro is installed and, at most once a day, whether there is something newer.
-/// The boolean says whether to open the dialog: only for the answer of a fresh check.
-async fn check(updater: Arc<Updater>, store: Option<Arc<Store>>) -> Msg {
+/// Find out how Neiro is installed and whether there is something newer. An automatic check asks
+/// GitHub at most once a day; a manual one always does.
+async fn check(updater: Arc<Updater>, store: Option<Arc<Store>>, trigger: Trigger) -> Msg {
     let kind = install::detect(updater.exe()).await;
+    let done = |result, fresh| {
+        Msg::UpdateChecked(Checked {
+            kind,
+            trigger,
+            result,
+            fresh,
+        })
+    };
     if kind == InstallKind::Managed {
-        return Msg::UpdateChecked(kind, None, false);
+        return done(Ok(None), false);
     }
-    // Without the database there is no telling when the last check was: do not ask GitHub.
-    let Some(store) = store else {
-        return Msg::UpdateChecked(kind, None, false);
-    };
-    let reading = Arc::clone(&store);
-    let memory = tokio::task::spawn_blocking(move || reading.get::<Memory>(KEY))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .unwrap_or_default();
     let now = unix_now();
-    if now.saturating_sub(memory.checked_at) < CHECK_EVERY.as_secs() {
-        let known = memory.release.filter(Release::is_newer);
-        return Msg::UpdateChecked(kind, known, false);
+    if trigger == Trigger::Automatic {
+        // Without the database there is no telling when the last check was: do not ask GitHub.
+        let Some(reading) = store.clone() else {
+            return done(Ok(None), false);
+        };
+        let memory = tokio::task::spawn_blocking(move || reading.get::<Memory>(KEY))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .unwrap_or_default();
+        if now.saturating_sub(memory.checked_at) < CHECK_EVERY.as_secs() {
+            let known = memory.release.filter(Release::is_newer);
+            return done(Ok(known), false);
+        }
     }
-    let found = updater.check(kind).await.unwrap_or_else(|err| {
+    let result = updater.check(kind).await.map_err(|err| {
         tracing::warn!(%err, "could not check for updates");
-        None
+        match err {
+            // The address is always the same and would crowd out the reason.
+            linux::Error::Network(err) => linux::Error::Network(err.without_url()).to_string(),
+            err => err.to_string(),
+        }
     });
-    let memory = Memory {
-        checked_at: now,
-        release: found.clone(),
-    };
-    let saved = tokio::task::spawn_blocking(move || store.put(KEY, &memory)).await;
-    if let Ok(Err(err)) = saved {
-        tracing::warn!(%err, "could not remember the update check");
+    // A failed automatic check still counts as today's. A failed manual one changes nothing.
+    if let Some(store) = store
+        && (result.is_ok() || trigger == Trigger::Automatic)
+    {
+        let memory = Memory {
+            checked_at: now,
+            release: result.clone().ok().flatten(),
+        };
+        let saved = tokio::task::spawn_blocking(move || store.put(KEY, &memory)).await;
+        if let Ok(Err(err)) = saved {
+            tracing::warn!(%err, "could not remember the update check");
+        }
     }
-    Msg::UpdateChecked(kind, found, true)
+    done(result, true)
 }
 
 impl Controller {
@@ -136,35 +184,87 @@ impl Controller {
         }
     }
 
-    pub(super) fn start_update_check(&self, store: Option<Arc<Store>>) {
+    pub(super) fn start_update_check(&mut self, trigger: Trigger) {
         self.set_update(|state| {
             state.set_current_version(update::running_version().to_string().into());
         });
-        if let Some(updater) = &self.update.updater {
-            self.spawn(check(Arc::clone(updater), store));
-        }
+        self.check_for_update(trigger);
     }
 
-    pub(super) fn on_update_checked(
-        &mut self,
-        kind: InstallKind,
-        release: Option<Release>,
-        prompt: bool,
-    ) {
-        tracing::debug!(?kind, found = release.is_some(), "update check");
+    /// Does nothing while a check or an update is already under way.
+    pub(super) fn check_for_update(&mut self, trigger: Trigger) {
+        let installed = self
+            .window()
+            .is_some_and(|w| w.global::<UpdateState>().get_installed());
+        if self.update.checking || self.update.task.is_some() || installed {
+            return;
+        }
+        let Some(updater) = self.update.updater.clone() else {
+            if trigger != Trigger::Automatic {
+                self.set_update(|state| state.set_check(UpdateCheck::Unavailable));
+            }
+            if trigger == Trigger::CommandLine {
+                self.notice(NoticeKind::UpdateUnavailable, "", "");
+            }
+            return;
+        };
+        self.update.checking = true;
+        self.set_update(|state| state.set_check(UpdateCheck::Checking));
+        self.spawn(check(updater, self.update.store.clone(), trigger));
+    }
+
+    pub(super) fn on_update_checked(&mut self, checked: Checked) {
+        let Checked {
+            kind,
+            trigger,
+            result,
+            fresh,
+        } = checked;
+        tracing::debug!(?kind, ?trigger, ?result, "update check");
+        self.update.checking = false;
         self.update.kind = Some(kind);
-        self.update.release = release;
+        let managed = kind == InstallKind::Managed;
+        let manual = trigger != Trigger::Automatic;
+        let (status, detail) = match &result {
+            Err(err) if manual => (UpdateCheck::Failed, err.as_str()),
+            Ok(None) if manual && !managed => (UpdateCheck::UpToDate, ""),
+            _ => (UpdateCheck::Idle, ""),
+        };
+        // A failed check says nothing about the release already on offer.
+        if let Ok(release) = &result {
+            self.update.release.clone_from(release);
+        }
         let found = self.update.release.as_ref();
         self.set_update(|state| {
-            state.set_managed(kind == InstallKind::Managed);
+            state.set_managed(managed);
+            state.set_check(status);
+            state.set_check_detail(detail.into());
+            state.set_available(found.is_some());
             if let Some(release) = found {
                 state.set_version(release.version.as_str().into());
                 state.set_notes(release.notes.as_str().into());
-                state.set_available(true);
                 state.set_stage(UpdateStage::Available);
-                state.set_dialog_open(prompt);
+                // Only the answer of a fresh check opens the dialog by itself.
+                if fresh && result.is_ok() {
+                    state.set_dialog_open(true);
+                }
             }
         });
+        if trigger != Trigger::CommandLine {
+            return;
+        }
+        match status {
+            UpdateCheck::UpToDate => {
+                tracing::info!("you are on the latest version");
+                self.notice(NoticeKind::UpdateLatest, "", "");
+            }
+            UpdateCheck::Failed => self.notice(NoticeKind::UpdateCheckFailed, "", detail),
+            _ if managed => {
+                tracing::info!("updates are managed by your package manager");
+                self.notice(NoticeKind::UpdateManaged, "", "");
+            }
+            _ => {}
+        }
     }
 
     /// Reopen the dialog from Settings.

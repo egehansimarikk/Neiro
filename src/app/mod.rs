@@ -34,9 +34,8 @@ use crate::{
         eq::{MAX_GAIN_DB, MIN_GAIN_DB, Preset, Profile},
     },
     linux::{
-        install::InstallKind,
         mpris::{self, Mpris},
-        update::{Outcome, Release},
+        update::Outcome,
     },
     storage::{AppPaths, Cache, Store, Writer},
     ui::{
@@ -58,8 +57,10 @@ use self::{
     models::{Bound, External, Tracks},
     playback::Playback,
     settings::Settings,
-    update::{UpdateFailure, UpdateFlow},
+    update::{Checked, UpdateFailure, UpdateFlow},
 };
+
+pub use self::update::Trigger;
 
 /// UI refresh rate for position, events and answers from the network.
 const TICK: Duration = Duration::from_millis(100);
@@ -134,7 +135,7 @@ enum Msg {
     CacheSize(u64),
     /// Show a notice.
     Failed(NoticeKind, String),
-    UpdateChecked(InstallKind, Option<Release>, bool),
+    UpdateChecked(Checked),
     UpdateProgress(f32),
     UpdateInstalling,
     UpdateDone(Result<Outcome, UpdateFailure>),
@@ -184,8 +185,14 @@ fn open_storage(paths: &AppPaths) -> (Option<Arc<Store>>, Option<Cache>) {
 }
 
 /// `open` are files / URLs from the command line: they are queued and start playing. `exe` is the
-/// binary an update would replace. Returns whether to start it again (after an update).
-pub fn run(open: Vec<Source>, paths: &AppPaths, exe: Option<PathBuf>) -> anyhow::Result<bool> {
+/// binary an update would replace, `check` how to look for one at startup. Returns whether to start
+/// it again (after an update).
+pub fn run(
+    open: Vec<Source>,
+    paths: &AppPaths,
+    exe: Option<PathBuf>,
+    check: Trigger,
+) -> anyhow::Result<bool> {
     // All network traffic runs here; the UI thread never waits on it.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -224,13 +231,13 @@ pub fn run(open: Vec<Source>, paths: &AppPaths, exe: Option<PathBuf>) -> anyhow:
         saved,
         writer,
         cache,
-        UpdateFlow::new(paths.updates_dir(), exe),
+        UpdateFlow::new(paths.updates_dir(), exe, store),
     )?));
 
     wire_callbacks(&window, &controller);
     apply_language(language);
     controller.borrow_mut().start(&window, open);
-    controller.borrow().start_update_check(store);
+    controller.borrow_mut().start_update_check(check);
 
     // Drive position, engine events and network answers. Kept alive until `run` returns.
     let ticker = Timer::default();
@@ -421,9 +428,7 @@ impl Controller {
                 }
                 self.notice(kind, "", &detail);
             }
-            Msg::UpdateChecked(kind, release, prompt) => {
-                self.on_update_checked(kind, release, prompt);
-            }
+            Msg::UpdateChecked(checked) => self.on_update_checked(checked),
             Msg::UpdateProgress(done) => self.on_update_progress(done),
             Msg::UpdateInstalling => self.on_update_installing(),
             Msg::UpdateDone(result) => self.on_update_done(result),
@@ -435,6 +440,7 @@ impl Controller {
         self.save_settings();
         // Joins the storage thread.
         self.writer = None;
+        self.update.close();
         if let Some(cache) = &self.cache {
             cache.flush();
         }
@@ -585,6 +591,9 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(app, on_clear_cache, |c| { c.clear_cache() });
 
     // Updates
+    on!(update, on_check_now, |c| {
+        c.check_for_update(update::Trigger::Button)
+    });
     on!(update, on_show, |c| { c.show_update() });
     on!(update, on_install, |c| { c.install_update() });
     on!(update, on_later, |c| { c.dismiss_update() });

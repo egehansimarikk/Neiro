@@ -1,5 +1,5 @@
-import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton, TextField } from "@material";
-import { AppState, PlayerState, UpdateState, AppIcons } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton, OutlineButton, TextField } from "@material";
+import { AppState, PlayerState, UpdateState, UpdateCheck, AppIcons } from "../state.slint";
 import { SectionHeader } from "../components/shelf.slint";
 import { LevelSlider } from "../components/eq_slider.slint";
 import { EqPanel } from "../components/eq_panel.slint";
@@ -212,14 +212,14 @@ export component AudioSettingsView {
                 }
             }
 
-            SettingsCard {
+            if AppState.cache-mb >= 0: SettingsCard {
                 MaterialText {
-                    text: @tr("Storage & updates");
+                    text: @tr("Storage");
                     style: MaterialTypography.title_large;
                     color: MaterialPalette.on_surface;
                 }
 
-                if AppState.cache-mb >= 0: SettingRow {
+                SettingRow {
                     icon: AppIcons.album;
                     title: @tr("Cache");
                     subtitle: @tr("{} MB of artwork, audio and pages", AppState.cache-mb);
@@ -234,13 +234,43 @@ export component AudioSettingsView {
                     }
                 }
 
+            }
+
+            SettingsCard {
+                MaterialText {
+                    text: @tr("About & updates");
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
                 SettingRow {
                     icon: AppIcons.restart;
-                    title: @tr("Neiro {}", UpdateState.current-version);
+                    title: @tr("Neiro v{}", UpdateState.current-version);
                     subtitle: UpdateState.managed ? @tr("Updates are managed by your package manager")
                         : UpdateState.installed ? @tr("Restart to use version {}.", UpdateState.version)
+                        : UpdateState.check == UpdateCheck.failed ? @tr("Couldn't check for updates: {}", UpdateState.check-detail)
+                        : UpdateState.check == UpdateCheck.unavailable ? @tr("Updates are unavailable for this copy of Neiro")
                         : UpdateState.available ? @tr("Version {} is available", UpdateState.version)
+                        : UpdateState.check == UpdateCheck.up-to-date ? @tr("Up to date")
                         : @tr("New releases are looked for once a day");
+
+                    if !UpdateState.managed && !UpdateState.installed && UpdateState.check != UpdateCheck.checking: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        OutlineButton {
+                            text: @tr("Check for updates");
+                            clicked => { UpdateState.check-now(); }
+                        }
+                    }
+
+                    if UpdateState.check == UpdateCheck.checking: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        OutlineButton {
+                            text: @tr("Checking…");
+                            enabled: false;
+                        }
+                    }
 
                     if UpdateState.available: VerticalLayout {
                         alignment: center;

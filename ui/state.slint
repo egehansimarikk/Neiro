@@ -64,7 +64,7 @@ export enum LoadState { idle, loading, ready, failed }
 
 export enum LyricsState { none, loading, synced, plain }
 
-export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed }
+export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, update-latest, update-managed, update-unavailable, update-check-failed }
 
 export enum SignInState { requesting, waiting, failed }
 
@@ -75,6 +75,9 @@ export enum SignInError { denied, expired, other }
 export enum UpdateStage { available, downloading, installing, done, failed }
 
 export enum UpdateError { download, checksum, authorisation, install }
+
+// The last look for a new release; `idle` when there is nothing to say about it.
+export enum UpdateCheck { idle, checking, up-to-date, failed, unavailable }
 
 export global AppIcons {
     out property <image> home: @image-url("icons/home.svg");
@@ -265,7 +268,10 @@ export global UpdateState {
     in property <UpdateError> error;
     in property <string> error-detail;
     in property <string> command; // to install by hand
+    in property <UpdateCheck> check;
+    in property <string> check-detail; // why it failed
 
+    callback check-now();
     callback show();
     callback install();
     callback later();

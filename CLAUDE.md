@@ -59,7 +59,7 @@ Paths are resolved only in `src/storage/paths.rs` (`AppPaths`). Never hard-code 
 
 ```
 src/
-  main.rs          logging, CLI (`neiro [FILE|URL]...` queues and plays them), start the UI
+  main.rs          logging, CLI (`neiro [--check-update] [FILE|URL]...`), start the UI
   app/             UI controller (UI thread only): mod.rs (messages, tick, callbacks), playback.rs
                    (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
                    library), account.rs (sign-in, likes), identity.rs (account name/avatar),
@@ -185,7 +185,7 @@ types from the domain modules.
 | Test audio | `Source::Synth` (generated tones, `audio/test_synth.rs`) exists only under `cfg(test)`. The app plays `Source::Remote` (video id, URL resolved on the track thread), `Url` and `File`. | engine tests without network or media files |
 | Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
 | Caches (M4) | `cache.redb` indexes one file per entry under `covers/` (200 MiB), `audio/` (1 GiB) and `metadata/` (32 MiB), least recently used evicted first. Metadata = Home (1 h), Explore and pages (6 h), lyrics (30 d), keyed by language; an expired answer still serves when the request fails. **Personal feeds, pages and library are never cached.** The one exception (owner decision) is the account's name and picture, removed on sign-out. A stream is cached only once downloaded completely; copies fetched with the account are keyed apart, and a signed-in account only replays those until it is known not to get Premium streams. | replay and startup without the network; no personal data left behind after sign-out |
-| One instance holds storage (M4) | A second Neiro cannot lock the databases: it runs without saved settings, cache or update checks. | redb takes an exclusive lock |
+| One instance holds storage (M4) | A second Neiro cannot lock the databases: it runs without saved settings, cache or automatic update checks. | redb takes an exclusive lock |
 | MPRIS name (M4) | Ask whether `org.mpris.MediaPlayer2.neiro` is owned before claiming it; else use `.instance<pid>`. | zbus requests names with "replace existing", so a second instance silently stole the first one's media keys |
 | EQ profiles (M4) | An AutoEQ parametric file (≤10 filters) replaces the ten fixed bands while active; its gains are not fitted to the sliders, which are disabled meanwhile. The file is picked with the XDG desktop portal (over the zbus that MPRIS brings). | exact correction; no file-dialog dependency |
 | Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
@@ -259,8 +259,8 @@ package manager". If no package manager owns it → portable `.tar.gz`.
 
 **Update check + download:**
 - `GET https://api.github.com/repos/egehansimarikk/Neiro/releases/latest` with
-  `User-Agent: neiro/<version>` and no personal data. Unauthenticated limit is 60/h: check at most
-  once per start and per day. Compare `tag_name` (`vX.Y.Z`) with `CARGO_PKG_VERSION` (semver);
+  `User-Agent: neiro/<version>` and no personal data. Unauthenticated limit is 60/h: check
+  automatically at most once per start and per day. Only the user can check sooner (see below). Compare `tag_name` (`vX.Y.Z`) with `CARGO_PKG_VERSION` (semver);
   ignore drafts and prereleases.
 - Material 3 update dialog: version, release notes (`body`), Update / Later, and a determinate
   progress bar while the matching asset is streamed to `$XDG_CACHE_HOME/neiro/updates/`
@@ -288,7 +288,10 @@ package manager". If no package manager owns it → portable `.tar.gz`.
   the binary's path (captured at startup) with the same args, so the new process finds the database
   lock and bus name free. Delete the downloaded files after a successful install.
 - A release found by a check is remembered, so "Later" can be undone from Settings without another
-  request. There is deliberately no "check now" button (one automatic check per start and day).
+  request.
+- Manual checks (owner decision, 2026-12-07): "Check for updates" under EQ & Audio → About & updates,
+  and `--check-update` at startup, skip the daily cooldown. One check runs at a time. A failed manual
+  check leaves the remembered release and time alone.
 - **Known limit:** the checksum comes over the same TLS connection as the release, so it catches
   corrupted downloads, not someone who can intercept that connection (e.g. a TLS-inspecting proxy
   whose root the system trusts). Releases are not signed.
