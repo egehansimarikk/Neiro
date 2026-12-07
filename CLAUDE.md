@@ -139,6 +139,10 @@ types from the domain modules.
   (no `msgctxt`: the build uses `DefaultTranslationContext::None`). Rust does not produce translated
   UI text; it passes data (numbers, names) and Slint formats the sentence. Language is switched at
   runtime with `slint::select_bundled_translation`.
+- **Tooltips:** never set the `tooltip` property of an `@material` widget: its label is painted over by
+  later siblings (the waveform) and cut off by clipping parents. Use `TipIconButton`,
+  `TipFilledIconButton` or `TooltipArea` from `components/tooltip.slint`; `TooltipHost` in
+  `main.slint` draws them (above the control, below at the window's top, `beside` in the nav rail).
 - Accessibility: interactive custom widgets set `accessible-role`, `accessible-label` and actions.
 
 ### Slint pitfalls (learned in M1 — check these before debugging layouts)

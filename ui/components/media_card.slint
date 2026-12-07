@@ -1,6 +1,7 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, FilledIconButton } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea } from "@material";
 import { CardData, CardKind, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
+import { TipFilledIconButton } from "tooltip.slint";
 
 // Album / playlist / artist / mix tile. Hovering reveals a play button over the artwork.
 export component MediaCard {
@@ -44,7 +45,7 @@ export component MediaCard {
                     opacity: area.has-hover ? 1 : 0;
                     animate opacity { duration: MaterialAnimations.standard_fast_duration; }
 
-                    FilledIconButton {
+                    TipFilledIconButton {
                         icon: AppIcons.play;
                         tooltip: @tr("Play");
                         clicked => { root.play-clicked(); }

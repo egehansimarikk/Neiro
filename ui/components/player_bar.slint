@@ -1,8 +1,9 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, IconButton, FilledIconButton, StateLayerArea, Icon, Elevation, HorizontalDivider } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, Icon, Elevation, HorizontalDivider } from "@material";
 import { AppState, PlayerState, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
 import { WaveformSeek } from "waveform_seek.slint";
 import { LevelSlider } from "eq_slider.slint";
+import { TipIconButton, TipFilledIconButton } from "tooltip.slint";
 
 // Output device chooser shown above the speaker button.
 component DeviceMenu inherits PopupWindow {
@@ -181,7 +182,7 @@ export component PlayerBar inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                TipIconButton {
                     enabled: PlayerState.has-track;
                     icon: PlayerState.current.liked ? AppIcons.favorite : AppIcons.favorite-border;
                     tooltip: PlayerState.current.liked ? @tr("Remove from liked songs") : @tr("Add to liked songs");
@@ -202,7 +203,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: AppIcons.shuffle;
                         checked: PlayerState.shuffle;
                         tooltip: PlayerState.shuffle ? @tr("Shuffle on") : @tr("Shuffle off");
@@ -212,7 +213,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: AppIcons.skip-previous;
                         tooltip: @tr("Previous");
                         enabled: PlayerState.has-track;
@@ -220,7 +221,7 @@ export component PlayerBar inherits Rectangle {
                     }
                 }
 
-                FilledIconButton {
+                TipFilledIconButton {
                     width: 48px;
                     height: 48px;
                     icon: PlayerState.playing ? AppIcons.pause : AppIcons.play;
@@ -231,7 +232,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: AppIcons.skip-next;
                         tooltip: @tr("Next");
                         enabled: PlayerState.has-track;
@@ -241,7 +242,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: PlayerState.repeat-mode == 2 ? AppIcons.repeat-one : AppIcons.repeat;
                         checked: PlayerState.repeat-mode != 0;
                         tooltip: PlayerState.repeat-mode == 0 ? @tr("Repeat off") : PlayerState.repeat-mode == 1 ? @tr("Repeat all") : @tr("Repeat one");
@@ -296,7 +297,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: PlayerState.muted || PlayerState.volume <= 0 ? AppIcons.volume-off : AppIcons.volume-up;
                         tooltip: PlayerState.muted ? @tr("Unmute") : @tr("Mute");
                         clicked => { PlayerState.toggle-mute(); }
@@ -313,7 +314,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    device-button := IconButton {
+                    device-button := TipIconButton {
                         icon: AppIcons.speaker;
                         tooltip: @tr("Output device");
                         clicked => {
@@ -325,7 +326,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: AppIcons.lyrics;
                         checked: AppState.side-open && AppState.side-tab == 1;
                         tooltip: @tr("Lyrics");
@@ -335,7 +336,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: AppIcons.queue;
                         checked: AppState.side-open && AppState.side-tab == 2;
                         tooltip: @tr("Queue");
@@ -345,7 +346,7 @@ export component PlayerBar inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    IconButton {
+                    TipIconButton {
                         icon: AppIcons.graphic-eq;
                         checked: AppState.side-open && AppState.side-tab == 3;
                         tooltip: @tr("Equalizer");

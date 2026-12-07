@@ -1,8 +1,9 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, IconButton, TabBar, ScrollView, StateLayerArea, CircularProgressIndicator } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, TabBar, ScrollView, StateLayerArea, CircularProgressIndicator } from "@material";
 import { AppState, PlayerState, AppIcons, LyricsState } from "../state.slint";
 import { Cover } from "cover.slint";
 import { TrackRow } from "track_row.slint";
 import { EqPanel } from "eq_panel.slint";
+import { TipIconButton } from "tooltip.slint";
 
 // A line of text that opens a page when its id is known.
 component PageLink inherits MaterialText {
@@ -273,7 +274,7 @@ export component SideDrawer inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                TipIconButton {
                     icon: AppIcons.close;
                     tooltip: @tr("Close panel");
                     clicked => { AppState.side-open = false; }

@@ -1,6 +1,7 @@
-import { MaterialPalette, MaterialTypography, MaterialText, StateLayerArea, IconButton, Icon } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, StateLayerArea, Icon } from "@material";
 import { TrackData, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
+import { TipIconButton } from "tooltip.slint";
 
 // One song in a list: artwork, title / artist, optional album column, like button, duration.
 export component TrackRow {
@@ -119,7 +120,7 @@ export component TrackRow {
             if !root.compact || area.has-hover || root.track.liked: VerticalLayout {
                 alignment: center;
 
-                IconButton {
+                TipIconButton {
                     icon: root.track.liked ? AppIcons.favorite : AppIcons.favorite-border;
                     tooltip: root.track.liked ? @tr("Remove from liked songs") : @tr("Add to liked songs");
                     clicked => { root.like-clicked(); }

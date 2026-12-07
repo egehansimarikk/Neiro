@@ -1,6 +1,7 @@
-import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, FilledButton, TonalButton, IconButton } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, FilledButton, TonalButton } from "@material";
 import { AppState, PlayerState, AppIcons, LoadState } from "../state.slint";
 import { Cover } from "../components/cover.slint";
+import { TipIconButton } from "../components/tooltip.slint";
 import { TrackRow } from "../components/track_row.slint";
 import { ShelfSection, LoadStatus } from "../components/feed.slint";
 
@@ -20,7 +21,7 @@ export component DetailView {
             HorizontalLayout {
                 alignment: start;
 
-                IconButton {
+                TipIconButton {
                     icon: AppIcons.arrow-back;
                     tooltip: @tr("Back");
                     clicked => { AppState.back(); }

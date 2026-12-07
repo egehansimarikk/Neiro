@@ -2,6 +2,7 @@ import { MaterialPalette, MaterialTypography, MaterialText, Switch, TextButton, 
 import { EqState, AppIcons } from "../state.slint";
 import { EqSlider, LevelSlider } from "eq_slider.slint";
 import { Chip } from "chip.slint";
+import { TooltipArea } from "tooltip.slint";
 
 // 10-band equalizer with presets and preamp. `compact` fits the 380px side drawer.
 export component EqPanel {
@@ -46,10 +47,21 @@ export component EqPanel {
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
-                Switch {
-                    checked <=> EqState.enabled;
+                tip := TooltipArea {
+                    min-width: toggle.min-width;
+                    min-height: toggle.min-height;
                     tooltip: @tr("Enable equalizer");
-                    checked_state_changed(on) => { EqState.set-enabled(on); }
+
+                    toggle := Switch {
+                        width: 100%;
+                        height: 100%;
+                        checked <=> EqState.enabled;
+                        accessible-label: tip.tooltip;
+                        checked_state_changed(on) => {
+                            tip.dismiss();
+                            EqState.set-enabled(on);
+                        }
+                    }
                 }
             }
         }

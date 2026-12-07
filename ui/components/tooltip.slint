@@ -1,0 +1,145 @@
+import { MaterialPalette, MaterialTypography, MaterialText, IconButton, FilledIconButton } from "@material";
+
+// Tooltips are drawn by one layer around the whole window, not by the control: a label inside the
+// control is painted over by later siblings (the waveform) and cut off by clipping parents.
+// So never set the `tooltip` property of an `@material` widget; use the components below.
+
+// The hovered control's label and bounds, in window coordinates.
+global Tooltips {
+    in-out property <string> text;
+    in-out property <Point> anchor;
+    in-out property <length> anchor-width;
+    in-out property <length> anchor-height;
+    in-out property <bool> beside;
+    // Counts the labels shown, so a control only hides its own.
+    in-out property <int> serial;
+}
+
+// Wraps a control and names it while hovered. The label opens above (below if there is no room),
+// or to the right with `beside`. `enabled: false` shows none.
+export component TooltipArea inherits TouchArea {
+    in property <string> tooltip;
+    in property <bool> beside;
+    property <int> ticket;
+
+    // Call when the control is activated: the label would cover what opens, or outlive the control.
+    public function dismiss() {
+        if self.ticket == Tooltips.serial {
+            Tooltips.text = "";
+        }
+    }
+
+    changed has-hover => {
+        if self.has-hover {
+            Tooltips.serial += 1;
+            self.ticket = Tooltips.serial;
+            Tooltips.anchor = self.absolute-position;
+            Tooltips.anchor-width = self.width;
+            Tooltips.anchor-height = self.height;
+            Tooltips.beside = self.beside;
+            Tooltips.text = self.tooltip;
+        } else {
+            self.dismiss();
+        }
+    }
+
+    // The label follows the control's state (Play / Pause) while it is up.
+    changed tooltip => {
+        if self.has-hover && self.ticket == Tooltips.serial && Tooltips.text != "" {
+            Tooltips.text = self.tooltip;
+        }
+    }
+}
+
+// `@material` IconButton with a tooltip.
+export component TipIconButton inherits TooltipArea {
+    in property <image> icon;
+    in property <bool> checked;
+
+    min-width: button.min-width;
+    min-height: button.min-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    button := IconButton {
+        width: 100%;
+        height: 100%;
+        icon: root.icon;
+        checked: root.checked;
+        enabled: root.enabled;
+        accessible-label: root.tooltip;
+        clicked => {
+            root.dismiss();
+            root.clicked();
+        }
+    }
+}
+
+// `@material` FilledIconButton with a tooltip.
+export component TipFilledIconButton inherits TooltipArea {
+    in property <image> icon;
+
+    min-width: button.min-width;
+    min-height: button.min-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    button := FilledIconButton {
+        width: 100%;
+        height: 100%;
+        icon: root.icon;
+        enabled: root.enabled;
+        accessible-label: root.tooltip;
+        clicked => {
+            root.dismiss();
+            root.clicked();
+        }
+    }
+}
+
+// Must sit at the window's origin and cover it.
+export component TooltipHost inherits TouchArea {
+    // A control that disappears while hovered cannot hide its label itself, so the label also
+    // goes as soon as the pointer is outside the bounds it was shown for.
+    property <bool> over-anchor: self.has-hover
+        && self.mouse-x >= Tooltips.anchor.x && self.mouse-x <= Tooltips.anchor.x + Tooltips.anchor-width
+        && self.mouse-y >= Tooltips.anchor.y && self.mouse-y <= Tooltips.anchor.y + Tooltips.anchor-height;
+
+    @children
+
+    // Rebuilt for every text: a Text's preferred width is not measured again when it changes.
+    for label in [Tooltips.text]: bubble := Rectangle {
+        property <length> gap: 8px;
+        property <length> margin: 4px;
+        property <length> centred-x: Tooltips.anchor.x + (Tooltips.anchor-width - self.width) / 2;
+        property <length> above-y: Tooltips.anchor.y - self.height - self.gap;
+
+        visible: root.over-anchor && label != "";
+        width: content.preferred-width;
+        height: content.preferred-height;
+        x: Tooltips.beside ? Tooltips.anchor.x + Tooltips.anchor-width + self.gap
+            : max(self.margin, min(self.centred-x, root.width - self.width - self.margin));
+        y: Tooltips.beside ? Tooltips.anchor.y + (Tooltips.anchor-height - self.height) / 2
+            : self.above-y >= self.margin ? self.above-y
+            : Tooltips.anchor.y + Tooltips.anchor-height + self.gap;
+        background: MaterialPalette.inverse_surface;
+        border-width: 1px;
+        border-color: MaterialPalette.outline_variant;
+        border-radius: 6px;
+
+        content := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+
+            MaterialText {
+                text: label;
+                style: MaterialTypography.label_medium;
+                color: MaterialPalette.inverse_on_surface;
+                // The control already carries this as its accessible label.
+                accessible-role: none;
+            }
+        }
+    }
+}
