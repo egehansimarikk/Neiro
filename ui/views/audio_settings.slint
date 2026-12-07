@@ -87,7 +87,7 @@ export component AudioSettingsView {
                 SettingRow {
                     icon: AppIcons.graphic-eq;
                     title: @tr("Stream format");
-                    subtitle: PlayerState.telemetry-mock ? @tr("Generated placeholder audio until YouTube Music is connected") : PlayerState.output-text;
+                    subtitle: PlayerState.output-text;
 
                     VerticalLayout {
                         alignment: center;

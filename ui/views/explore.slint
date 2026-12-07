@@ -1,7 +1,8 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, TextField } from "@material";
-import { AppState, PlayerState, AppIcons, SearchFilter } from "../state.slint";
+import { AppState, PlayerState, AppIcons, SearchFilter, LoadState, Page } from "../state.slint";
 import { Chip } from "../components/chip.slint";
-import { Shelf, SectionHeader, CardGrid } from "../components/shelf.slint";
+import { SectionHeader, CardGrid } from "../components/shelf.slint";
+import { ShelfSection, LoadStatus } from "../components/feed.slint";
 import { TrackRow } from "../components/track_row.slint";
 
 component MoodTile inherits Rectangle {
@@ -49,7 +50,8 @@ export component ExploreView {
     property <bool> show-songs: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.songs;
     property <bool> show-albums: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.albums;
     property <bool> show-artists: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.artists;
-    property <bool> no-results: AppState.song-results.length == 0 && AppState.album-results.length == 0 && AppState.artist-results.length == 0;
+    property <bool> show-playlists: AppState.search-filter == SearchFilter.all || AppState.search-filter == SearchFilter.playlists;
+    property <bool> no-results: AppState.search-state == LoadState.ready && AppState.song-results.length == 0 && AppState.album-results.length == 0 && AppState.artist-results.length == 0 && AppState.playlist-results.length == 0;
     property <int> mood-columns: max(2, floor(root.width / 220px));
 
     function set-filter(f: SearchFilter) {
@@ -107,6 +109,12 @@ export component ExploreView {
                     selected: AppState.search-filter == SearchFilter.artists;
                     clicked => { root.set-filter(SearchFilter.artists); }
                 }
+
+                Chip {
+                    text: @tr("Playlists");
+                    selected: AppState.search-filter == SearchFilter.playlists;
+                    clicked => { root.set-filter(SearchFilter.playlists); }
+                }
             }
 
             // ── Browse (empty query) ─────────────────────────────────────────
@@ -149,15 +157,17 @@ export component ExploreView {
                     }
                 }
 
-                Shelf {
-                    title: @tr("New releases");
-                    cards: AppState.new-releases;
-                    card-clicked(card) => { AppState.play-collection(card.id, false); }
-                    card-play(card) => { AppState.play-collection(card.id, false); }
+                for shelf in AppState.explore-shelves: ShelfSection {
+                    shelf: shelf;
                 }
             }
 
             // ── Results ──────────────────────────────────────────────────────
+            if root.searching: LoadStatus {
+                state: AppState.search-state;
+                retry => { AppState.search-changed(AppState.search-query, AppState.search-filter); }
+            }
+
             if root.searching && root.no-results: MaterialText {
                 height: 120px;
                 text: @tr("No results for “{}”", AppState.search-query);
@@ -192,8 +202,8 @@ export component ExploreView {
 
                 CardGrid {
                     cards: AppState.album-results;
-                    card-clicked(card) => { AppState.play-collection(card.id, false); }
-                    card-play(card) => { AppState.play-collection(card.id, false); }
+                    card-clicked(card) => { AppState.open-page(card.id); }
+                    card-play(card) => { AppState.play-card(card.id, false); }
                 }
             }
 
@@ -207,8 +217,22 @@ export component ExploreView {
                 CardGrid {
                     card-size: 152px;
                     cards: AppState.artist-results;
-                    card-clicked(card) => { AppState.play-collection(card.id, false); }
-                    card-play(card) => { AppState.play-collection(card.id, false); }
+                    card-clicked(card) => { AppState.open-page(card.id); }
+                    card-play(card) => { AppState.play-card(card.id, false); }
+                }
+            }
+
+            if root.searching && root.show-playlists && AppState.playlist-results.length > 0: VerticalLayout {
+                spacing: 4px;
+
+                SectionHeader {
+                    title: @tr("Playlists");
+                }
+
+                CardGrid {
+                    cards: AppState.playlist-results;
+                    card-clicked(card) => { AppState.open-page(card.id); }
+                    card-play(card) => { AppState.play-card(card.id, false); }
                 }
             }
         }

@@ -272,7 +272,21 @@ impl TrackWorker {
     fn play(&mut self) -> Result<(), Error> {
         let rate = f64::from(self.ctx.out_rate);
         let abort: Arc<dyn Abort> = self.ctl.clone();
-        let mut source = decode::open(&self.source, &self.ctx, Arc::clone(&abort))?;
+        // A seek that arrives while opening (a slow network) becomes the new start position.
+        let mut epoch = 0;
+        let mut start_secs = self.start_secs;
+        let mut source = loop {
+            let requested = self.ctl.seek_epoch.load(Ordering::Acquire);
+            if requested != epoch {
+                epoch = requested;
+                start_secs = f64::from_bits(self.ctl.seek_target.load(Ordering::Relaxed));
+                self.ctl.applied_epoch.store(epoch, Ordering::Release);
+            }
+            match decode::open(&self.source, &self.ctx, Arc::clone(&abort)) {
+                Err(Error::Interrupted) if !self.cancelled() => {}
+                other => break other?,
+            }
+        };
         let info = source.info().clone();
         let _ = self.ctl.info.set(info.clone());
         let _ = self.events.send(EngineEvent::TrackInfo {
@@ -280,9 +294,13 @@ impl TrackWorker {
             info,
         });
 
-        let mut epoch = 0;
-        let mut pos = if self.start_secs > 0.0 {
-            (source.seek(self.start_secs)? * rate) as u64
+        let mut pos = if start_secs > 0.0 {
+            match source.seek(start_secs) {
+                Ok(actual) => (actual * rate) as u64,
+                // Another seek arrived: the loop below carries it out.
+                Err(Error::Interrupted) => 0,
+                Err(err) => return Err(err),
+            }
         } else {
             0
         };
@@ -359,6 +377,7 @@ impl TrackWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::{Remote, Resolve, ResolveFuture};
 
     fn ctx(rate: u32) -> OpenContext {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -388,9 +407,9 @@ mod tests {
     }
 
     #[test]
-    fn plays_a_mock_track_to_the_end_and_seeks() {
+    fn plays_a_synth_track_to_the_end_and_seeks() {
         let (tx, rx) = crossbeam::channel::unbounded();
-        let source = Source::Mock {
+        let source = Source::Synth {
             seed: 1,
             duration_secs: 1.0,
         };
@@ -407,5 +426,49 @@ mod tests {
         let (out, starts) = drain(&mut track);
         assert_eq!(starts[0], 4_000);
         assert_eq!(out.len(), 2 * 4_000);
+    }
+
+    /// First call never answers; the second one fails.
+    #[derive(Default)]
+    struct Stuck(AtomicU32);
+
+    impl Resolve for Stuck {
+        fn resolve(&self, _id: Arc<str>) -> ResolveFuture {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                Box::pin(std::future::pending())
+            } else {
+                Box::pin(async { Err("gone".to_owned()) })
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_while_opening_does_not_stall_the_track() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let ctx = OpenContext {
+            client: reqwest::Client::new(),
+            runtime: runtime.handle().clone(),
+            out_rate: 8_000,
+        };
+        let (tx, rx) = crossbeam::channel::unbounded();
+        let resolver = Arc::new(Stuck::default());
+        let source = Source::Remote(Remote::new("a", resolver.clone()));
+        let mut track = Track::spawn(9, source, 0.0, ctx, tx).unwrap();
+        while resolver.0.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        track.seek(1.0);
+        let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            event,
+            EngineEvent::TrackError {
+                token: 9,
+                message: "gone".into()
+            }
+        );
     }
 }

@@ -70,6 +70,21 @@ impl<T> PlayQueue<T> {
         self.rebuild_order(start);
     }
 
+    /// Add items after the ones queued (a radio that arrives or continues). With shuffle on
+    /// they are shuffled among themselves and still play last.
+    pub fn append(&mut self, items: Vec<T>) {
+        let first = self.items.len();
+        self.items.extend(items);
+        let mut added: Vec<usize> = (first..self.items.len()).collect();
+        if self.shuffle {
+            self.shuffle_indices(&mut added);
+        }
+        self.order.extend(added);
+        if self.cursor.is_none() && !self.order.is_empty() {
+            self.cursor = Some(0);
+        }
+    }
+
     pub fn shuffle(&self) -> bool {
         self.shuffle
     }
@@ -172,16 +187,20 @@ impl<T> PlayQueue<T> {
         let n = self.items.len();
         if self.shuffle {
             let mut rest: Vec<usize> = (0..n).filter(|&i| i != start).collect();
-            // Fisher–Yates
-            for i in (1..rest.len()).rev() {
-                let j = (self.next_random() % (i as u64 + 1)) as usize;
-                rest.swap(i, j);
-            }
+            self.shuffle_indices(&mut rest);
             self.order = std::iter::once(start).chain(rest).collect();
             self.cursor = Some(0);
         } else {
             self.order = (0..n).collect();
             self.cursor = Some(start);
+        }
+    }
+
+    /// Fisher–Yates.
+    fn shuffle_indices(&mut self, indices: &mut [usize]) {
+        for i in (1..indices.len()).rev() {
+            let j = (self.next_random() % (i as u64 + 1)) as usize;
+            indices.swap(i, j);
         }
     }
 
@@ -281,6 +300,28 @@ mod tests {
         assert_eq!(q.advance(false), None);
         assert_eq!(q.previous(), None);
         assert_eq!(q.jump_to(0), None);
+    }
+
+    #[test]
+    fn appended_items_play_after_the_queued_ones() {
+        let mut q = queue(2);
+        q.jump_to(1);
+        q.append(vec![2, 3]);
+        assert_eq!(q.current(), Some(&1));
+        assert_eq!(q.advance(true), Some(&2));
+
+        let mut q = queue(5);
+        q.set_shuffle(true);
+        q.append((5..25).collect());
+        let order: Vec<usize> = q.in_play_order().copied().collect();
+        assert_eq!(q.current(), Some(&0));
+        assert!(order[..5].iter().all(|&i| i < 5));
+        assert!(order[5..].iter().all(|&i| i >= 5));
+        assert_eq!(order.len(), 25);
+
+        let mut empty: PlayQueue<u8> = PlayQueue::default();
+        empty.append(vec![7]);
+        assert_eq!(empty.current(), Some(&7));
     }
 
     #[test]

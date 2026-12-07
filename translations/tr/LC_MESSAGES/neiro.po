@@ -55,9 +55,6 @@ msgstr "EQ ve Ses"
 msgid "Output device"
 msgstr "Çıkış aygıtı"
 
-msgid "Demo"
-msgstr "Demo"
-
 msgid "Nothing playing"
 msgstr "Çalan bir şey yok"
 
@@ -106,9 +103,6 @@ msgstr "Şarkı sözleri"
 msgid "Queue"
 msgstr "Sıra"
 
-msgid "No synced lyrics for this track."
-msgstr "Bu parça için senkronize söz yok."
-
 msgid "Up next"
 msgstr "Sıradakiler"
 
@@ -144,9 +138,6 @@ msgstr "Çıkış"
 
 msgid "Stream format"
 msgstr "Akış biçimi"
-
-msgid "Generated placeholder audio until YouTube Music is connected"
-msgstr "YouTube Music bağlanana kadar üretilmiş örnek ses"
 
 msgid "Appearance & language"
 msgstr "Görünüm ve dil"
@@ -226,26 +217,8 @@ msgstr "Elektronik"
 msgid "Classical"
 msgstr "Klasik"
 
-msgid "New releases"
-msgstr "Yeni çıkanlar"
-
 msgid "No results for “{}”"
 msgstr "“{}” için sonuç yok"
-
-msgid "Featured mix"
-msgstr "Öne çıkan karışık"
-
-msgid "Start radio from a song"
-msgstr "Bir şarkıdan radyo başlat"
-
-msgid "Quick picks"
-msgstr "Hızlı seçimler"
-
-msgid "Listen again"
-msgstr "Yeniden dinle"
-
-msgid "Mixed for you"
-msgstr "Sizin için karışıklar"
 
 msgid "Playlists"
 msgstr "Çalma listeleri"
@@ -284,3 +257,63 @@ msgstr "Kapalı"
 
 msgid "{0} s"
 msgstr "{0} sn"
+
+msgid "Couldn't play “{}”: {}"
+msgstr "“{}” çalınamadı: {}"
+
+msgid "Something went wrong: {}"
+msgstr "Bir şeyler ters gitti: {}"
+
+msgid "Sign out"
+msgstr "Çıkış yap"
+
+msgid "Sign in"
+msgstr "Oturum aç"
+
+msgid "Loading…"
+msgstr "Yükleniyor…"
+
+msgid "Couldn't load this. Check your connection."
+msgstr "Yüklenemedi. Bağlantınızı kontrol edin."
+
+msgid "Try again"
+msgstr "Yeniden dene"
+
+msgid "Sign in to YouTube Music"
+msgstr "YouTube Music’te oturum aç"
+
+msgid "Getting a code from Google…"
+msgstr "Google’dan kod alınıyor…"
+
+msgid "Enter this code at {}. Neiro never sees your password."
+msgstr "Bu kodu {} adresine girin. Neiro parolanızı hiç görmez."
+
+msgid "Waiting for you to approve. The code expires in {}."
+msgstr "Onayınız bekleniyor. Kodun süresi {} sonra doluyor."
+
+msgid "Sign-in was declined."
+msgstr "Oturum açma reddedildi."
+
+msgid "The code expired before it was approved."
+msgstr "Kod onaylanmadan süresi doldu."
+
+msgid "Sign-in failed: {}"
+msgstr "Oturum açılamadı: {}"
+
+msgid "Cancel"
+msgstr "İptal"
+
+msgid "Copy & open google.com/device"
+msgstr "Kopyala ve google.com/device’ı aç"
+
+msgid "No lyrics for this track."
+msgstr "Bu parça için söz yok."
+
+msgid "Back"
+msgstr "Geri"
+
+msgid "Refresh"
+msgstr "Yenile"
+
+msgid "Sign in to see your playlists and liked songs."
+msgstr "Çalma listelerinizi ve beğendiğiniz şarkıları görmek için oturum açın."

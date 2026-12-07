@@ -61,7 +61,10 @@ export component TrackRow {
 
             VerticalLayout {
                 alignment: center;
+                // Columns split the width by stretch alone, so they line up across rows.
                 horizontal-stretch: 3;
+                preferred-width: 0px;
+                min-width: 0px;
                 spacing: 2px;
 
                 HorizontalLayout {
@@ -72,6 +75,8 @@ export component TrackRow {
                         style: MaterialTypography.title_small;
                         color: root.is-current ? MaterialPalette.primary : MaterialPalette.on_surface;
                         horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
                     }
 
                     if root.track.explicit: Rectangle {
@@ -96,11 +101,15 @@ export component TrackRow {
                     text: root.track.artist;
                     style: MaterialTypography.body_small;
                     color: MaterialPalette.on_surface_variant;
+                    overflow: elide;
                 }
             }
 
             if root.show-album && root.width > 560px: MaterialText {
                 horizontal-stretch: 2;
+                preferred-width: 0px;
+                min-width: 0px;
+                overflow: elide;
                 text: root.track.album;
                 style: MaterialTypography.body_medium;
                 color: MaterialPalette.on_surface_variant;

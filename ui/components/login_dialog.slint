@@ -1,0 +1,148 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, LinearProgressIndicator, Elevation } from "@material";
+import { AuthState, SignInState, SignInError } from "../state.slint";
+
+// Material 3 dialog for the OAuth device flow, drawn over the whole window.
+export component LoginDialog inherits Rectangle {
+    background: MaterialPalette.scrim.with-alpha(0.55);
+    accessible-role: groupbox;
+    accessible-label: @tr("Sign in to YouTube Music");
+
+    // Hidden helper that puts the code on the clipboard.
+    clipboard := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        read-only: true;
+        text: AuthState.user-code;
+    }
+
+    function copy-and-open() {
+        clipboard.select-all();
+        clipboard.copy();
+        AuthState.open-browser();
+    }
+
+    // Swallow clicks and scrolling aimed at the window behind.
+    TouchArea {
+        scroll-event => { accept }
+    }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                AuthState.cancel();
+            }
+            accept
+        }
+
+        Elevation {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 440px;
+            height: card.min-height;
+            border_radius: MaterialStyleMetrics.border_radius_28;
+            background: MaterialPalette.surface_container_high;
+
+            TouchArea { }
+
+            card := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                MaterialText {
+                    text: @tr("Sign in to YouTube Music");
+                    style: MaterialTypography.headline_small;
+                    color: MaterialPalette.on_surface;
+                }
+
+                if AuthState.state == SignInState.requesting: VerticalLayout {
+                    spacing: 12px;
+
+                    MaterialText {
+                        text: @tr("Getting a code from Google…");
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                    }
+
+                    LinearProgressIndicator {
+                        indeterminate: true;
+                    }
+                }
+
+                if AuthState.state == SignInState.waiting: VerticalLayout {
+                    spacing: 12px;
+
+                    MaterialText {
+                        text: @tr("Enter this code at {}. Neiro never sees your password.", AuthState.verification-url);
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        height: 80px;
+                        border-radius: 16px;
+                        background: MaterialPalette.secondary_container;
+
+                        code := TextInput {
+                            read-only: true;
+                            text: AuthState.user-code;
+                            font-size: 36px;
+                            font-weight: 800;
+                            letter-spacing: 3px;
+                            color: MaterialPalette.on_secondary_container;
+                            selection-background-color: MaterialPalette.primary;
+                            selection-foreground-color: MaterialPalette.on_primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                            accessible-label: AuthState.user-code;
+                        }
+                    }
+
+                    LinearProgressIndicator {
+                        indeterminate: true;
+                    }
+
+                    MaterialText {
+                        text: @tr("Waiting for you to approve. The code expires in {}.", AuthState.remaining-text);
+                        style: MaterialTypography.body_small;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if AuthState.state == SignInState.failed: MaterialText {
+                    text: AuthState.error == SignInError.denied ? @tr("Sign-in was declined.")
+                        : AuthState.error == SignInError.expired ? @tr("The code expired before it was approved.")
+                        : @tr("Sign-in failed: {}", AuthState.error-detail);
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.error;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    TextButton {
+                        text: @tr("Cancel");
+                        clicked => { AuthState.cancel(); }
+                    }
+
+                    if AuthState.state == SignInState.waiting: FilledButton {
+                        text: @tr("Copy & open google.com/device");
+                        clicked => { root.copy-and-open(); }
+                    }
+
+                    if AuthState.state == SignInState.failed: FilledButton {
+                        text: @tr("Try again");
+                        clicked => { AuthState.sign-in(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,10 @@
 //! Turning a [`Source`] into interleaved stereo `f32` at the output rate. Runs on a track thread.
 
-use std::{fs::File, sync::Arc};
+use std::{
+    fs::File,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 use symphonia::core::{
     codecs::{CodecParameters, audio::AudioDecoderOptions},
@@ -12,9 +16,8 @@ use symphonia::core::{
 };
 
 use super::{
-    Error, Source, TrackInfo,
+    Error, Remote, Source, TrackInfo,
     http::{Abort, HttpSource},
-    mock::MockSynth,
     opus::CODECS,
     resample::StereoResampler,
 };
@@ -47,11 +50,12 @@ pub fn open(
 ) -> Result<Box<dyn PcmSource>, Error> {
     let mut hint = Hint::new();
     let media: Box<dyn MediaSource> = match source {
-        Source::Mock {
+        #[cfg(test)]
+        Source::Synth {
             seed,
             duration_secs,
         } => {
-            return Ok(Box::new(MockSynth::new(
+            return Ok(Box::new(super::test_synth::TestSynth::new(
                 *seed,
                 *duration_secs,
                 ctx.out_rate,
@@ -72,6 +76,10 @@ pub fn open(
             url.clone(),
             abort,
         )?),
+        Source::Remote(remote) => {
+            let url = resolve(remote, ctx, abort.as_ref())?;
+            Box::new(HttpSource::open(&ctx.client, &ctx.runtime, url, abort)?)
+        }
     };
     let byte_len = media.byte_len();
     let mss = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
@@ -82,6 +90,29 @@ pub fn open(
         MetadataOptions::default(),
     )?;
     Ok(Box::new(Decoded::new(format, byte_len, ctx.out_rate)?))
+}
+
+/// Run the resolver on the I/O runtime and wait for it here, giving up if `abort` says so.
+fn resolve(remote: &Remote, ctx: &OpenContext, abort: &dyn Abort) -> Result<String, Error> {
+    let (tx, rx) = mpsc::channel();
+    let future = remote.resolve();
+    let task = ctx.runtime.spawn(async move {
+        // The receiver is gone only if the track was abandoned.
+        let _ = tx.send(future.await);
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(result) => return result.map_err(Error::Stream),
+            Err(mpsc::RecvTimeoutError::Timeout) if abort.aborted() => {
+                task.abort();
+                return Err(Error::Interrupted);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Error::Stream("the stream lookup stopped".into()));
+            }
+        }
+    }
 }
 
 /// Seek `pcm` to `secs`. symphonia's demuxers are not reliable once they have hit the end of the
@@ -195,7 +226,6 @@ impl Decoded {
             duration_secs,
             title,
             artist,
-            mock: false,
         };
         let resampler = (source_rate != out_rate)
             .then(|| StereoResampler::new(source_rate, out_rate))

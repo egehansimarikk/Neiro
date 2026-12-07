@@ -1,4 +1,4 @@
-//! Audio engine (M2).
+//! Audio engine.
 //!
 //! Pipeline, one direction only:
 //!
@@ -21,26 +21,70 @@ mod dsp;
 mod engine;
 pub mod eq;
 mod http;
-mod mock;
 mod opus;
 mod output;
 mod resample;
+#[cfg(test)]
+mod test_synth;
 mod timeline;
 mod track;
 
 pub use engine::{DeviceInfo, Engine, EngineEvent, MAX_CROSSFADE_SECS, OutputInfo, TrackInfo};
 
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+
+pub type ResolveFuture = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
+
+/// Looks up the HTTP URL of a [`Remote`] stream. Such URLs are signed and short-lived, so they
+/// are fetched when the track is opened, not when it is queued.
+pub trait Resolve: Send + Sync {
+    fn resolve(&self, id: Arc<str>) -> ResolveFuture;
+}
+
+/// A stream known by id; equal when the ids are.
+#[derive(Clone)]
+pub struct Remote {
+    id: Arc<str>,
+    resolver: Arc<dyn Resolve>,
+}
+
+impl Remote {
+    pub fn new(id: &str, resolver: Arc<dyn Resolve>) -> Self {
+        Self {
+            id: id.into(),
+            resolver,
+        }
+    }
+
+    fn resolve(&self) -> ResolveFuture {
+        self.resolver.resolve(Arc::clone(&self.id))
+    }
+}
+
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Remote").field(&self.id).finish()
+    }
+}
+
+impl PartialEq for Remote {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
 
 /// Where a track's audio comes from.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     /// A local file (any container / codec symphonia is built with, plus Opus).
     File(PathBuf),
-    /// An HTTP(S) URL, streamed with range requests (M3 hands in YouTube stream URLs here).
+    /// An HTTP(S) URL, streamed with range requests.
     Url(String),
-    /// MOCK: synthesized placeholder music for the mock catalogue (replaced in M3).
-    Mock { seed: u64, duration_secs: f64 },
+    /// An HTTP(S) stream whose URL is resolved on demand (YouTube).
+    Remote(Remote),
+    /// A generated tune.
+    #[cfg(test)]
+    Synth { seed: u64, duration_secs: f64 },
 }
 
 impl Source {
@@ -66,7 +110,9 @@ impl Source {
                 .and_then(|u| u.rsplit('/').find(|s| !s.is_empty()))
                 .unwrap_or(url)
                 .to_owned(),
-            Source::Mock { seed, .. } => format!("mock-{seed}"),
+            Source::Remote(remote) => remote.id.to_string(),
+            #[cfg(test)]
+            Source::Synth { seed, .. } => format!("synth-{seed}"),
         }
     }
 }
@@ -82,6 +128,8 @@ pub enum Error {
     },
     #[error("HTTP: {0}")]
     Http(String),
+    #[error("{0}")]
+    Stream(String),
     #[error("unsupported or corrupt media: {0}")]
     Media(#[from] symphonia::core::errors::Error),
     #[error("no playable audio track")]

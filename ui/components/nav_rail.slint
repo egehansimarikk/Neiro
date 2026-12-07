@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, IconButton, Icon } from "@material";
-import { AppIcons, Page } from "../state.slint";
+import { AppIcons, AuthState, Page } from "../state.slint";
 
 component RailItem {
     in property <image> icon;
@@ -158,5 +158,18 @@ export component NavRail inherits Rectangle {
         }
 
         Rectangle { vertical-stretch: 1; }
+
+        RailItem {
+            icon: AppIcons.person;
+            text: AuthState.signed-in ? @tr("Sign out") : @tr("Sign in");
+            expanded: root.expanded;
+            clicked => {
+                if AuthState.signed-in {
+                    AuthState.sign-out();
+                } else {
+                    AuthState.sign-in();
+                }
+            }
+        }
     }
 }

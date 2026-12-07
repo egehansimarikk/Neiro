@@ -5,6 +5,7 @@ mod audio;
 mod player;
 mod storage;
 mod ui;
+mod ytm;
 
 use anyhow::Context as _;
 use tracing_subscriber::EnvFilter;
@@ -25,5 +26,5 @@ fn main() -> anyhow::Result<()> {
         .skip(1)
         .map(|arg| audio::Source::from_arg(&arg))
         .collect();
-    app::run(open)
+    app::run(open, &paths)
 }

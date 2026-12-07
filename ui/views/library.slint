@@ -1,7 +1,8 @@
-import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, FilledButton } from "@material";
-import { AppState, PlayerState, AppIcons } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, FilledButton, TextButton } from "@material";
+import { AppState, PlayerState, AuthState, AppIcons, LoadState, Page } from "../state.slint";
 import { SectionHeader, CardGrid } from "../components/shelf.slint";
 import { TrackRow } from "../components/track_row.slint";
+import { LoadStatus } from "../components/feed.slint";
 
 export component LibraryView {
     property <int> section: 0;
@@ -16,6 +17,7 @@ export component LibraryView {
             padding: 24px;
             padding-right: 32px;
             spacing: 16px;
+            alignment: start;
 
             HorizontalLayout {
                 spacing: 16px;
@@ -25,12 +27,22 @@ export component LibraryView {
                     title: @tr("Library");
                 }
 
-                VerticalLayout {
+                if AuthState.signed-in: VerticalLayout {
                     alignment: center;
+
+                    TextButton {
+                        text: @tr("Refresh");
+                        enabled: AppState.library-state != LoadState.loading;
+                        clicked => { AppState.reload(Page.library); }
+                    }
+                }
+
+                if AuthState.signed-in: VerticalLayout {
+                    alignment: center;
+
                     SegmentedButton {
                         items: [
                             { text: @tr("Playlists") },
-                            { text: @tr("Albums") },
                             { text: @tr("Liked songs") },
                         ];
                         current_index <=> root.section;
@@ -38,19 +50,40 @@ export component LibraryView {
                 }
             }
 
-            if root.section == 0: CardGrid {
+            if !AuthState.signed-in: VerticalLayout {
+                spacing: 16px;
+                padding-top: 32px;
+
+                MaterialText {
+                    text: @tr("Sign in to see your playlists and liked songs.");
+                    style: MaterialTypography.body_large;
+                    color: MaterialPalette.on_surface_variant;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    FilledButton {
+                        icon: AppIcons.person;
+                        text: @tr("Sign in");
+                        clicked => { AuthState.sign-in(); }
+                    }
+                }
+            }
+
+            if AuthState.signed-in: LoadStatus {
+                state: AppState.library-state;
+                retry => { AppState.reload(Page.library); }
+            }
+
+            if AuthState.signed-in && root.section == 0: CardGrid {
                 cards: AppState.library-playlists;
-                card-clicked(card) => { AppState.play-collection(card.id, false); }
-                card-play(card) => { AppState.play-collection(card.id, false); }
+                card-clicked(card) => { AppState.open-page(card.id); }
+                card-play(card) => { AppState.play-card(card.id, false); }
             }
 
-            if root.section == 1: CardGrid {
-                cards: AppState.library-albums;
-                card-clicked(card) => { AppState.play-collection(card.id, false); }
-                card-play(card) => { AppState.play-collection(card.id, false); }
-            }
-
-            if root.section == 2: VerticalLayout {
+            if AuthState.signed-in && root.section == 1: VerticalLayout {
                 spacing: 4px;
 
                 HorizontalLayout {
@@ -69,11 +102,11 @@ export component LibraryView {
                         icon: AppIcons.play;
                         text: @tr("Play all");
                         enabled: AppState.liked-songs.length > 0;
-                        clicked => { AppState.play-collection("liked", false); }
+                        clicked => { AppState.play-list("liked", 0); }
                     }
                 }
 
-                if AppState.liked-songs.length == 0: MaterialText {
+                if AppState.liked-songs.length == 0 && AppState.library-state == LoadState.ready: MaterialText {
                     height: 96px;
                     text: @tr("Songs you like will appear here.");
                     style: MaterialTypography.body_large;
@@ -81,11 +114,11 @@ export component LibraryView {
                     vertical-alignment: center;
                 }
 
-                for track in AppState.liked-songs: TrackRow {
+                for track[i] in AppState.liked-songs: TrackRow {
                     track: track;
                     is-current: PlayerState.has-track && PlayerState.current.id == track.id;
                     playing: PlayerState.playing;
-                    clicked => { AppState.play-track(track.id); }
+                    clicked => { AppState.play-list("liked", i); }
                     like-clicked => { AppState.toggle-like(track.id); }
                 }
             }

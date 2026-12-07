@@ -1,0 +1,119 @@
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, FilledButton, TonalButton, IconButton } from "@material";
+import { AppState, PlayerState, AppIcons, LoadState } from "../state.slint";
+import { Cover } from "../components/cover.slint";
+import { TrackRow } from "../components/track_row.slint";
+import { ShelfSection, LoadStatus } from "../components/feed.slint";
+
+// Album, playlist or artist page.
+export component DetailView {
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: page.preferred-height;
+
+        page := VerticalLayout {
+            width: parent.width;
+            padding: 24px;
+            padding-right: 32px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                alignment: start;
+
+                IconButton {
+                    icon: AppIcons.arrow-back;
+                    tooltip: @tr("Back");
+                    clicked => { AppState.back(); }
+                }
+            }
+
+            LoadStatus {
+                state: AppState.detail-state;
+                retry => { AppState.reload(AppState.page); }
+            }
+
+            if AppState.detail-state == LoadState.ready: HorizontalLayout {
+                spacing: 24px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Cover {
+                        width: 192px;
+                        height: 192px;
+                        radius: 16px;
+                        round: AppState.detail.is-artist;
+                        source: AppState.detail.cover;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+
+                    MaterialText {
+                        text: AppState.detail.title;
+                        style: MaterialTypography.headline_large;
+                        font-weight: 800;
+                        color: MaterialPalette.on_surface;
+                        wrap: word-wrap;
+                    }
+
+                    MaterialText {
+                        text: AppState.detail.subtitle;
+                        style: MaterialTypography.title_small;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+
+                    if AppState.detail.description != "": MaterialText {
+                        height: min(self.preferred-height, 60px);
+                        text: AppState.detail.description;
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        padding-top: 8px;
+
+                        FilledButton {
+                            icon: AppIcons.play;
+                            text: @tr("Play");
+                            enabled: AppState.detail-songs.length > 0;
+                            clicked => { AppState.play-list("detail", 0); }
+                        }
+
+                        TonalButton {
+                            icon: AppIcons.shuffle;
+                            text: @tr("Shuffle");
+                            enabled: AppState.detail-songs.length > 0;
+                            clicked => { AppState.play-list("detail", -1); }
+                        }
+                    }
+                }
+            }
+
+            if AppState.detail-songs.length > 0: VerticalLayout {
+                spacing: 4px;
+
+                for track[i] in AppState.detail-songs: TrackRow {
+                    track: track;
+                    is-current: PlayerState.has-track && PlayerState.current.id == track.id;
+                    playing: PlayerState.playing;
+                    clicked => { AppState.play-list("detail", i); }
+                    like-clicked => { AppState.toggle-like(track.id); }
+                }
+            }
+
+            for shelf in AppState.detail-shelves: ShelfSection {
+                shelf: shelf;
+            }
+        }
+    }
+}

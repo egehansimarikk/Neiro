@@ -1,0 +1,95 @@
+import { MaterialPalette, MaterialTypography, MaterialText, CircularProgressIndicator, TonalButton } from "@material";
+import { AppState, PlayerState, ShelfData, LoadState } from "../state.slint";
+import { Shelf, SectionHeader } from "shelf.slint";
+import { TrackRow } from "track_row.slint";
+
+// One shelf of a feed: its tiles scroll sideways, its songs fill a column grid.
+export component ShelfSection {
+    in property <ShelfData> shelf;
+
+    property <int> columns: root.width > 1100px ? 3 : root.width > 760px ? 2 : 1;
+    property <int> shown: min(root.shelf.songs.length, 12);
+    property <int> rows: ceil(root.shown / root.columns);
+
+    VerticalLayout {
+        spacing: 8px;
+
+        if root.shelf.cards.length > 0: Shelf {
+            title: root.shelf.title;
+            overline: root.shelf.strapline;
+            cards: root.shelf.cards;
+            card-clicked(card) => { AppState.open-page(card.id); }
+            card-play(card) => { AppState.play-card(card.id, false); }
+        }
+
+        if root.shelf.songs.length > 0: VerticalLayout {
+            spacing: 4px;
+
+            // The title is already above the tiles when there are some.
+            if root.shelf.cards.length == 0: SectionHeader {
+                overline: root.shelf.strapline;
+                title: root.shelf.title;
+            }
+
+            grid := Rectangle {
+                height: root.rows * 64px;
+
+                for track[i] in root.shelf.songs: TrackRow {
+                    visible: i < 12;
+                    width: grid.width / root.columns - 8px;
+                    x: i < 12 ? floor(i / root.rows) * (grid.width / root.columns) : 0px;
+                    y: i < 12 ? mod(i, root.rows) * 64px : 0px;
+                    show-album: false;
+                    track: track;
+                    is-current: PlayerState.has-track && PlayerState.current.id == track.id;
+                    playing: PlayerState.playing;
+                    clicked => { AppState.play-track(track.id); }
+                    like-clicked => { AppState.toggle-like(track.id); }
+                }
+            }
+        }
+    }
+}
+
+// Spinner while content loads, message and retry button when it failed.
+export component LoadStatus {
+    in property <LoadState> state;
+
+    callback retry();
+
+    height: root.state == LoadState.loading || root.state == LoadState.failed ? 160px : 0px;
+
+    if root.state == LoadState.loading: VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            CircularProgressIndicator {
+                indeterminate: true;
+                accessible-label: @tr("Loading…");
+            }
+        }
+    }
+
+    if root.state == LoadState.failed: VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+
+        MaterialText {
+            text: @tr("Couldn't load this. Check your connection.");
+            style: MaterialTypography.body_large;
+            color: MaterialPalette.on_surface_variant;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            TonalButton {
+                text: @tr("Try again");
+                clicked => { root.retry(); }
+            }
+        }
+    }
+}

@@ -41,6 +41,16 @@ impl AppPaths {
         })
     }
 
+    /// The OAuth token file (mode 0600).
+    pub fn oauth_file(&self) -> PathBuf {
+        self.config_dir.join("oauth.json")
+    }
+
+    /// Cached player scripts and the prepared signature solver.
+    pub fn player_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("player")
+    }
+
     /// Create both directories if they do not exist yet.
     pub fn ensure_dirs(&self) -> Result<(), Error> {
         create_dir(&self.config_dir)?;

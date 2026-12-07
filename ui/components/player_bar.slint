@@ -66,7 +66,7 @@ component DeviceMenu inherits PopupWindow {
     }
 }
 
-// Small "48 kHz · Opus 160 kbps" chip. Marked "Demo" while the audio is generated placeholder audio.
+// Small "48 kHz · Opus 160 kbps" chip.
 // Use `TelemetryChip`, not this: a Text's preferred width is measured once and not re-measured when
 // its text changes later (Slint 1.19), so the chip is recreated for every new text (see below).
 component TelemetryPill inherits Rectangle {
@@ -91,28 +91,22 @@ component TelemetryPill inherits Rectangle {
             vertical-alignment: center;
         }
 
-        if PlayerState.telemetry-mock: MaterialText {
-            text: @tr("Demo");
-            style: MaterialTypography.label_small;
-            color: MaterialPalette.tertiary;
-            vertical-alignment: center;
-        }
     }
 }
 
 export component TelemetryChip {
-    in property <string> text: PlayerState.sample-rate-text + " · " + PlayerState.codec-text;
-    property <bool> mock: PlayerState.telemetry-mock;
+    in property <string> text: PlayerState.loading ? @tr("Loading…")
+        : PlayerState.sample-rate-text + " · " + PlayerState.codec-text;
 
-    // A one-element model of the text (and the mock flag, which changes the width too): when
-    // either changes, the repeater builds a fresh pill that measures the new text.
+    // A one-element model of the text: when it changes, the repeater builds a fresh pill that
+    // measures the new text.
     width: pill-width;
     height: 24px;
     property <length> pill-width;
 
-    for t in [root.mock ? root.text + " " : root.text]: pill := TelemetryPill {
+    for t in [root.text]: pill := TelemetryPill {
         x: 0;
-        label: root.text;
+        label: t;
         init => { root.pill-width = self.width; }
     }
 }

@@ -1,0 +1,49 @@
+//! YouTube Music backend (M3): InnerTube client and parsers, OAuth device flow, stream resolver.
+//!
+//! Split clients (CLAUDE.md, "Decisions on record"):
+//! * anonymous `WEB_REMIX` for Home, Explore, search, pages, radio and plain lyrics;
+//! * `ANDROID_MUSIC` only for time-synced lyrics;
+//! * `VISIONOS` for stream URLs (needs neither a PO token nor the player script);
+//! * `TVHTML5` for everything that needs the account (library, likes) and as the stream
+//!   fallback when signed in, with the [`solver`] for its ciphered URLs.
+//!
+//! Which client is used for what is decided here and in [`clients`], nowhere else.
+
+pub mod api;
+pub mod auth;
+mod clients;
+mod innertube;
+mod json;
+pub mod model;
+mod parse;
+pub mod solver;
+pub mod stream;
+mod tv;
+
+pub use api::{Library, YtMusic};
+pub use innertube::Locale;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("network: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("YouTube answered HTTP {status}: {message}")]
+    Status { status: u16, message: String },
+    #[error("unexpected response: {0}")]
+    Parse(&'static str),
+    #[error("not signed in")]
+    SignedOut,
+    #[error("sign-in was denied")]
+    AccessDenied,
+    #[error("the sign-in code expired")]
+    CodeExpired,
+    #[error("OAuth: {0}")]
+    OAuth(String),
+    /// The video exists but YouTube will not give us a stream for it.
+    #[error("{0}")]
+    Unplayable(String),
+    #[error("signature solver: {0}")]
+    Solver(String),
+    #[error(transparent)]
+    Storage(#[from] crate::storage::Error),
+}

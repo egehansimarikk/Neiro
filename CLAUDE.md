@@ -59,8 +59,11 @@ Paths are resolved only in `src/storage/paths.rs` (`AppPaths`). Never hard-code 
 ```
 src/
   main.rs          logging, CLI (`neiro [FILE|URL]...` queues and plays them), start the UI
-  app.rs           UI controller: wires Slint callbacks ↔ domain services (UI thread only)
-  ui/              Slint glue: generated bindings, theme engine, artwork sampling, mock catalogue
+  app/             UI controller (UI thread only): mod.rs (messages, tick, callbacks), playback.rs
+                   (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
+                   library), account.rs (sign-in, likes), models.rs (tracks, Slint models),
+                   covers.rs (artwork download + decode)
+  ui/              Slint glue: generated bindings, theme engine, artwork sampling
   player/          playback queue (order, shuffle, repeat, peek-next) — pure logic, no I/O
   audio/           engine.rs   Engine handle (UI) + mixer thread: gapless, crossfade, seek, devices
                    track.rs    per-track thread: open → decode → resample → chunk ring (epoch-stamped)
@@ -71,15 +74,21 @@ src/
                    dsp.rs      seqlock coefficient set, biquad chain, preamp, ramps, soft clip
                    output.rs   cpal device list/open + the real-time callback
                    timeline.rs read position → (track, position) mapping for the UI
-                   eq.rs       EQ model + presets; mock.rs MOCK synth for catalogue tracks (until M3)
-  ytm/             M3: InnerTube client, OAuth2 device flow (auth.rs), cipher solver (rquickjs)
+                   eq.rs       EQ model + presets; test_synth.rs generated tones for tests only
+  ytm/             api.rs      YtMusic facade used by app/
+                   clients.rs  every InnerTube client profile and the OAuth client (one place)
+                   innertube.rs transport, visitor id, bearer auth, retry on 401
+                   auth.rs     OAuth2 device flow, refresh, sign-out
+                   model.rs, parse.rs (WEB_REMIX), tv.rs (TV tiles), json.rs
+                   stream.rs   stream URL resolver; solver.rs + solver_js/ sig / n solver (QuickJS)
   linux/           M4: MPRIS2, desktop integration, install-type detection + self-updater
-  storage/         XDG paths; M3: OAuth token file; M4: redb settings + LRU caches
+  storage/         XDG paths, OAuth token file; M4: redb settings + LRU caches
 ui/
   main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
   state.slint      shared structs + globals (AppState, PlayerState, EqState)
-  components/      reusable widgets (nav rail, player bar, waveform seek, side drawer, EQ…)
-  views/           pages (home, explore, library, audio settings)
+  components/      reusable widgets (nav rail, player bar, waveform seek, side drawer, EQ, shelves,
+                   login dialog…)
+  views/           pages (home, explore, library, audio settings, album/playlist/artist detail)
   icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
   vendor/material-1.1.0/   official Slint Material 3 library (MIT) — never edit; upgrade by replacing
 translations/tr/LC_MESSAGES/neiro.po   Turkish catalogue (bundled at compile time)
@@ -95,11 +104,12 @@ types from the domain modules.
 
 | Thread | Owns | May talk to |
 |---|---|---|
-| UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here) | others only via channels / `invoke_from_event_loop` |
+| UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here) | others only via channels / `invoke_from_event_loop`; network answers arrive as `app::Msg`, drained by the 100 ms tick |
 | tokio runtime (M2+) | HTTP range streaming, InnerTube, cover downloads, MPRIS, OAuth polling/refresh, update check/download, child processes (`pkexec` waits for the user) | UI via `invoke_from_event_loop`; decoder via channels |
 | mixer thread `neiro-mixer` | cpal stream, sample-ring producer, gapless/crossfade mixing, DSP coefficient preparation, device (re)opening | UI via event channel; tracks via their chunk rings + `TrackCtl` atomics |
 | track threads `neiro-track` (one per current / preloaded track) | source open (may block on network), symphonia decode, resampling | fill their own chunk `rtrb`; events to the UI channel |
 | cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only (see constraint 3) |
+| `neiro-solver` (one per solve, big stack) | the QuickJS runtime running the player script | result back to tokio |
 | short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
 
 ## UI rules
@@ -151,17 +161,18 @@ types from the domain modules.
 | Topic | Decision | Why |
 |---|---|---|
 | Opus (itag 251) | `symphonia` 0.6 demuxes WebM (`mkv` feature) but has **no Opus decoder**: register the pure-Rust `opus-decoder` crate as a symphonia codec. If it fails M2 testing, fall back to AAC (itag 140/141, symphonia `aac`). No libopus / C. | keeps the pure-Rust rule |
-| Stream URLs | **Split clients.** `WEB_REMIX` for home/search/library/lyrics/browse; a client that does not need a PO token (e.g. `ANDROID_VR` or `TV`) only for `/player` stream URLs, with the `rquickjs` signature / `n` solver where that client's URLs need it. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules; keep client selection in one place in `ytm/`. | WEB_REMIX audio requires a GVS PO token (yt-dlp PO-Token guide, 2026) |
-| Cipher solver | Fetch `base.js`, run the solver in embedded QuickJS (`rquickjs`), cache solver + player version under `~/.cache/neiro/player/`. Prefer executing the player's own functions (whole-script approach, as yt-dlp's `ejs` does) over brittle regex extraction of single functions. | regex extraction breaks with every player update |
+| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` (anonymous) for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only, `VISIONOS` for `/player` stream URLs (needs a `visitorData` id; direct Opus 251 / AAC 140, no cipher). If it refuses a track and the user is signed in, retry with the TV client + signature / `n` solver. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused |
+| Cipher solver | `yt-dlp/ejs` 0.9.0 vendored in `ytm/solver_js/` (Unlicense; bundles astring MIT, meriyah ISC), run with the player's whole script in embedded QuickJS (`rquickjs`); player + preprocessed solver cached under `~/.cache/neiro/player/<id>/`. Upgrade by replacing both files. | regex extraction breaks with every player update |
+| Account (M3, owner decision) | The OAuth token is sent **only with the TV client** (library, playlists, likes, stream fallback). Home, search and lyrics stay anonymous, so Home is not personalised. | Google rejects OAuth tokens on `WEB_REMIX` since 2025-08 |
 | Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; Opus plays unresampled |
 | Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (EQ, preamp, volume, soft clip) runs **in the callback** so EQ/volume react instantly; coefficients come from the mixer through a sequence lock over atomics. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
 | Resampling (M2) | `rubato` `Fft` (fixed ratio) on the track thread, to the output rate; delay removed, tail flushed to the exact length. | quality + pure Rust |
 | Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made Opus/WebM, AAC/M4A, Ogg Opus |
-| Mock audio (M2) | Catalogue tracks play `Source::Mock` (generated tunes, `audio/mock.rs`), flagged `telemetry-mock` ("Demo" chip). Replaced by real `Source::Url` streams in M3. | exercise the whole engine before InnerTube exists |
+| Test audio | `Source::Synth` (generated tones, `audio/test_synth.rs`) exists only under `cfg(test)`. The app plays `Source::Remote` (video id, URL resolved on the track thread), `Url` and `File`. | engine tests without network or media files |
 | Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
 | Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
-| Home shelves (M1) | Shelf titles are `@tr` strings in `views/home.slint` because the content is mock. In M3, shelves become a dynamic `[Shelf]` model whose titles come from InnerTube localized via `hl=tr`/`hl=en`. | |
+| Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
 | Login (M3) | **OAuth2 Device Flow**, not cookies and **not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 
@@ -180,7 +191,7 @@ types from the domain modules.
   3. Store `access_token`, `refresh_token`, expiry and scope in `AppPaths`' OAuth token file
      (`$XDG_CONFIG_HOME/neiro/oauth.json`), created with mode `0600` and written atomically
      (temp file + rename). Never log tokens, codes or the client secret (not even at `debug`).
-  4. Attach `Authorization: Bearer <access_token>` to InnerTube requests. Refresh with
+  4. Attach `Authorization: Bearer <access_token>` to InnerTube requests of the TV client. Refresh with
      `grant_type=refresh_token` shortly before expiry or on a 401, then retry once. If the refresh
      token is revoked (`invalid_grant`), delete the token file and return to the logged-out state.
   5. Logout deletes the token file (optionally revoking via `https://oauth2.googleapis.com/revoke`).
@@ -190,11 +201,9 @@ types from the domain modules.
   `select-all()` + `copy()`, no extra crate) and runs `xdg-open <verification_url>` off the UI
   thread. All strings `@tr` + Turkish, as usual.
 - Keep the OAuth client ID/secret and the InnerTube client that the bearer token is sent with in
-  one place in `ytm/`. **Known risk:** in late 2024 YouTube blocked OAuth for yt-dlp, and
-  ytmusicapi now needs users to bring their own client ID. If Google rejects the bundled TV
-  credentials, or rejects TV-client tokens on `WEB_REMIX` requests, stop and ask the owner. Do not
-  fall back to cookies or a WebView without asking. Options to raise then: user-supplied client
-  ID/secret, or sending authenticated calls with the `TV` client.
+  one place (`ytm/clients.rs`). The YouTube-on-TV credentials are used with the TV client (see
+  "Account" under Decisions). **Known risk:** Google may reject them or the TV client at any time.
+  If so, stop and ask the owner; do not fall back to cookies or a WebView without asking.
 
 ## Packaging & self-updater (M4)
 
@@ -255,16 +264,17 @@ package manager". If no package manager owns it → portable `.tar.gz`.
 
 ## Dependency pins
 
-Current (M1–M2): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
+Current (M1–M3): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
 `thiserror` 2, `anyhow` 1, `tracing` 0.1, `tracing-subscriber` 0.3, `symphonia` 0.6.1 (default
 features + `isomp4`, `aac`, `mp3`), `opus-decoder` 0.1.1, `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1,
 `crossbeam` 0.8.5, `biquad` 0.6.0, `rubato` 5.1.0 + `audioadapter-buffers` 5.2, `reqwest` 0.13.5
-(`rustls`, `stream`), `tokio` 1.54 (`rt-multi-thread`, `net`, `time`).
+(`rustls`, `stream`, `form`, `query`, `gzip`), `tokio` 1.54 (`rt-multi-thread`, `net`, `time`, `sync`,
+`process`), `serde` / `serde_json` 1, `rquickjs` 0.15.0 (compiles QuickJS, C, with the system compiler),
+`image` 0.25 (`jpeg`, `png`, `webp`).
 Note: reqwest's `rustls` feature uses the `aws-lc-rs` crypto provider, which compiles C (aws-lc)
 with the system C compiler. Accepted as part of the planned `reqwest (rustls)` choice.
 
-Planned, versions verified on crates.io 2026-12: `serde` / `serde_json` 1, `rquickjs` 0.15.0,
-`mpris-server` 0.11.0 (`tokio`), `redb` 5.0.1, `image` 0.25.
+Planned, versions verified on crates.io 2026-12: `mpris-server` 0.11.0 (`tokio`), `redb` 5.0.1.
 Planned for M4, versions **not yet verified** (check crates.io when adding): `semver`, `sha2`,
 `flate2` (default pure-Rust `miniz_oxide` backend), `tar`. CI-only tools (not crate deps):
 `cargo-deb`, `cargo-generate-rpm`.
@@ -285,6 +295,14 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 For UI changes also `cargo run` and look at the window (logs: `RUST_LOG=neiro=debug`).
+
+**Live YouTube checks are run by the owner (owner decision, 2026-12).** Claude sends no stream
+requests (no `/player` calls, no googlevideo downloads): do not run the live stream test and do not
+play YouTube tracks. Write offline tests with invented fixtures. Opt-in checks:
+- `NEIRO_LIVE=<video id> cargo test resolves_and_reads_a_live_stream -- --ignored --nocapture`
+- `NEIRO_TEST_PLAYER_JS=<base.js> cargo test solves_a_real_player -- --ignored` (offline)
+- `NEIRO_TEST_RESPONSES=<dir> cargo test parses_saved_responses -- --ignored` (offline)
+- `NEIRO_DUMP_TV=<dir> cargo run` saves signed-in TV responses (personal data: never commit them)
 Milestones are only "done" when all of the above pass and nothing is stubbed.
 
 ## Milestones
@@ -299,10 +317,10 @@ Milestones are only "done" when all of the above pass and nothing is stubbed.
       device selection and hot-plug rescan, real telemetry (codec, rates, bitrate, buffer,
       underruns), `neiro [FILE|URL]...`. Media test: `NEIRO_TEST_MEDIA=a.webm,b.m4a,http://…
       cargo test decodes_media_files -- --ignored` (stereo 1 kHz sines made with ffmpeg).
-- [ ] **M3 InnerTube + cipher + login** — WEB_REMIX browse/search/playlist/lyrics, OAuth2 Device
+- [x] **M3 InnerTube + cipher + login** — WEB_REMIX browse/search/playlist/lyrics, OAuth2 Device
       Flow login dialog + bearer auth + token refresh (see Authentication), split-client stream
-      URLs, rquickjs solver with cache. Replace `src/ui/mock.rs` and `src/audio/mock.rs`; stream
-      URLs go into `Source::Url` (the engine already streams them).
+      URLs, rquickjs solver with cache; mock catalogue removed. Owner verified playback, sign-in,
+      library and likes live (2026-12-07).
 - [ ] **M4 Linux polish + distribution** — MPRIS2, redb settings/EQ, LRU covers cache, audio
       cache on disk, desktop entry + SVG icon, AutoEQ import, release CI for deb/rpm/pkg.tar.zst/tar.gz,
       install-type detection, GitHub self-updater with `pkexec` install + restart

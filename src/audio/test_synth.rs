@@ -1,6 +1,5 @@
-//! MOCK AUDIO for Milestone 2: the mock catalogue has no real streams until InnerTube (M3), so its
-//! tracks play short generated tunes instead (pad chords, bass, arpeggio, hi-hat), one per seed.
-//! Everything is a pure function of time, so seeking is exact. Marked as mock in the UI.
+//! Test signal for the engine tests: short generated tunes (pad chords, bass, arpeggio,
+//! hi-hat), one per seed. Everything is a pure function of time, so seeking is exact.
 
 use super::{Error, TrackInfo, decode::PcmSource};
 
@@ -16,7 +15,7 @@ const PROGRESSIONS: [[(i32, bool); 4]; 4] = [
     [(2, true), (7, false), (0, false), (0, false)],
 ];
 
-pub struct MockSynth {
+pub struct TestSynth {
     info: TrackInfo,
     rate: f64,
     frame: u64,
@@ -27,7 +26,7 @@ pub struct MockSynth {
     seed: u64,
 }
 
-impl MockSynth {
+impl TestSynth {
     pub fn new(seed: u64, duration_secs: f64, out_rate: u32) -> Self {
         let h = splitmix(seed);
         let rate = f64::from(out_rate);
@@ -40,7 +39,6 @@ impl MockSynth {
                 duration_secs: Some(duration_secs),
                 title: None,
                 artist: None,
-                mock: true,
             },
             rate,
             frame: 0,
@@ -107,7 +105,7 @@ impl MockSynth {
     }
 }
 
-impl PcmSource for MockSynth {
+impl PcmSource for TestSynth {
     fn info(&self) -> &TrackInfo {
         &self.info
     }
@@ -155,7 +153,7 @@ mod tests {
 
     #[test]
     fn plays_for_its_duration_and_stays_in_range() {
-        let mut s = MockSynth::new(3, 2.0, 48_000);
+        let mut s = TestSynth::new(3, 2.0, 48_000);
         let mut out = Vec::new();
         while s.read(&mut out).unwrap() {}
         assert_eq!(out.len(), 2 * 96_000);
@@ -165,8 +163,8 @@ mod tests {
 
     #[test]
     fn seeking_is_exact_and_deterministic() {
-        let mut a = MockSynth::new(9, 10.0, 48_000);
-        let mut b = MockSynth::new(9, 10.0, 48_000);
+        let mut a = TestSynth::new(9, 10.0, 48_000);
+        let mut b = TestSynth::new(9, 10.0, 48_000);
         assert_eq!(a.seek(4.0).unwrap(), 4.0);
         let (mut x, mut y) = (Vec::new(), Vec::new());
         a.read(&mut x).unwrap();

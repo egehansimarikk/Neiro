@@ -36,7 +36,7 @@ pub const MAX_CROSSFADE_SECS: f32 = 12.0;
 /// What the decoder found out about a track.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackInfo {
-    /// "Opus", "AAC", "FLAC", … ("Synth" for mock tracks).
+    /// "Opus", "AAC", "FLAC", …
     pub codec: String,
     pub source_rate: u32,
     pub channels: usize,
@@ -44,8 +44,6 @@ pub struct TrackInfo {
     pub duration_secs: Option<f64>,
     pub title: Option<String>,
     pub artist: Option<String>,
-    /// MOCK: generated placeholder audio, not a real stream.
-    pub mock: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -713,8 +711,8 @@ mod tests {
             }
         }
 
-        fn mock(seed: u64, secs: f64) -> Source {
-            Source::Mock {
+        fn synth(seed: u64, secs: f64) -> Source {
+            Source::Synth {
                 seed,
                 duration_secs: secs,
             }
@@ -753,11 +751,11 @@ mod tests {
         let mut h = Harness::new();
         h.mixer.handle(Command::Load {
             token: 1,
-            source: Harness::mock(1, 1.0),
+            source: Harness::synth(1, 1.0),
             start_secs: 0.0,
         });
         h.mixer
-            .handle(Command::SetNext(Some((2, Harness::mock(2, 0.5)))));
+            .handle(Command::SetNext(Some((2, Harness::synth(2, 0.5)))));
         h.run_to_end();
 
         let rate = u64::from(RATE);
@@ -774,11 +772,11 @@ mod tests {
         h.mixer.handle(Command::Crossfade(0.5));
         h.mixer.handle(Command::Load {
             token: 1,
-            source: Harness::mock(1, 2.0),
+            source: Harness::synth(1, 2.0),
             start_secs: 0.0,
         });
         h.mixer
-            .handle(Command::SetNext(Some((2, Harness::mock(2, 1.0)))));
+            .handle(Command::SetNext(Some((2, Harness::synth(2, 1.0)))));
         h.run_to_end();
 
         let rate = u64::from(RATE);
@@ -801,7 +799,7 @@ mod tests {
         let mut h = Harness::new();
         h.mixer.handle(Command::Load {
             token: 1,
-            source: Harness::mock(1, 2.0),
+            source: Harness::synth(1, 2.0),
             start_secs: 0.0,
         });
         while h.frames == 0 {
@@ -821,14 +819,14 @@ mod tests {
         let mut h = Harness::new();
         h.mixer.handle(Command::Load {
             token: 1,
-            source: Harness::mock(1, 0.25),
+            source: Harness::synth(1, 0.25),
             start_secs: 0.0,
         });
         h.run_to_end();
         // Repeat was switched on after the queue ran out: playback resumes.
         h.end = None;
         h.mixer
-            .handle(Command::SetNext(Some((5, Harness::mock(1, 0.25)))));
+            .handle(Command::SetNext(Some((5, Harness::synth(1, 0.25)))));
         h.run_to_end();
         assert_eq!(h.segments.last().map(|s| s.token), Some(5));
         assert_eq!(h.frames, u64::from(RATE) / 2);

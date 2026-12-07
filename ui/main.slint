@@ -1,6 +1,6 @@
-import { MaterialWindow, MaterialPalette, MaterialAnimations } from "@material";
+import { MaterialWindow, MaterialPalette, MaterialAnimations, MaterialText, MaterialTypography, Elevation } from "@material";
 import { Palette } from "std-widgets.slint";
-import { AppState, PlayerState, EqState, Page } from "state.slint";
+import { AppState, PlayerState, EqState, AuthState, Page, NoticeKind } from "state.slint";
 import { NavRail } from "components/nav_rail.slint";
 import { PlayerBar } from "components/player_bar.slint";
 import { SideDrawer } from "components/side_drawer.slint";
@@ -8,10 +8,12 @@ import { HomeView } from "views/home.slint";
 import { ExploreView } from "views/explore.slint";
 import { LibraryView } from "views/library.slint";
 import { AudioSettingsView } from "views/audio_settings.slint";
+import { DetailView } from "views/detail.slint";
+import { LoginDialog } from "components/login_dialog.slint";
 
 // Re-exported so Rust can read/write them.
-export { AppState, PlayerState, EqState }
-export { TrackData, CardData, CardKind, LyricLine, EqBand, Page, SearchFilter } from "state.slint";
+export { AppState, PlayerState, EqState, AuthState }
+export { TrackData, CardData, CardKind, ShelfData, PageData, LyricLine, EqBand, Page, SearchFilter, LoadState, LyricsState, NoticeKind, SignInState, SignInError } from "state.slint";
 export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
 
 export component AppWindow inherits MaterialWindow {
@@ -22,6 +24,16 @@ export component AppWindow inherits MaterialWindow {
     min-height: 620px;
 
     property <int> theme-mode: AppState.theme-mode;
+    property <Page> page: AppState.page;
+    property <bool> dialog-open: AuthState.dialog-open;
+
+    changed page => { AppState.page-shown(root.page); }
+    // Give the keyboard back to the window when the dialog closes.
+    changed dialog-open => {
+        if !root.dialog-open {
+            keys.focus();
+        }
+    }
 
     function apply-theme-mode() {
         Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
@@ -81,6 +93,33 @@ export component AppWindow inherits MaterialWindow {
                         width: 100%;
                         height: 100%;
                     }
+                    if AppState.page == Page.detail: DetailView {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    if AppState.notice != NoticeKind.none: Elevation {
+                        level: 3;
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - 16px;
+                        width: min(parent.width - 48px, 560px);
+                        height: notice.min-height;
+                        border_radius: 8px;
+                        background: MaterialPalette.inverse_surface;
+
+                        notice := VerticalLayout {
+                            padding: 14px;
+
+                            MaterialText {
+                                text: AppState.notice == NoticeKind.playback
+                                    ? @tr("Couldn't play “{}”: {}", AppState.notice-title, AppState.notice-detail)
+                                    : @tr("Something went wrong: {}", AppState.notice-detail);
+                                style: MaterialTypography.body_medium;
+                                color: MaterialPalette.inverse_on_surface;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
                 }
 
                 SideDrawer { }
@@ -88,5 +127,10 @@ export component AppWindow inherits MaterialWindow {
 
             PlayerBar { }
         }
+    }
+
+    if AuthState.dialog-open: LoginDialog {
+        width: 100%;
+        height: 100%;
     }
 }

@@ -1,5 +1,5 @@
 // Shared data structures and globals. Rust fills the `in` properties and handles the callbacks
-// (see src/app.rs). Nothing in here knows whether the data is mock or live.
+// (see src/app/). Titles and names are data from YouTube Music; sentences are translated here.
 
 export struct TrackData {
     id: string,
@@ -10,9 +10,11 @@ export struct TrackData {
     cover: image,
     explicit: bool,
     liked: bool,
+    artist-id: string, // page ids, empty when unknown
+    album-id: string,
 }
 
-export enum CardKind { album, playlist, artist, mix }
+export enum CardKind { album, playlist, artist }
 
 export struct CardData {
     id: string,
@@ -22,8 +24,25 @@ export struct CardData {
     kind: CardKind,
 }
 
+// A titled row of a feed or page: tiles, songs, or both.
+export struct ShelfData {
+    title: string,
+    strapline: string,
+    songs: [TrackData],
+    cards: [CardData],
+}
+
+// Header of an album, playlist or artist page.
+export struct PageData {
+    title: string,
+    subtitle: string,
+    description: string,
+    cover: image,
+    is-artist: bool,
+}
+
 export struct LyricLine {
-    time: float, // seconds
+    time: float, // seconds; unused for plain lyrics
     text: string,
 }
 
@@ -32,9 +51,19 @@ export struct EqBand {
     gain: float,   // dB
 }
 
-export enum Page { home, explore, library, audio }
+export enum Page { home, explore, library, audio, detail }
 
-export enum SearchFilter { all, songs, albums, artists }
+export enum SearchFilter { all, songs, albums, artists, playlists }
+
+export enum LoadState { idle, loading, ready, failed }
+
+export enum LyricsState { none, loading, synced, plain }
+
+export enum NoticeKind { none, playback, request }
+
+export enum SignInState { requesting, waiting, failed }
+
+export enum SignInError { denied, expired, other }
 
 export global AppIcons {
     out property <image> home: @image-url("icons/home.svg");
@@ -71,6 +100,7 @@ export global AppIcons {
     out property <image> playlist-play: @image-url("icons/playlist_play.svg");
     out property <image> restart: @image-url("icons/restart.svg");
     out property <image> check: @image-url("icons/check.svg");
+    out property <image> arrow-back: @image-url("icons/arrow_back.svg");
 }
 
 // Navigation, content and settings.
@@ -82,23 +112,36 @@ export global AppState {
     in-out property <int> side-tab: 0;
 
     // Home
-    in property <CardData> hero;
-    in property <[TrackData]> quick-picks;
-    in property <[CardData]> listen-again;
-    in property <[CardData]> mixes;
-    in property <[CardData]> new-releases;
+    in property <LoadState> home-state;
+    in property <CardData> hero; // empty id: no banner
+    in property <string> hero-overline;
+    in property <[ShelfData]> home-shelves;
 
     // Explore / search
     in-out property <string> search-query;
     in-out property <SearchFilter> search-filter: SearchFilter.all;
+    in property <LoadState> search-state;
     in property <[TrackData]> song-results;
     in property <[CardData]> album-results;
     in property <[CardData]> artist-results;
+    in property <[CardData]> playlist-results;
+    in property <[ShelfData]> explore-shelves;
 
-    // Library
+    // Library (needs sign-in)
+    in property <LoadState> library-state;
     in property <[CardData]> library-playlists;
-    in property <[CardData]> library-albums;
     in property <[TrackData]> liked-songs;
+
+    // Album / playlist / artist page
+    in property <LoadState> detail-state;
+    in property <PageData> detail;
+    in property <[TrackData]> detail-songs;
+    in property <[ShelfData]> detail-shelves;
+
+    // Transient error message at the bottom of the window.
+    in property <NoticeKind> notice;
+    in property <string> notice-title;
+    in property <string> notice-detail;
 
     // Settings: 0 = system, 1 = English, 2 = Türkçe
     in-out property <int> language: 0;
@@ -107,8 +150,13 @@ export global AppState {
     in-out property <bool> dynamic-color: true;
 
     callback search-changed(query: string, filter: SearchFilter);
-    callback play-track(id: string);
-    callback play-collection(id: string, shuffle: bool);
+    callback play-track(id: string); // the song, then its radio
+    callback play-list(list: string, index: int); // "detail" or "liked", from this row on
+    callback play-card(id: string, shuffle: bool);
+    callback open-page(id: string);
+    callback back();
+    callback page-shown(page: Page);
+    callback reload(page: Page);
     callback toggle-like(id: string);
     callback language-changed(index: int);
     callback dynamic-color-changed(enabled: bool);
@@ -129,16 +177,18 @@ export global PlayerState {
     in property <[float]> waveform; // normalized peaks 0..1
     in property <[TrackData]> queue;
     in property <int> queue-index;
+    in property <LyricsState> lyrics-state;
     in property <[LyricLine]> lyrics;
     in property <int> lyric-index: -1;
+    in property <string> lyrics-source;
     // Output devices; an empty name is the system default (shown as "System default").
     in property <[string]> devices;
     in-out property <int> device-index;
-    // Stream telemetry, e.g. "44.1 → 48 kHz" and "AAC · 128 kbps". `telemetry-mock` is set while
-    // the current track is generated placeholder audio (mock catalogue, until M3).
+    // Stream telemetry, e.g. "44.1 → 48 kHz" and "AAC · 128 kbps"; `loading` until the stream
+    // has been opened.
+    in property <bool> loading;
     in property <string> sample-rate-text;
     in property <string> codec-text;
-    in property <bool> telemetry-mock: true;
     // Output details, e.g. "PipeWire · Built-in Audio · 48 kHz · 2 ch" (names, not translated).
     in property <string> output-text;
     in property <int> buffer-ms;
@@ -176,4 +226,21 @@ export global EqState {
     callback select-preset(index: int);
     callback set-preamp(db: float);
     callback set-enabled(enabled: bool);
+}
+
+// Google sign-in with the OAuth 2.0 device flow.
+export global AuthState {
+    in property <bool> signed-in;
+    in property <bool> dialog-open;
+    in property <SignInState> state;
+    in property <SignInError> error;
+    in property <string> error-detail;
+    in property <string> user-code;
+    in property <string> verification-url;
+    in property <string> remaining-text; // "29:41"
+
+    callback sign-in();
+    callback cancel();
+    callback open-browser();
+    callback sign-out();
 }

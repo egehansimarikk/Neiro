@@ -1,8 +1,25 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, IconButton, TabBar, ScrollView, StateLayerArea } from "@material";
-import { AppState, PlayerState, AppIcons } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, IconButton, TabBar, ScrollView, StateLayerArea, CircularProgressIndicator } from "@material";
+import { AppState, PlayerState, AppIcons, LyricsState } from "../state.slint";
 import { Cover } from "cover.slint";
 import { TrackRow } from "track_row.slint";
 import { EqPanel } from "eq_panel.slint";
+
+// A line of text that opens a page when its id is known.
+component PageLink inherits MaterialText {
+    in property <string> page-id;
+
+    // The role must be a constant, so the button is a separate element.
+    if root.page-id != "": Rectangle {
+        accessible-role: button;
+        accessible-label: root.text;
+        accessible-action-default => { AppState.open-page(root.page-id); }
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AppState.open-page(root.page-id); }
+        }
+    }
+}
 
 component NowPlayingTab {
     ScrollView {
@@ -36,20 +53,22 @@ component NowPlayingTab {
                     wrap: word-wrap;
                 }
 
-                MaterialText {
+                PageLink {
+                    page-id: PlayerState.current.artist-id;
                     text: PlayerState.current.artist;
                     style: MaterialTypography.title_medium;
                     color: MaterialPalette.primary;
                 }
 
-                MaterialText {
+                PageLink {
+                    page-id: PlayerState.current.album-id;
                     text: PlayerState.current.album;
                     style: MaterialTypography.body_medium;
                     color: MaterialPalette.on_surface_variant;
                 }
             }
 
-            if PlayerState.lyric-index >= 0 && PlayerState.lyric-index < PlayerState.lyrics.length: Rectangle {
+            if PlayerState.lyrics-state == LyricsState.synced && PlayerState.lyric-index >= 0 && PlayerState.lyric-index < PlayerState.lyrics.length: Rectangle {
                 border-radius: 16px;
                 background: MaterialPalette.secondary_container;
                 height: lyric-preview.preferred-height;
@@ -91,21 +110,64 @@ component LyricsTab {
             0, max(0px, scroll.content_height - scroll.visible_height));
     }
 
-    if PlayerState.lyrics.length == 0: MaterialText {
-        text: @tr("No synced lyrics for this track.");
+    property <bool> synced: PlayerState.lyrics-state == LyricsState.synced;
+
+    if PlayerState.lyrics-state == LyricsState.none: MaterialText {
+        text: @tr("No lyrics for this track.");
         style: MaterialTypography.body_large;
         color: MaterialPalette.on_surface_variant;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
+    if PlayerState.lyrics-state == LyricsState.loading: CircularProgressIndicator {
+        indeterminate: true;
+        accessible-label: @tr("Loading…");
+    }
+
+    if PlayerState.lyrics-state == LyricsState.plain: ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: plain.preferred-height;
+
+        plain := VerticalLayout {
+            width: parent.width;
+            padding: 20px;
+            spacing: 6px;
+
+            for line in PlayerState.lyrics: MaterialText {
+                text: line.text == "" ? " " : line.text;
+                style: MaterialTypography.title_medium;
+                color: MaterialPalette.on_surface;
+                wrap: word-wrap;
+            }
+
+            MaterialText {
+                text: PlayerState.lyrics-source;
+                style: MaterialTypography.body_small;
+                color: MaterialPalette.on_surface_variant;
+                wrap: word-wrap;
+            }
+        }
+    }
+
     scroll := ScrollView {
         width: 100%;
         height: 100%;
-        visible: PlayerState.lyrics.length > 0;
-        content_height: PlayerState.lyrics.length * root.line-height + 32px;
+        visible: root.synced;
+        content_height: PlayerState.lyrics.length * root.line-height + 64px;
 
-        for line[i] in PlayerState.lyrics: StateLayerArea {
+        MaterialText {
+            x: 20px;
+            y: 16px + PlayerState.lyrics.length * root.line-height;
+            width: parent.width - 40px;
+            height: 40px;
+            text: PlayerState.lyrics-source;
+            style: MaterialTypography.body_small;
+            color: MaterialPalette.on_surface_variant;
+        }
+
+        for line[i] in root.synced ? PlayerState.lyrics : []: StateLayerArea {
             x: 8px;
             y: 16px + i * root.line-height;
             width: parent.width - 16px;

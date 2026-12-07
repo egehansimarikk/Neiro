@@ -1,0 +1,547 @@
+//! UI controller. Lives on the UI thread only: owns the window handle, the tracks and models,
+//! the play queue and the audio engine handle, and keeps the Slint globals in sync with them.
+//!
+//! Network work runs on the I/O runtime and answers with a [`Msg`], handled on the next tick.
+
+mod account;
+mod content;
+mod covers;
+mod models;
+mod playback;
+
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::Context as _;
+use crossbeam::channel::{self, Receiver, Sender};
+use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use tokio::runtime::Handle;
+
+use crate::{
+    audio::{
+        Engine, Source,
+        eq::{MAX_GAIN_DB, MIN_GAIN_DB, Preset},
+    },
+    storage::{AppPaths, TokenStore},
+    ui::{
+        AppState, AppWindow, AuthState, EqState, NoticeKind, Page, PlayerState, SearchFilter,
+        artwork::Artwork, theme::ThemeEngine,
+    },
+    ytm::{
+        self, Library, Locale, YtMusic,
+        auth::DeviceCode,
+        model::{Feed, Item, Lyrics, Radio},
+    },
+};
+
+use self::{
+    account::{SignIn, SignInFailure},
+    content::{Content, FeedKind},
+    covers::Covers,
+    models::{Bound, External, Tracks},
+    playback::Playback,
+};
+
+/// UI refresh rate for position, events and answers from the network.
+const TICK: Duration = Duration::from_millis(100);
+const DEFAULT_VOLUME: f32 = 0.7;
+/// How long an error message stays on screen.
+const NOTICE_TIME: Duration = Duration::from_secs(6);
+/// Settings → Language: 0 = system, 1 = English, 2 = Türkçe.
+const LANGUAGES: [&str; 2] = ["en", "tr"];
+
+/// Wayland `app_id` / X11 WM_CLASS; matches `io.github.egehansimarikk.neiro.desktop`.
+const APP_ID: &str = "io.github.egehansimarikk.neiro";
+
+/// An answer from the I/O runtime.
+enum Msg {
+    Feed {
+        kind: FeedKind,
+        generation: u64,
+        result: Result<Feed, String>,
+    },
+    Search {
+        generation: u64,
+        result: Result<Vec<Item>, String>,
+    },
+    Detail {
+        id: String,
+        result: Result<ytm::model::Page, String>,
+    },
+    /// Songs of a tile that should start playing.
+    Collection {
+        generation: u64,
+        shuffle: bool,
+        radio_after: bool,
+        result: Result<Radio, String>,
+    },
+    /// Songs to add to the queue.
+    Radio {
+        generation: u64,
+        result: Result<Radio, String>,
+    },
+    Lyrics {
+        video_id: String,
+        lyrics: Option<Lyrics>,
+    },
+    Cover {
+        url: String,
+        art: Option<Artwork>,
+    },
+    Library(Result<Library, String>),
+    Liked {
+        video_id: String,
+        liked: bool,
+        result: Result<(), String>,
+    },
+    Restored(bool),
+    DeviceCode {
+        generation: u64,
+        code: Box<DeviceCode>,
+    },
+    SignInDone {
+        generation: u64,
+        result: Result<(), SignInFailure>,
+    },
+    SignedOut,
+}
+
+struct Controller {
+    window: slint::Weak<AppWindow>,
+    runtime: Handle,
+    yt: Arc<YtMusic>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    tracks: Tracks,
+    bound: Bound,
+    covers: Covers,
+    player: Playback,
+    content: Content,
+    sign_in: SignIn,
+    /// Video ids of the account's liked songs.
+    liked: HashSet<String>,
+    theme: ThemeEngine,
+    dynamic_color: bool,
+    notice_until: Option<Instant>,
+    started: Instant,
+}
+
+/// `open` are files / URLs from the command line: they are queued and start playing.
+pub fn run(open: Vec<Source>, paths: &AppPaths) -> anyhow::Result<()> {
+    // All network traffic runs here; the UI thread never waits on it.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("neiro-io")
+        .enable_all()
+        .build()
+        .context("could not start the I/O runtime")?;
+    let engine = Engine::start(runtime.handle().clone()).context("could not start audio")?;
+    let yt = YtMusic::new(
+        TokenStore::new(paths.oauth_file()),
+        paths.player_cache_dir(),
+        locale_for(0),
+    )
+    .context("could not set up YouTube Music")?;
+
+    let window = AppWindow::new().context("failed to create the main window")?;
+    // Needs the platform (created with the first window) and must happen before the window is shown.
+    slint::set_xdg_app_id(APP_ID).context("could not set the Wayland app id")?;
+    let controller = Rc::new(RefCell::new(Controller::new(
+        &window,
+        runtime.handle().clone(),
+        engine,
+        Arc::new(yt),
+    )?));
+
+    wire_callbacks(&window, &controller);
+    apply_language(0);
+    controller.borrow_mut().start(&window, open);
+
+    // Drive position, engine events and network answers. Kept alive until `run` returns.
+    let ticker = Timer::default();
+    {
+        let controller = Rc::clone(&controller);
+        ticker.start(TimerMode::Repeated, TICK, move || {
+            if let Ok(mut c) = controller.try_borrow_mut() {
+                c.tick();
+            }
+        });
+    }
+
+    window.run().context("the UI event loop failed")?;
+
+    // Release the callbacks' references so the engine shuts down before the I/O runtime.
+    drop(ticker);
+    drop(window);
+    drop(controller);
+    drop(runtime);
+    Ok(())
+}
+
+impl Controller {
+    fn new(
+        window: &AppWindow,
+        runtime: Handle,
+        engine: Engine,
+        yt: Arc<YtMusic>,
+    ) -> anyhow::Result<Self> {
+        let (tx, rx) = channel::unbounded();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        let covers = Covers::new(runtime.clone(), tx.clone())
+            .context("could not set up artwork downloads")?;
+        Ok(Self {
+            window: window.as_weak(),
+            runtime,
+            yt,
+            tx,
+            rx,
+            tracks: Tracks::default(),
+            bound: Bound::default(),
+            covers,
+            player: Playback::new(engine, DEFAULT_VOLUME, seed),
+            content: Content::default(),
+            sign_in: SignIn::default(),
+            liked: HashSet::new(),
+            theme: ThemeEngine::new(window),
+            dynamic_color: true,
+            notice_until: None,
+            started: Instant::now(),
+        })
+    }
+
+    fn window(&self) -> Option<AppWindow> {
+        self.window.upgrade()
+    }
+
+    /// Run `work` on the I/O runtime; its message is handled on the UI thread.
+    fn spawn(&self, work: impl Future<Output = Msg> + Send + 'static) {
+        let tx = self.tx.clone();
+        self.runtime.spawn(async move {
+            // The receiver only disappears when the app is closing.
+            let _ = tx.send(work.await);
+        });
+    }
+
+    fn start(&mut self, window: &AppWindow, open: Vec<Source>) {
+        self.theme.set_brand_now();
+
+        window
+            .global::<PlayerState>()
+            .set_volume(self.player.volume);
+        self.refresh_devices(window);
+
+        let eq = window.global::<EqState>();
+        eq.set_min_gain(MIN_GAIN_DB);
+        eq.set_max_gain(MAX_GAIN_DB);
+        self.refresh_eq(window);
+        self.player.engine.set_eq(&self.player.eq);
+        self.player.engine.set_volume(self.player.volume);
+
+        self.restore_session();
+        self.load_feed(FeedKind::Home);
+
+        let files: Vec<usize> = open
+            .into_iter()
+            .map(|source| {
+                self.tracks.add_external(External {
+                    title: source.display_name(),
+                    artist: String::new(),
+                    duration: None,
+                    source,
+                })
+            })
+            .collect();
+        if files.is_empty() {
+            self.refresh_player();
+        } else {
+            self.play_indices(files, Some(0));
+        }
+    }
+
+    fn tick(&mut self) {
+        // Bounded, so a burst of artwork cannot stall the frame.
+        for _ in 0..64 {
+            let Ok(msg) = self.rx.try_recv() else { break };
+            self.handle(msg);
+        }
+        self.tick_engine();
+        self.tick_search();
+        self.tick_sign_in();
+        if self.notice_until.is_some_and(|t| t <= Instant::now()) {
+            self.notice_until = None;
+            if let Some(w) = self.window() {
+                w.global::<AppState>().set_notice(NoticeKind::None);
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Feed {
+                kind,
+                generation,
+                result,
+            } => self.on_feed(kind, generation, result),
+            Msg::Search { generation, result } => self.on_search(generation, result),
+            Msg::Detail { id, result } => self.on_detail(&id, result),
+            Msg::Collection {
+                generation,
+                shuffle,
+                radio_after,
+                result,
+            } => self.on_collection(generation, shuffle, radio_after, result),
+            Msg::Radio { generation, result } => self.on_radio(generation, result),
+            Msg::Lyrics { video_id, lyrics } => self.on_lyrics(&video_id, lyrics),
+            Msg::Cover { url, art } => self.on_cover(&url, art),
+            Msg::Library(result) => self.on_library(result),
+            Msg::Liked {
+                video_id,
+                liked,
+                result,
+            } => self.on_liked(&video_id, liked, result),
+            Msg::Restored(signed_in) => self.on_restored(signed_in),
+            Msg::DeviceCode { generation, code } => self.on_device_code(generation, &code),
+            Msg::SignInDone { generation, result } => self.on_sign_in_done(generation, result),
+            Msg::SignedOut => self.on_signed_out(),
+        }
+    }
+
+    fn on_cover(&mut self, url: &str, art: Option<Artwork>) {
+        // A failed download keeps the placeholder.
+        let Some(art) = art else { return };
+        let image = self.covers.arrived(url, art);
+        self.apply_cover(url, &image);
+        self.apply_header_cover(url);
+        if self.current_art_url().as_deref() == Some(url) {
+            if let Some(w) = self.window() {
+                let player = w.global::<PlayerState>();
+                let mut current = player.get_current();
+                current.cover = image;
+                player.set_current(current);
+            }
+            self.apply_artwork_theme();
+        }
+    }
+
+    fn notice(&mut self, kind: NoticeKind, title: &str, detail: &str) {
+        if let Some(w) = self.window() {
+            let app = w.global::<AppState>();
+            app.set_notice_title(title.into());
+            app.set_notice_detail(detail.into());
+            app.set_notice(kind);
+        }
+        self.notice_until = Some(Instant::now() + NOTICE_TIME);
+    }
+
+    fn language_changed(&mut self, index: i32) {
+        apply_language(index);
+        self.yt.set_locale(locale_for(index));
+        self.reload_content();
+    }
+}
+
+/// The language code for a Settings → Language index.
+fn language_code(index: i32) -> &'static str {
+    match index {
+        1 => "en",
+        2 => "tr",
+        _ => system_language(),
+    }
+}
+
+/// Select the UI language. `index`: 0 = follow the system locale, 1 = English, 2 = Türkçe.
+fn apply_language(index: i32) {
+    let code = language_code(index);
+    if let Err(err) = slint::select_bundled_translation(code) {
+        tracing::warn!(code, ?err, "could not select translation");
+    }
+}
+
+/// The system's locale name, e.g. "tr_TR.UTF-8".
+fn system_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty())
+        .unwrap_or_default()
+}
+
+fn system_language() -> &'static str {
+    let locale = system_locale();
+    LANGUAGES
+        .iter()
+        .copied()
+        .find(|code| locale.starts_with(code))
+        .unwrap_or("en")
+}
+
+/// "tr_TR.UTF-8" → "TR".
+fn country(locale: &str) -> Option<&str> {
+    let code = locale.split_once('_')?.1.get(..2)?;
+    code.chars().all(|c| c.is_ascii_uppercase()).then_some(code)
+}
+
+/// What to ask YouTube Music for: titles in the UI language, charts of the system's country.
+fn locale_for(language: i32) -> Locale {
+    Locale {
+        hl: language_code(language).to_owned(),
+        gl: country(&system_locale()).unwrap_or("US").to_owned(),
+    }
+}
+
+/// Run `f` on the controller unless it is already borrowed (a re-entrant callback).
+fn with(controller: &Rc<RefCell<Controller>>, f: impl FnOnce(&mut Controller)) {
+    match controller.try_borrow_mut() {
+        Ok(mut c) => f(&mut c),
+        Err(_) => tracing::warn!("re-entrant UI callback ignored"),
+    }
+}
+
+fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
+    let app = window.global::<AppState>();
+    let player = window.global::<PlayerState>();
+    let eq = window.global::<EqState>();
+    let auth = window.global::<AuthState>();
+
+    macro_rules! on {
+        ($global:expr, $method:ident, |$c:ident $(, $arg:ident : $ty:ty)*| $body:block) => {{
+            let controller = Rc::clone(controller);
+            $global.$method(move |$($arg: $ty),*| with(&controller, |$c| $body));
+        }};
+    }
+
+    // Navigation & content
+    on!(app, on_play_track, |c, id: SharedString| {
+        c.play_track(&id)
+    });
+    on!(app, on_play_list, |c, list: SharedString, index: i32| {
+        c.play_list(&list, index)
+    });
+    on!(app, on_play_card, |c, id: SharedString, shuffle: bool| {
+        c.play_card(&id, shuffle)
+    });
+    on!(app, on_open_page, |c, id: SharedString| {
+        c.open_page(&id)
+    });
+    on!(app, on_back, |c| { c.back() });
+    on!(app, on_page_shown, |c, page: Page| { c.page_shown(page) });
+    on!(app, on_reload, |c, page: Page| { c.reload(page) });
+    on!(app, on_toggle_like, |c, id: SharedString| {
+        c.toggle_like(&id)
+    });
+    on!(
+        app,
+        on_search_changed,
+        |c, query: SharedString, filter: SearchFilter| { c.search_changed(&query, filter) }
+    );
+    on!(app, on_dynamic_color_changed, |c, enabled: bool| {
+        c.dynamic_color = enabled;
+        if enabled {
+            c.apply_artwork_theme();
+        } else {
+            c.theme.transition_to_brand();
+        }
+    });
+    on!(app, on_language_changed, |c, index: i32| {
+        c.language_changed(index)
+    });
+
+    // Account
+    on!(auth, on_sign_in, |c| { c.sign_in() });
+    on!(auth, on_cancel, |c| { c.cancel_sign_in() });
+    on!(auth, on_open_browser, |c| { c.open_browser() });
+    on!(auth, on_sign_out, |c| { c.sign_out() });
+
+    // Transport
+    on!(player, on_toggle_play, |c| { c.toggle_play() });
+    on!(player, on_next, |c| { c.next() });
+    on!(player, on_previous, |c| { c.previous() });
+    on!(player, on_seek, |c, seconds: f32| {
+        c.seek(f64::from(seconds))
+    });
+    on!(player, on_play_queue_index, |c, index: i32| {
+        if let Ok(i) = usize::try_from(index) {
+            c.jump_to(i);
+        }
+    });
+    on!(player, on_toggle_shuffle, |c| { c.toggle_shuffle() });
+    on!(player, on_cycle_repeat, |c| { c.cycle_repeat() });
+    on!(player, on_set_volume, |c, volume: f32| {
+        c.player.volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        c.player.muted = false;
+        c.apply_volume();
+    });
+    on!(player, on_toggle_mute, |c| {
+        c.player.muted = !c.player.muted;
+        c.apply_volume();
+    });
+    on!(player, on_select_device, |c, index: i32| {
+        c.select_device(index)
+    });
+    on!(player, on_refresh_devices, |c| {
+        c.player.engine.refresh_devices()
+    });
+    on!(player, on_set_crossfade, |c, seconds: f32| {
+        let seconds = if seconds.is_finite() {
+            seconds.clamp(0.0, crate::audio::MAX_CROSSFADE_SECS).round()
+        } else {
+            0.0
+        };
+        c.player.engine.set_crossfade(seconds);
+        if let Some(w) = c.window() {
+            w.global::<PlayerState>().set_crossfade(seconds);
+        }
+    });
+
+    // Equalizer
+    on!(eq, on_set_band, |c, band: i32, gain: f32| {
+        let result = usize::try_from(band)
+            .map_err(|_| crate::audio::Error::NoSuchBand(usize::MAX))
+            .and_then(|b| c.player.eq.set_band(b, gain));
+        match result {
+            Ok(()) => c.eq_changed(),
+            Err(err) => tracing::warn!(%err, "ignored EQ edit"),
+        }
+    });
+    on!(eq, on_select_preset, |c, index: i32| {
+        if let Some(preset) = usize::try_from(index).ok().and_then(Preset::from_index) {
+            c.player.eq.apply_preset(preset);
+            c.eq_changed();
+        }
+    });
+    on!(eq, on_set_preamp, |c, db: f32| {
+        c.player.eq.set_preamp(db);
+        c.player.engine.set_eq(&c.player.eq);
+        if let Some(w) = c.window() {
+            w.global::<EqState>().set_preamp(c.player.eq.preamp_db);
+        }
+    });
+    on!(eq, on_set_enabled, |c, enabled: bool| {
+        c.player.eq.enabled = enabled;
+        c.player.engine.set_eq(&c.player.eq);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::country;
+
+    #[test]
+    fn reads_the_country_from_the_locale() {
+        assert_eq!(country("tr_TR.UTF-8"), Some("TR"));
+        assert_eq!(country("en_GB"), Some("GB"));
+        assert_eq!(country("C"), None);
+        assert_eq!(country("en_x"), None);
+    }
+}
