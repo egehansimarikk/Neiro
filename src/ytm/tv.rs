@@ -2,7 +2,7 @@
 //! some lists still use the older video / playlist renderers, so both are accepted wherever they
 //! appear.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
@@ -155,6 +155,22 @@ pub fn tiles(root: &Value) -> Tiles {
         _ => false,
     });
     out
+}
+
+/// The playlists of a `playlist/get_add_to_playlist` answer, as tile ids: the account's own.
+/// `None` when it names none, which is more likely a layout not known here than an account
+/// without playlists.
+pub fn add_to_options(root: &Value) -> Option<HashSet<String>> {
+    let mut found = HashSet::new();
+    walk(root, &mut |key, v| {
+        let option =
+            key == "playlistAddToOptionRenderer" || v.get("containsSelectedVideos").is_some();
+        if option && let Some(id) = str_at(v, "/playlistId") {
+            found.insert(account_playlist_card(id));
+        }
+        false
+    });
+    (!found.is_empty()).then_some(found)
 }
 
 /// Marks YouTube puts on music: official artists and audio-only releases.
@@ -370,6 +386,20 @@ mod tests {
                 ]}}]
             }}
         }})
+    }
+
+    #[test]
+    fn only_the_accounts_playlists_can_be_added_to() {
+        let root = json!({"contents": [{"addToPlaylistRenderer": {"playlists": [
+            {"playlistAddToOptionRenderer": {"playlistId": "PLmine", "containsSelectedVideos": "NONE"}},
+            {"otherOptionRenderer": {"playlistId": "PLtoo", "containsSelectedVideos": "ALL"}},
+            {"playlistAddToOptionRenderer": {"playlistId": "WL"}},
+        ]}}], "playlistId": "PLelsewhere"});
+        let own = add_to_options(&root).unwrap();
+        let mut own: Vec<&str> = own.iter().map(String::as_str).collect();
+        own.sort_unstable();
+        assert_eq!(own, ["TV:VLPLmine", "TV:VLPLtoo", "TV:VLWL"]);
+        assert_eq!(add_to_options(&json!({"contents": []})), None);
     }
 
     #[test]

@@ -27,7 +27,8 @@ impl Default for Locale {
     }
 }
 
-/// Whom a request is made as. The bearer token is only for the TV clients.
+/// Whom a request is made as. The bearer token is only for the TV clients and, for playlist
+/// changes, `ANDROID_MUSIC_EDIT` and `WEB_REMIX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
     Anonymous,
@@ -107,6 +108,9 @@ impl InnerTube {
         client.insert("gl".into(), locale.gl.into());
         for (key, value) in profile.fields {
             client.insert((*key).into(), (*value).into());
+        }
+        if let Some(sdk) = profile.android_sdk {
+            client.insert("androidSdkVersion".into(), sdk.into());
         }
         if let Some(visitor) = visitor {
             client.insert("visitorData".into(), visitor.into());
@@ -234,14 +238,45 @@ impl InnerTube {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{storage::TokenStore, ytm::clients::TV_STREAMS};
+    use crate::{
+        storage::TokenStore,
+        ytm::clients::{ANDROID_MUSIC_EDIT, TV_STREAMS},
+    };
 
-    #[test]
-    fn the_accounts_player_request_carries_the_token_and_the_visitor_id() {
+    fn transport() -> InnerTube {
         let http = reqwest::Client::new();
         let store = TokenStore::new(std::env::temp_dir().join("neiro-no-token"));
         let session = Arc::new(Session::new(http.clone(), store));
-        let it = InnerTube::new(http, session, Locale::default());
+        InnerTube::new(http, session, Locale::default())
+    }
+
+    #[test]
+    fn playlists_are_changed_as_the_music_app_with_the_account() {
+        let it = transport();
+        let context = it.context(&ANDROID_MUSIC_EDIT, Some("visitor".into()));
+        let client = &context["client"];
+        assert_eq!(client["clientName"], "ANDROID_MUSIC");
+        assert_eq!(client["clientVersion"], "7.29.52");
+        assert_eq!(client["androidSdkVersion"], 34);
+        let request = it
+            .request(
+                &ANDROID_MUSIC_EDIT,
+                "playlist/create",
+                "{}",
+                &[],
+                Some("token"),
+                Some("visitor"),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["x-goog-visitor-id"], "visitor");
+        assert_eq!(request.headers()["authorization"], "Bearer token");
+        assert_eq!(request.url().host_str(), Some("music.youtube.com"));
+    }
+
+    #[test]
+    fn the_accounts_player_request_carries_the_token_and_the_visitor_id() {
+        let it = transport();
         let context = it.context(&TV_STREAMS, Some("visitor".into()));
         assert_eq!(context["client"]["visitorData"], "visitor");
         let request = it

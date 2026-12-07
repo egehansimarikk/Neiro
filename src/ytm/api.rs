@@ -14,13 +14,13 @@ use serde_json::{Map, Value};
 use super::{
     Error,
     auth::Session,
-    clients::{ANDROID_MUSIC, TV, WEB_REMIX},
+    clients::{ANDROID_MUSIC, ANDROID_MUSIC_EDIT, TV, WEB_REMIX},
     innertube::{Auth, InnerTube, Locale},
     json::str_at,
     lyrics,
     model::{
         Account, Card, Continuation, Feed, Item, Lyrics, Page, Privacy, Radio, SearchFilter, Shelf,
-        Song,
+        Song, editable_playlist,
     },
     parse,
     personal::{self, Station},
@@ -58,6 +58,9 @@ pub struct Library {
     pub liked: Vec<Song>,
     /// The playlists could not be loaded: an empty list does not mean there are none.
     pub playlists_missing: bool,
+    /// The tile ids of the playlists that are the account's own, and so can be changed; the
+    /// others were saved from someone else. `None` when YouTube did not say.
+    pub own_playlists: Option<HashSet<String>>,
 }
 
 /// What is kept about the signed-in account between runs, until sign-out.
@@ -171,6 +174,36 @@ async fn own_or_public(
         }
     }
     public.await
+}
+
+/// The second request only if YouTube refused the first with a client error, so that it cannot
+/// have changed anything: after a lost connection or a server error it might have, and asking
+/// again could make a second playlist. When both are refused, the first reason is given.
+async fn unless_refused<T>(
+    first: impl Future<Output = Result<T, Error>>,
+    second: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let refused = |err: &Error| {
+        matches!(
+            err,
+            Error::Status {
+                status: 400..=499,
+                ..
+            }
+        )
+    };
+    let reason = match first.await {
+        Err(err) if refused(&err) => err,
+        answer => return answer,
+    };
+    tracing::warn!(err = %reason, "refused as ANDROID_MUSIC, trying WEB_REMIX");
+    match second.await {
+        Err(err) if refused(&err) => {
+            tracing::warn!(%err, "refused as WEB_REMIX too");
+            Err(reason)
+        }
+        answer => answer,
+    }
 }
 
 /// What a signed-in feed could not get. The rows that did arrive are shown; with none at all,
@@ -683,6 +716,45 @@ impl YtMusic {
         Ok(songs.into_iter().map(|s| s.video_id).collect())
     }
 
+    /// A request that changes the account's playlists. The TV client is refused these.
+    async fn playlist_write(
+        &self,
+        endpoint: &str,
+        request: Map<String, Value>,
+    ) -> Result<Value, Error> {
+        unless_refused(
+            self.innertube.call(
+                &ANDROID_MUSIC_EDIT,
+                endpoint,
+                request.clone(),
+                Auth::Account,
+            ),
+            self.innertube
+                .call(&WEB_REMIX, endpoint, request, Auth::Account),
+        )
+        .await
+    }
+
+    /// The account's own playlists, as tile ids: those YouTube offers to add a video to. The
+    /// library also lists playlists saved from others. `None` if that could not be found out.
+    async fn own_playlists(&self, video_id: &str) -> Option<HashSet<String>> {
+        let mut request = Map::new();
+        request.insert("videoIds".into(), serde_json::json!([video_id]));
+        let response = self
+            .innertube
+            .call(&TV, "playlist/get_add_to_playlist", request, Auth::Account)
+            .await
+            .inspect_err(|err| tracing::warn!(%err, "could not ask which playlists are yours"))
+            .ok()?;
+        dump("tv-get-add-to-playlist", &response);
+        let own = tv::add_to_options(&response);
+        if own.is_none() {
+            let outline = tv::outline(&response);
+            tracing::warn!(%outline, "no playlists in the add-to-playlist answer");
+        }
+        own
+    }
+
     /// Make a new, empty playlist on the account. Returns its id (`PL…`).
     pub async fn create_playlist(
         &self,
@@ -691,11 +763,8 @@ impl YtMusic {
         privacy: Privacy,
     ) -> Result<String, Error> {
         let request = playlist_creation(title, description, privacy);
-        let response = self
-            .innertube
-            .call(&TV, "playlist/create", request, Auth::Account)
-            .await?;
-        dump("tv-playlist-create", &response);
+        let response = self.playlist_write("playlist/create", request).await?;
+        dump("playlist-create", &response);
         created_playlist(&response).ok_or(Error::Parse("no id for the new playlist"))
     }
 
@@ -707,10 +776,7 @@ impl YtMusic {
         add: bool,
     ) -> Result<(), Error> {
         let request = playlist_edit(playlist_id, video_id, add);
-        let response = self
-            .innertube
-            .call(&TV, "browse/edit_playlist", request, Auth::Account)
-            .await?;
+        let response = self.playlist_write("browse/edit_playlist", request).await?;
         if str_at(&response, "/status") != Some("STATUS_SUCCEEDED") {
             return Err(Error::EditRefused);
         }
@@ -791,6 +857,22 @@ impl YtMusic {
         last_error.map_or_else(|| Ok(Vec::new()), Err)
     }
 
+    /// Any video, to ask about: the newest like, else one of the first playlist that may be
+    /// the account's.
+    async fn a_video(&self, liked: &[Song], playlists: &[Card]) -> Option<String> {
+        if let Some(song) = liked.first() {
+            return Some(song.video_id.clone());
+        }
+        let card = playlists
+            .iter()
+            .find(|c| editable_playlist(&c.id).is_some())?;
+        self.playlist_videos(&card.id)
+            .await
+            .ok()?
+            .into_iter()
+            .next()
+    }
+
     pub async fn library(&self) -> Result<Library, Error> {
         let (playlists, liked) = (
             self.account_playlists().await,
@@ -798,17 +880,27 @@ impl YtMusic {
         );
         match (playlists, liked) {
             (Err(err), Err(_)) => Err(err),
-            (playlists, liked) => Ok(Library {
-                playlists_missing: playlists.is_err(),
-                playlists: playlists.unwrap_or_else(|err| {
+            (playlists, liked) => {
+                let playlists_missing = playlists.is_err();
+                let playlists = playlists.unwrap_or_else(|err| {
                     tracing::warn!(%err, "could not load playlists");
                     Vec::new()
-                }),
-                liked: liked.unwrap_or_else(|err| {
+                });
+                let liked = liked.unwrap_or_else(|err| {
                     tracing::warn!(%err, "could not load liked songs");
                     Vec::new()
-                }),
-            }),
+                });
+                let own_playlists = match self.a_video(&liked, &playlists).await {
+                    Some(video_id) => self.own_playlists(&video_id).await,
+                    None => None,
+                };
+                Ok(Library {
+                    playlists,
+                    liked,
+                    playlists_missing,
+                    own_playlists,
+                })
+            }
         }
     }
 
@@ -1036,6 +1128,27 @@ mod tests {
                 "removedVideoId": "vid00000001",
             }])
         );
+    }
+
+    #[tokio::test]
+    async fn a_second_client_is_tried_only_when_the_first_is_refused() {
+        let status = |status| Error::Status {
+            status,
+            message: "no".into(),
+        };
+        let unasked = || async { panic!("it may have been done already") };
+
+        assert_eq!(unless_refused(async { Ok(1) }, unasked()).await.unwrap(), 1);
+        let server = async { Err(status(500)) };
+        assert!(unless_refused(server, unasked()).await.is_err());
+
+        let refused = async { Err(status(400)) };
+        let second = unless_refused(refused, async { Ok(2) }).await;
+        assert_eq!(second.unwrap(), 2);
+
+        let refused = async { Err(status(400)) };
+        let both: Result<u8, _> = unless_refused(refused, async { Err(status(403)) }).await;
+        assert!(matches!(both, Err(Error::Status { status: 400, .. })));
     }
 
     #[test]

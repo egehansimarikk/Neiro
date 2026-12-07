@@ -591,13 +591,17 @@ impl Controller {
                 self.show_library_playlists();
                 self.set_app(|app| app.set_library_state(LoadState::Ready));
                 self.refresh_liked();
-                self.on_playlists((!library.playlists_missing).then_some(&playlists));
+                let own = self.playlists.own(library.own_playlists);
+                self.on_playlists(
+                    (!library.playlists_missing).then_some(&playlists),
+                    own.as_ref(),
+                );
                 self.refresh_player();
             }
             Err(err) => {
                 tracing::warn!(%err, "could not load the library");
                 self.set_app(|app| app.set_library_state(LoadState::Failed));
-                self.on_playlists(None);
+                self.on_playlists(None, None);
             }
         }
     }
