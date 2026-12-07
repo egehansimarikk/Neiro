@@ -10,7 +10,7 @@ use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     audio::Source,
-    ui::{self, CardData, CardKind, ShelfData, TrackData},
+    ui::{self, CardData, CardKind, ShelfData, ShelfKind, TrackData},
     ytm::model::{self, Card, Item, Shelf, Song},
 };
 
@@ -18,6 +18,16 @@ use super::{
     Controller,
     covers::{CARD, ROW},
 };
+
+pub(super) fn shelf_kind(kind: model::ShelfKind) -> ShelfKind {
+    match kind {
+        model::ShelfKind::Server => ShelfKind::Server,
+        model::ShelfKind::QuickPicks => ShelfKind::QuickPicks,
+        model::ShelfKind::Mixes => ShelfKind::Mixes,
+        model::ShelfKind::Liked => ShelfKind::Liked,
+        model::ShelfKind::Playlists => ShelfKind::Playlists,
+    }
+}
 
 /// A file or URL opened from the command line.
 pub(super) struct External {
@@ -237,6 +247,7 @@ impl Controller {
                     title: shelf.title.as_str().into(),
                     strapline: shelf.strapline.as_str().into(),
                     personal: shelf.personal,
+                    kind: shelf_kind(shelf.kind),
                     songs: self.tracks_model(&songs),
                     cards: self.cards_model(cards),
                 }

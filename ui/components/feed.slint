@@ -1,14 +1,33 @@
 import { MaterialPalette, MaterialTypography, MaterialText, CircularProgressIndicator, TonalButton } from "@material";
-import { AppState, PlayerState, ShelfData, LoadState } from "../state.slint";
+import { AppState, PlayerState, ShelfData, ShelfKind, LoadState } from "../state.slint";
 import { Shelf, SectionHeader } from "shelf.slint";
 import { TrackRow } from "track_row.slint";
+
+export global ShelfTitles {
+    // The title of a row: Neiro's own rows are named here, the others by YouTube.
+    public pure function of(kind: ShelfKind, title: string, personal: bool) -> string {
+        if kind == ShelfKind.quick-picks {
+            return @tr("Quick picks");
+        }
+        if kind == ShelfKind.mixes {
+            return @tr("Your mixes");
+        }
+        if kind == ShelfKind.liked {
+            return @tr("From your liked songs");
+        }
+        if kind == ShelfKind.playlists {
+            return @tr("Your playlists");
+        }
+        // TV recommendation rows do not always carry a title.
+        return title == "" && personal ? @tr("For you") : title;
+    }
+}
 
 // One shelf of a feed: its tiles scroll sideways, its songs fill a column grid.
 export component ShelfSection {
     in property <ShelfData> shelf;
 
-    // TV recommendation rows do not always carry a title.
-    property <string> title: root.shelf.title == "" && root.shelf.personal ? @tr("For you") : root.shelf.title;
+    property <string> title: ShelfTitles.of(root.shelf.kind, root.shelf.title, root.shelf.personal);
     property <int> columns: root.width > 1100px ? 3 : root.width > 760px ? 2 : 1;
     property <int> shown: min(root.shelf.songs.length, 12);
     property <int> rows: ceil(root.shown / root.columns);

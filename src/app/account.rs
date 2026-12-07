@@ -68,7 +68,12 @@ impl Controller {
         }
         self.prepare_streams();
         self.load_account();
-        self.load_feed(FeedKind::Home);
+        // Explore may have been opened before the sign-in was read, and asked as nobody.
+        if signed_in && self.content.explore_requested {
+            self.reload_content();
+        } else {
+            self.load_feed(FeedKind::Home);
+        }
     }
 
     /// Off the UI thread; nothing waits for it.
@@ -147,6 +152,8 @@ impl Controller {
                 self.prepare_streams();
                 self.load_library();
                 self.load_account();
+                // The public feeds must not stay on screen, even if the account's fail to load.
+                self.clear_feeds();
                 self.reload_content();
             }
             Err(failure) => {

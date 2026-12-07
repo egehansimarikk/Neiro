@@ -42,7 +42,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # Linux integration and storage (M4): MPRIS2 (zbus, also used for the file-chooser portal),
 # settings / cache index, and the self-updater (versions, checksums, tarball).
 mpris-server = { version = "0.11.0", features = ["tokio"] }
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 redb = "5.0.1"
 semver = "1.0"
 sha2 = "0.11"

@@ -13,11 +13,11 @@ use crate::{
     ui::{AppState, CardData, LoadState, Page, PageData, SearchFilter},
     ytm::{
         self, Library, YtMusic,
-        model::{self, Card, CardKind, Feed, Item, Radio, Shelf},
+        model::{self, Card, CardKind, Feed, Item, Radio, Shelf, ShelfKind},
     },
 };
 
-use super::{Controller, Msg, covers::LARGE};
+use super::{Controller, Msg, covers::LARGE, models::shelf_kind};
 
 /// Search this long after the last keystroke.
 const TYPING_PAUSE: Duration = Duration::from_millis(350);
@@ -40,7 +40,7 @@ enum View {
 #[derive(Default)]
 pub(super) struct Content {
     home_loaded: bool,
-    explore_requested: bool,
+    pub explore_requested: bool,
     /// Bumped on every change of language: older answers are dropped.
     pub feeds_generation: u64,
     query: String,
@@ -77,9 +77,13 @@ async fn collection(yt: &YtMusic, id: &str) -> Result<Radio, ytm::Error> {
     })
 }
 
-/// Take the first tile of the first row of tiles as the banner.
-fn take_hero(shelves: &mut [Shelf]) -> Option<(String, Card)> {
+/// Take the first tile of the first row of tiles as the banner, with the row it came from. The
+/// account's list of playlists stays whole.
+fn take_hero(shelves: &mut [Shelf]) -> Option<(ShelfKind, String, Card)> {
     for shelf in shelves {
+        if shelf.kind == ShelfKind::Playlists {
+            continue;
+        }
         let first = shelf
             .items
             .iter()
@@ -87,7 +91,7 @@ fn take_hero(shelves: &mut [Shelf]) -> Option<(String, Card)> {
         if let Some(position) = first
             && let Item::Card(card) = shelf.items.remove(position)
         {
-            return Some((shelf.title.clone(), card));
+            return Some((shelf.kind, shelf.title.clone(), card));
         }
     }
     None
@@ -139,7 +143,8 @@ impl Controller {
                     FeedKind::Home if !self.content.home_loaded => {
                         self.set_app(|app| app.set_home_state(LoadState::Failed));
                     }
-                    FeedKind::Home => {}
+                    // What was there stays; only the spinner goes.
+                    FeedKind::Home => self.set_app(|app| app.set_home_state(LoadState::Ready)),
                     FeedKind::Explore => self.content.explore_requested = false,
                 }
                 return;
@@ -149,7 +154,10 @@ impl Controller {
             FeedKind::Home => {
                 self.content.home_loaded = true;
                 let hero = take_hero(&mut feed.shelves);
-                let (overline, card) = hero.map_or((String::new(), None), |(t, c)| (t, Some(c)));
+                let (row, overline, card) = hero
+                    .map_or((ShelfKind::Server, String::new(), None), |(k, t, c)| {
+                        (k, t, Some(c))
+                    });
                 let data = card
                     .as_ref()
                     .map_or_else(CardData::default, |c| self.card_row(c, LARGE));
@@ -157,6 +165,7 @@ impl Controller {
                 let shelves = self.shelves_model(&feed.shelves);
                 self.set_app(|app| {
                     app.set_hero(data);
+                    app.set_hero_kind(shelf_kind(row));
                     app.set_hero_overline(overline.into());
                     app.set_home_shelves(shelves);
                     app.set_home_state(LoadState::Ready);
@@ -545,16 +554,31 @@ mod tests {
     fn the_banner_is_the_first_playable_tile_and_is_not_repeated() {
         let mut shelves = vec![Shelf {
             title: "Mixes".into(),
-            strapline: String::new(),
-            personal: false,
             items: vec![
                 card("UCx", CardKind::Artist),
                 card("VLy", CardKind::Playlist),
             ],
+            ..Shelf::default()
         }];
-        let (overline, hero) = take_hero(&mut shelves).unwrap();
+        let (_, overline, hero) = take_hero(&mut shelves).unwrap();
         assert_eq!((overline.as_str(), hero.id.as_str()), ("Mixes", "VLy"));
         assert_eq!(shelves[0].items.len(), 1);
         assert!(take_hero(&mut shelves).is_none());
+    }
+
+    #[test]
+    fn the_banner_does_not_take_one_of_the_users_playlists() {
+        let row = |kind, id| Shelf {
+            kind,
+            items: vec![card(id, CardKind::Playlist)],
+            ..Shelf::default()
+        };
+        let mut shelves = vec![
+            row(ShelfKind::Playlists, "TV:VLmine"),
+            row(ShelfKind::Mixes, "RD:x"),
+        ];
+        let (kind, _, hero) = take_hero(&mut shelves).unwrap();
+        assert_eq!((kind, hero.id.as_str()), (ShelfKind::Mixes, "RD:x"));
+        assert_eq!(shelves[0].items.len(), 1);
     }
 }

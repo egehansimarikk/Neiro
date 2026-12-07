@@ -160,9 +160,17 @@ pub fn tiles(root: &Value) -> Tiles {
 
 /// Marks YouTube puts on music: official artists and audio-only releases.
 const MUSIC_BADGES: [&str; 3] = ["OFFICIAL_ARTIST", "VERIFIED_ARTIST", "AUDIO_BADGE"];
+/// What labels write in the titles of their uploads, for tiles without any mark.
+const MUSIC_TITLES: [&str; 5] = [
+    "official music video",
+    "official audio",
+    "official lyric",
+    "official video)",
+    "official video]",
+];
 
-/// Whether a tile of the general (not music-only) Home is music: a mix, an album, or something
-/// by an artist channel.
+/// Whether a tile of the general (not music-only) Home is music: a mix, an album, something by
+/// an artist channel, or an upload that calls itself a release.
 fn is_music(tile: &Value) -> bool {
     let playlist = [
         "/contentId",
@@ -180,14 +188,19 @@ fn is_music(tile: &Value) -> bool {
     if playlist {
         return true;
     }
-    let mut topic = false;
+    let title = text_at(tile, "/metadata/tileMetadataRenderer/title").to_lowercase();
+    if MUSIC_TITLES.iter().any(|mark| title.contains(mark)) {
+        return true;
+    }
+    let mut artist_channel = false;
     walk(tile, &mut |key, v| {
         if key == "text" {
-            topic |= text(v).is_some_and(|t| t.ends_with(" - Topic"));
+            artist_channel |=
+                text(v).is_some_and(|t| t.ends_with(" - Topic") || t.ends_with("VEVO"));
         }
         false
     });
-    topic || {
+    artist_channel || {
         let raw = tile.to_string();
         MUSIC_BADGES.iter().any(|badge| raw.contains(badge))
     }
@@ -253,6 +266,7 @@ pub fn shelves(root: &Value, music_only: bool) -> (Vec<Shelf>, Option<Continuati
                 strapline: String::new(),
                 items,
                 personal: true,
+                ..Shelf::default()
             });
         }
         true
@@ -266,13 +280,32 @@ pub fn shelves(root: &Value, music_only: bool) -> (Vec<Shelf>, Option<Continuati
     (out, more)
 }
 
-/// The renderers a page is made of, with how often each occurs. Only their names: for finding out
-/// why a page gave no rows without logging anything of the account's.
+/// An API constant such as `TILE_CONTENT_TYPE_VIDEO`: never anything of the account's.
+fn is_constant(s: &str) -> bool {
+    s.contains('_')
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The renderers a page is made of, the kinds and badges of its tiles and what selecting them
+/// does, with how often each occurs. Only the API's own names: for finding out why a page gave no
+/// rows without logging anything of the account's.
 pub fn outline(root: &Value) -> String {
     let mut counts = BTreeMap::<String, usize>::new();
-    walk(root, &mut |key, _| {
+    walk(root, &mut |key, v| {
+        let mut count = |name: String| *counts.entry(name).or_default() += 1;
         if key.ends_with("Renderer") {
-            *counts.entry(key.to_owned()).or_default() += 1;
+            count(key.to_owned());
+        } else if matches!(key, "contentType" | "style" | "iconType") {
+            if let Some(name) = v.as_str().filter(|s| is_constant(s)) {
+                count(name.to_owned());
+            }
+        } else if key == "onSelectCommand"
+            && let Some(command) = v.as_object()
+        {
+            for name in command.keys() {
+                count(format!("onSelectCommand.{name}"));
+            }
         }
         false
     });
@@ -347,6 +380,15 @@ mod tests {
             {"tileRenderer": {}}
         ]}}});
         assert_eq!(outline(&root), "gridRenderer×1 tileRenderer×2");
+        let tile = json!({"tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "style": "Not a constant",
+            "onSelectCommand": {"watchEndpoint": {"videoId": "private0001"}}
+        }});
+        assert_eq!(
+            outline(&tile),
+            "TILE_CONTENT_TYPE_VIDEO×1 onSelectCommand.watchEndpoint×1 tileRenderer×1"
+        );
         assert_eq!(outline(&json!({})), "no renderers");
     }
 
@@ -400,5 +442,98 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].items.len(), 4);
         assert_eq!(all[1].title, "News");
+    }
+
+    /// A tile as on the TV Home: a video with a duration, two text lines and perhaps a badge.
+    fn home_tile(video_id: &str, title: &str, channel: &str, badge: Option<&str>) -> Value {
+        let mut first = vec![json!({"lineItemRenderer": {"text": {"simpleText": channel}}})];
+        if let Some(style) = badge {
+            first.push(
+                json!({"lineItemRenderer": {"badge": {"metadataBadgeRenderer": {
+                    "style": style
+                }}}}),
+            );
+        }
+        json!({"tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": video_id,
+            "onSelectCommand": {"watchEndpoint": {"videoId": video_id}},
+            "header": {"tileHeaderRenderer": {
+                "thumbnail": {"thumbnails": [{"url": "https://img.example/t"}]},
+                "thumbnailOverlays": [{"thumbnailOverlayTimeStatusRenderer": {
+                    "text": {"simpleText": "3:00"}
+                }}]
+            }},
+            "metadata": {"tileMetadataRenderer": {
+                "title": {"simpleText": title},
+                "lines": [
+                    {"lineRenderer": {"items": first}},
+                    {"lineRenderer": {"items": [
+                        {"lineItemRenderer": {"text": {"simpleText": "10 views"}}}
+                    ]}}
+                ]
+            }}
+        }})
+    }
+
+    #[test]
+    fn keeps_the_music_of_the_tv_home() {
+        let tiles = [
+            home_tile(
+                "vid00000001",
+                "Evening",
+                "Nil Aras",
+                Some("BADGE_STYLE_TYPE_VERIFIED_ARTIST"),
+            ),
+            home_tile(
+                "vid00000002",
+                "Tide (Official Music Video)",
+                "Some Label",
+                None,
+            ),
+            home_tile("vid00000003", "Harbour", "NilArasVEVO", None),
+            home_tile(
+                "vid00000004",
+                "A game (Official Video Game Trailer)",
+                "A Studio",
+                None,
+            ),
+            home_tile(
+                "vid00000005",
+                "Cooking",
+                "A Cook",
+                Some("BADGE_STYLE_TYPE_VERIFIED"),
+            ),
+        ];
+        let root = json!({"contents": {"tvBrowseRenderer": {"content": {
+            "tvSurfaceContentRenderer": {"content": {"sectionListRenderer": {"contents": [
+                {"shelfRenderer": {
+                    "headerRenderer": {"shelfHeaderRenderer": {"avatarLockup": {
+                        "avatarLockupRenderer": {"title": {"runs": [{"text": "Recommended"}]}}
+                    }}},
+                    "content": {"horizontalListRenderer": {"items": tiles}}
+                }}
+            ]}}}
+        }}}});
+
+        let (rows, _) = shelves(&root, true);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Recommended");
+        let songs: Vec<(&str, &str, Option<u32>)> = rows[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Song(s) => Some((s.video_id.as_str(), s.artists.as_str(), s.duration_secs)),
+                Item::Card(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            songs,
+            [
+                ("vid00000001", "Nil Aras", Some(180)),
+                ("vid00000002", "Some Label", Some(180)),
+                ("vid00000003", "NilArasVEVO", Some(180)),
+            ]
+        );
     }
 }

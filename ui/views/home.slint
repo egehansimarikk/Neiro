@@ -1,7 +1,7 @@
-import { ScrollView } from "@material";
-import { AppState, Page } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView } from "@material";
+import { AppState, AuthState, LoadState, Page } from "../state.slint";
 import { HeroBanner } from "../components/hero_banner.slint";
-import { ShelfSection, LoadStatus } from "../components/feed.slint";
+import { ShelfSection, ShelfTitles, LoadStatus } from "../components/feed.slint";
 
 export component HomeView {
     ScrollView {
@@ -21,9 +21,19 @@ export component HomeView {
                 retry => { AppState.reload(Page.home); }
             }
 
+            if AuthState.signed-in && AppState.home-state == LoadState.ready && AppState.hero.id == "" && AppState.home-shelves.length == 0: MaterialText {
+                height: 160px;
+                text: @tr("Nothing here yet. Like some songs and your mixes will show up here.");
+                style: MaterialTypography.body_large;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
             if AppState.hero.id != "": HeroBanner {
                 card: AppState.hero;
-                overline: AppState.hero-overline;
+                overline: ShelfTitles.of(AppState.hero-kind, AppState.hero-overline, false);
                 play => { AppState.play-card(AppState.hero.id, false); }
                 shuffle => { AppState.play-card(AppState.hero.id, true); }
                 open => { AppState.open-page(AppState.hero.id); }

@@ -324,6 +324,7 @@ fn shelf(key: &str, value: &Value) -> Option<Shelf> {
         strapline,
         items,
         personal: false,
+        ..Shelf::default()
     })
 }
 
@@ -566,6 +567,15 @@ pub fn account(root: &Value) -> Option<Account> {
 
 /// The browse id of the "Lyrics" tab in a `next` response.
 pub fn lyrics_tab(root: &Value) -> Option<String> {
+    tab(root, "MUSIC_PAGE_TYPE_TRACK_LYRICS")
+}
+
+/// The browse id of the "Related" tab in a `next` response.
+pub fn related_tab(root: &Value) -> Option<String> {
+    tab(root, "MUSIC_PAGE_TYPE_TRACK_RELATED")
+}
+
+fn tab(root: &Value, wanted: &str) -> Option<String> {
     let mut id = None;
     walk(root, &mut |key, v| {
         if key != "browseEndpoint" || id.is_some() {
@@ -575,7 +585,7 @@ pub fn lyrics_tab(root: &Value) -> Option<String> {
             v,
             "/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType",
         );
-        if kind == Some("MUSIC_PAGE_TYPE_TRACK_LYRICS") {
+        if kind == Some(wanted) {
             id = str_at(v, "/browseId").map(str::to_owned);
         }
         true

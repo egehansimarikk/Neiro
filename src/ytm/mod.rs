@@ -1,8 +1,8 @@
 //! YouTube Music backend (M3): InnerTube client and parsers, OAuth device flow, stream resolver.
 //!
 //! Split clients (CLAUDE.md, "Decisions on record"):
-//! * `WEB_REMIX` for search, pages, radio, plain lyrics and the signed-out Home and Explore:
-//!   always anonymous;
+//! * `WEB_REMIX` for search, pages, radio, plain lyrics, the signed-out Home and Explore, and
+//!   the radios and related rows of the signed-in ones: always anonymous;
 //! * `ANDROID_MUSIC` only for time-synced lyrics;
 //! * `TVHTML5` for everything that needs the OAuth account (library, likes, name, the signed-in
 //!   Home and Explore) and first for stream URLs when signed in (Premium quality), with the [`solver`]
@@ -18,6 +18,7 @@ mod innertube;
 mod json;
 pub mod model;
 mod parse;
+mod personal;
 pub mod solver;
 pub mod stream;
 mod tv;

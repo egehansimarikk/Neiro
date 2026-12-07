@@ -53,9 +53,13 @@ relies on private APIs that can change or stop working without notice.
   in an embedded QuickJS runtime), which is how Premium accounts can get 256 kbps. Otherwise, or if
   that fails, they come from the anonymous `VISIONOS` client (128 kbps).
 - Sign-in uses the **OAuth2 Device Flow** (`google.com/device`) for your library, playlists, likes,
-  name and picture, and shows your TV recommendations on Home and Explore. There is no embedded
-  WebView, no browser cookies, and Neiro never sees your Google password.
-- Search and lyrics are always requested anonymously.
+  name and picture. There is no embedded WebView, no browser cookies, and Neiro never sees your
+  Google password.
+- Signed in, Home and Explore are your own: quick picks and mixes built from your liked songs, your
+  playlists, related artists and songs, and the music among your TV recommendations. The public
+  feeds are only shown signed out.
+- Search, lyrics, radios and related music are always requested anonymously (for your mixes, that
+  means the ids of some liked songs are sent without your account).
 
 ### Linux integration
 

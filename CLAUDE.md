@@ -85,7 +85,7 @@ src/
                    innertube.rs transport, visitor id, bearer auth, retry on 401
                    auth.rs     OAuth2 device flow, refresh, sign-out
                    model.rs, parse.rs (WEB_REMIX, account menu), tv.rs (TV tiles and shelves),
-                   json.rs
+                   personal.rs (signed-in rows from the library, pure logic), json.rs
                    stream.rs   stream URL resolver; solver.rs + solver_js/ sig / n solver (QuickJS)
   linux/           mpris.rs (MPRIS2), portal.rs (file chooser), install.rs (install-type
                    detection), update.rs (release check, download, verify, install)
@@ -189,7 +189,7 @@ types from the domain modules.
 | Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
 | Login (M3) | **OAuth2 Device Flow** for the account. **Not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
 | No browser cookies (owner decision, 2026-12-07) | The OAuth device flow is the **only** way to sign in. Neiro takes no cookies in any form: no import, no pasted headers, no reading a browser's files. | the user never handles cookies |
-| Personal Home / Explore | Signed in, the TV client's rows **replace** the public feed (Home: music from `FEwhat_to_watch`, else `FEmusic_home`, then `FEtopics_music`; Explore: `FEtopics_music`). The public feed shows signed out, or when those give nothing (the page's renderer names are then logged). **TV browse ids and shelf parsing are not verified live.** | |
+| Personal Home / Explore (owner decision, 2026-12-07) | Signed in, the public `WEB_REMIX` Home / Explore is **never** shown, not even when the account's feed is empty or fails (error + retry, or an empty message). Home: quick picks and mixes from the `next` radios of liked songs, the newest likes and the playlists (`VLLM`, `FEplaylist_aggregation`), the newest like's `related` rows, then the TV rows (music from `FEwhat_to_watch`, and `FEtopics_music`). Explore: `related` rows of further likes, then `FEtopics_music`. The radio and related requests are anonymous (they carry liked video ids, no token) and nothing of these feeds is cached on disk. `FEmusic_home` gets HTTP 400 from the TV client: do not ask it. | the TV client's own recommendations are mostly not music. **The related rows and the TV music filter are not verified live** |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 
 ## Authentication (M3)

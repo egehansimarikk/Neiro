@@ -44,6 +44,19 @@ pub enum Item {
     Card(Card),
 }
 
+/// What a row is. The rows Neiro puts together from the account's collection have no title of
+/// their own: the UI names them in its language.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShelfKind {
+    /// Titled by YouTube.
+    #[default]
+    Server,
+    QuickPicks,
+    Mixes,
+    Liked,
+    Playlists,
+}
+
 /// A titled row of a feed or page.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {
@@ -54,6 +67,8 @@ pub struct Shelf {
     /// Recommended for the signed-in account.
     #[serde(default)]
     pub personal: bool,
+    #[serde(default)]
+    pub kind: ShelfKind,
 }
 
 /// Who is signed in.

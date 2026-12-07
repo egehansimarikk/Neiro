@@ -24,6 +24,9 @@ export struct CardData {
     kind: CardKind,
 }
 
+// `server` rows are titled by YouTube; the others are put together from the account's collection.
+export enum ShelfKind { server, quick-picks, mixes, liked, playlists }
+
 // A titled row of a feed or page: tiles, songs, or both.
 export struct ShelfData {
     title: string,
@@ -31,6 +34,7 @@ export struct ShelfData {
     songs: [TrackData],
     cards: [CardData],
     personal: bool, // recommended for the signed-in account
+    kind: ShelfKind,
 }
 
 // Header of an album, playlist or artist page.
@@ -122,6 +126,7 @@ export global AppState {
     in property <LoadState> home-state;
     in property <CardData> hero; // empty id: no banner
     in property <string> hero-overline;
+    in property <ShelfKind> hero-kind;
     in property <[ShelfData]> home-shelves;
 
     // Explore / search

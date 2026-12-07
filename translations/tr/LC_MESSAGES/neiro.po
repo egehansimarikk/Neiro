@@ -413,3 +413,18 @@ msgstr "Yeni sürümler günde bir kez denetlenir"
 
 msgid "For you"
 msgstr "Sana özel"
+
+msgid "Quick picks"
+msgstr "Hızlı seçimler"
+
+msgid "Your mixes"
+msgstr "Senin için mix'ler"
+
+msgid "From your liked songs"
+msgstr "Beğendiklerinden"
+
+msgid "Your playlists"
+msgstr "Çalma listelerin"
+
+msgid "Nothing here yet. Like some songs and your mixes will show up here."
+msgstr "Henüz burada bir şey yok. Birkaç şarkı beğen, mix'lerin burada görünsün."

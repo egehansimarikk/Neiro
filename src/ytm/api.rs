@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::future::join;
+use futures_util::future::{join, join_all, join3};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
@@ -20,6 +20,7 @@ use super::{
         Account, Card, Continuation, Feed, Item, Lyrics, Page, Radio, SearchFilter, Shelf, Song,
     },
     parse,
+    personal::{self, Station},
     solver::Solver,
     stream::{self, Cache, Streams},
     tv,
@@ -30,11 +31,12 @@ use crate::storage::{AppPaths, Cache as DiskCache, CacheKind, PrivateFile, Token
 const HOME_CONTINUATIONS: usize = 3;
 /// Extra rows of the account's TV recommendations.
 const TV_CONTINUATIONS: usize = 2;
-/// TV's personalised pages: the general Home (only its music is taken), YouTube Music's own, and
-/// the Music section.
+/// TV's personalised pages: the general Home (only its music is taken) and the Music section.
+/// YouTube Music's own `FEmusic_home` is answered with HTTP 400 here.
 const TV_HOME: &str = "FEwhat_to_watch";
-const TV_MUSIC_HOME: &str = "FEmusic_home";
 const TV_MUSIC: &str = "FEtopics_music";
+/// Liked songs the signed-in Explore asks for related music about.
+const EXPLORE_SEEDS: usize = 2;
 /// Continuation requests for one playlist or the liked songs (about 100 songs each).
 const MAX_PAGES: usize = 20;
 /// Set to a directory to save signed-in responses there when debugging the TV parser.
@@ -108,18 +110,45 @@ fn account_audio_key(video_id: &str) -> String {
     format!("account:{video_id}")
 }
 
-/// The account's rows replace the ones everybody gets; those are only asked for without any.
-async fn prefer_personal(
-    personal: Vec<Shelf>,
+/// Signed in, only the account's own feed is ever shown, even when it is empty or could not be
+/// loaded. The public one is for signed-out use, including a sign-in found to be revoked on the
+/// way.
+async fn own_or_public(
+    signed_in: impl Fn() -> bool,
+    own: impl Future<Output = Result<Feed, Error>>,
     public: impl Future<Output = Result<Feed, Error>>,
 ) -> Result<Feed, Error> {
-    if personal.is_empty() {
-        public.await
-    } else {
-        Ok(Feed {
-            shelves: personal,
-            continuation: None,
+    if signed_in() {
+        let feed = own.await;
+        if signed_in() {
+            return feed;
+        }
+    }
+    public.await
+}
+
+/// What a signed-in feed could not get. The rows that did arrive are shown; with none at all,
+/// the first failure is the answer.
+#[derive(Default)]
+struct Misses(Option<Error>);
+
+impl Misses {
+    fn take<T: Default>(&mut self, what: &str, result: Result<T, Error>) -> T {
+        result.unwrap_or_else(|err| {
+            tracing::warn!(%err, what, "part of the account's feed is missing");
+            self.0.get_or_insert(err);
+            T::default()
         })
+    }
+
+    fn finish(self, shelves: Vec<Shelf>) -> Result<Feed, Error> {
+        match self.0 {
+            Some(err) if shelves.is_empty() => Err(err),
+            _ => Ok(Feed {
+                shelves,
+                continuation: None,
+            }),
+        }
     }
 }
 
@@ -262,13 +291,14 @@ impl YtMusic {
     /// Home: the account's own when signed in, else the public one.
     pub async fn home(&self) -> Result<Feed, Error> {
         let public = self.public_feed("home", HOME_TTL, "FEmusic_home", HOME_CONTINUATIONS);
-        prefer_personal(self.personal_home().await, public).await
+        let signed_in = || self.session.is_signed_in();
+        own_or_public(signed_in, self.personal_home(), public).await
     }
 
     pub async fn explore(&self) -> Result<Feed, Error> {
         let public = self.public_feed("explore", PAGE_TTL, "FEmusic_explore", 0);
-        let personal = self.tv_shelves_or_nothing(TV_MUSIC, false).await;
-        prefer_personal(personal, public).await
+        let signed_in = || self.session.is_signed_in();
+        own_or_public(signed_in, self.personal_explore(), public).await
     }
 
     async fn public_feed(
@@ -307,6 +337,7 @@ impl YtMusic {
     async fn tv_shelves(&self, browse_id: &str, music_only: bool) -> Result<Vec<Shelf>, Error> {
         let mut request = body("browseId", browse_id);
         let mut shelves = Vec::new();
+        let mut first_outline = None;
         for page in 0..=TV_CONTINUATIONS {
             let response = self
                 .innertube
@@ -323,9 +354,8 @@ impl YtMusic {
             dump(&format!("tv-{browse_id}-feed-{page}"), &response);
             let (more, next) = tv::shelves(&response, music_only);
             if page == 0 && more.is_empty() {
-                // Names of the page's building blocks only, nothing of the account's.
-                let outline = tv::outline(&response);
-                tracing::warn!(browse_id, music_only, %outline, "no rows in the TV page");
+                // The API's own names only, nothing of the account's.
+                first_outline = Some(tv::outline(&response));
             }
             shelves.extend(more);
             let Some(Continuation::Token(token) | Continuation::Legacy(token)) = next else {
@@ -333,34 +363,119 @@ impl YtMusic {
             };
             request = body("continuation", &token);
         }
+        if shelves.is_empty()
+            && let Some(outline) = first_outline
+        {
+            tracing::warn!(browse_id, music_only, %outline, "no rows in the TV page");
+        }
         Ok(shelves)
     }
 
-    async fn tv_shelves_or_nothing(&self, browse_id: &str, music_only: bool) -> Vec<Shelf> {
-        if !self.session.is_signed_in() {
-            return Vec::new();
-        }
-        self.tv_shelves(browse_id, music_only)
-            .await
-            .unwrap_or_else(|err| {
-                tracing::warn!(%err, browse_id, "no recommendations from the account");
-                Vec::new()
-            })
+    // ── Signed-in feeds ─────────────────────────────────────────────────────
+    // Nothing here goes through the metadata cache: it is all about the account.
+
+    /// The newest liked songs (the first part of the list).
+    async fn newest_likes(&self) -> Result<Vec<Song>, Error> {
+        let tiles = self.tv_browse(body("browseId", "VLLM"), "tv-VLLM").await?;
+        Ok(tiles.songs)
     }
 
-    /// The account's TV rows: music from its Home (or YouTube Music's Home), then the Music
-    /// section's. Empty when signed out. Never cached on disk.
-    async fn personal_home(&self) -> Vec<Shelf> {
-        let for_you = async {
-            let shelves = self.tv_shelves_or_nothing(TV_HOME, true).await;
-            if shelves.is_empty() {
-                self.tv_shelves_or_nothing(TV_MUSIC_HOME, false).await
-            } else {
-                shelves
-            }
+    /// The radio of a liked song. Asked anonymously, like every `WEB_REMIX` request.
+    async fn station(&self, seed: Song) -> Result<Station, Error> {
+        let mix = format!("RDAMVM{}", seed.video_id);
+        let response = self.next(Some(&seed.video_id), Some(&mix)).await?;
+        Ok(Station {
+            songs: parse::radio(&response).songs,
+            related: parse::related_tab(&response),
+            seed,
+        })
+    }
+
+    /// Songs, artists and playlists YouTube Music relates to a station's seed.
+    async fn related(&self, station: &Station) -> Result<Vec<Shelf>, Error> {
+        let Some(browse_id) = &station.related else {
+            return Ok(Vec::new());
         };
-        let (for_you, music) = join(for_you, self.tv_shelves_or_nothing(TV_MUSIC, false)).await;
-        combine(for_you, music)
+        let response = self.web("browse", body("browseId", browse_id)).await?;
+        Ok(personal::because_of(
+            &station.seed,
+            parse::feed(&response).shelves,
+        ))
+    }
+
+    /// Quick picks and mixes from the radios of liked songs, the likes and playlists themselves,
+    /// what is related to the newest like, then the TV client's recommendations.
+    async fn personal_home(&self) -> Result<Feed, Error> {
+        let collection = async {
+            let (liked, playlists) = join(self.newest_likes(), self.account_playlists()).await;
+            let seeds = personal::seeds(liked.as_deref().unwrap_or_default(), personal::MIXES);
+            let stations = join_all(seeds.into_iter().map(|seed| self.station(seed))).await;
+            let related = match stations.iter().find_map(|s| s.as_ref().ok()) {
+                Some(station) => self.related(station).await,
+                None => Ok(Vec::new()),
+            };
+            (liked, playlists, stations, related)
+        };
+        let ((liked, playlists, stations, related), for_you, music) = join3(
+            collection,
+            self.tv_shelves(TV_HOME, true),
+            self.tv_shelves(TV_MUSIC, false),
+        )
+        .await;
+
+        let mut misses = Misses::default();
+        let liked = misses.take("liked songs", liked);
+        let playlists = misses.take("playlists", playlists);
+        let stations: Vec<Station> = stations
+            .into_iter()
+            .filter_map(|s| misses.take("a radio", s.map(Some)))
+            .collect();
+        let related = misses.take("related music", related);
+        let for_you = misses.take(TV_HOME, for_you);
+        let music = misses.take(TV_MUSIC, music);
+
+        let mut shelves: Vec<Shelf> = [
+            personal::quick_picks(&stations, &liked),
+            personal::mixes(&stations),
+            personal::liked_row(&liked),
+            personal::playlist_row(playlists),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(related)
+        .collect();
+        shelves.extend(combine(for_you, music));
+        misses.finish(shelves)
+    }
+
+    /// What is related to liked songs Home did not take its related rows from, then the TV
+    /// client's Music section.
+    async fn personal_explore(&self) -> Result<Feed, Error> {
+        let discoveries = async {
+            let liked = self.newest_likes().await;
+            let mut seeds =
+                personal::seeds(liked.as_deref().unwrap_or_default(), EXPLORE_SEEDS + 1);
+            // The first is Home's, unless it is the only one.
+            if seeds.len() > 1 {
+                seeds.remove(0);
+            }
+            let rows = join_all(seeds.into_iter().map(|seed| async {
+                let station = self.station(seed).await?;
+                self.related(&station).await
+            }))
+            .await;
+            (liked, rows)
+        };
+        let ((liked, rows), music) = join(discoveries, self.tv_shelves(TV_MUSIC, false)).await;
+
+        let mut misses = Misses::default();
+        misses.take("liked songs", liked);
+        let mut shelves = Vec::new();
+        for row in rows {
+            shelves.extend(misses.take("related music", row));
+        }
+        shelves.extend(misses.take(TV_MUSIC, music));
+        misses.finish(shelves)
     }
 
     pub async fn search(&self, query: &str, filter: SearchFilter) -> Result<Vec<Item>, Error> {
@@ -438,6 +553,10 @@ impl YtMusic {
 
     /// A mix or playlist as a watch queue.
     pub async fn playlist_radio(&self, playlist_id: &str) -> Result<Radio, Error> {
+        // A song's own mix (as on the signed-in Home) is asked for together with the song.
+        if let Some(video_id) = playlist_id.strip_prefix("RDAMVM") {
+            return self.song_radio(video_id).await;
+        }
         let response = self.next(None, Some(playlist_id)).await?;
         let radio = parse::radio(&response);
         // "My Mix" of a video is only listed for its owner; the video's own radio is close.
@@ -792,20 +911,58 @@ mod tests {
         shelves.iter().map(|s| s.title.as_str()).collect()
     }
 
-    #[tokio::test]
-    async fn the_accounts_rows_replace_the_public_ones() {
-        let unused = async { Err(Error::Parse("must not be asked")) };
-        let mine = prefer_personal(vec![shelf("Mine")], unused).await.unwrap();
-        assert_eq!(titles(&mine.shelves), ["Mine"]);
+    fn feed(title: &str) -> Result<Feed, Error> {
+        Ok(Feed {
+            shelves: vec![shelf(title)],
+            continuation: None,
+        })
+    }
 
-        let public = async {
-            Ok(Feed {
-                shelves: vec![shelf("Charts")],
-                continuation: None,
-            })
-        };
-        let signed_out = prefer_personal(Vec::new(), public).await.unwrap();
+    #[tokio::test]
+    async fn signed_in_the_public_feed_is_never_asked_for() {
+        let unasked = || async { panic!("the public feed must not be asked for") };
+
+        let own = own_or_public(|| true, async { feed("Mine") }, unasked())
+            .await
+            .unwrap();
+        assert_eq!(titles(&own.shelves), ["Mine"]);
+
+        let nothing = async { Ok(Feed::default()) };
+        let empty = own_or_public(|| true, nothing, unasked()).await.unwrap();
+        assert!(empty.shelves.is_empty());
+
+        let failure = async { Err(Error::Parse("offline")) };
+        assert!(own_or_public(|| true, failure, unasked()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn signed_out_or_revoked_on_the_way_gets_the_public_feed() {
+        let unused = async { panic!("there is no account to ask about") };
+        let signed_out = own_or_public(|| false, unused, async { feed("Charts") })
+            .await
+            .unwrap();
         assert_eq!(titles(&signed_out.shelves), ["Charts"]);
+
+        let signed_in = std::cell::Cell::new(true);
+        let revoked = async {
+            signed_in.set(false);
+            Err(Error::SignedOut)
+        };
+        let public = own_or_public(|| signed_in.get(), revoked, async { feed("Charts") })
+            .await
+            .unwrap();
+        assert_eq!(titles(&public.shelves), ["Charts"]);
+    }
+
+    #[test]
+    fn only_a_feed_with_nothing_to_show_fails() {
+        let mut misses = Misses::default();
+        let rows: Vec<Shelf> = misses.take("rows", Err(Error::Parse("offline")));
+        assert!(misses.finish(rows).is_err());
+
+        let mut misses = Misses::default();
+        misses.take::<Vec<Shelf>>("rows", Err(Error::Parse("offline")));
+        assert_eq!(misses.finish(vec![shelf("Mine")]).unwrap().shelves.len(), 1);
     }
 
     #[test]
