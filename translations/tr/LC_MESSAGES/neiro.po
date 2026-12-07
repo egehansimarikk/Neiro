@@ -317,3 +317,96 @@ msgstr "Yenile"
 
 msgid "Sign in to see your playlists and liked songs."
 msgstr "Çalma listelerinizi ve beğendiğiniz şarkıları görmek için oturum açın."
+
+msgid "Update Neiro"
+msgstr "Neiro'yu güncelle"
+
+msgid "Neiro was updated"
+msgstr "Neiro güncellendi"
+
+msgid "Version {0} is available. You have {1}."
+msgstr "{0} sürümü çıktı. Sizdeki sürüm: {1}."
+
+msgid "Downloading… {}%"
+msgstr "İndiriliyor… %{}"
+
+msgid "Installing… waiting for authorisation."
+msgstr "Kuruluyor… yetkilendirme bekleniyor."
+
+msgid "Restart to use version {}."
+msgstr "{} sürümünü kullanmak için yeniden başlatın."
+
+msgid "The download did not match its checksum and was deleted."
+msgstr "İndirilen dosya sağlama toplamıyla uyuşmadı ve silindi."
+
+msgid "Not authorised, or no password prompt is available on this desktop."
+msgstr "Yetki verilmedi ya da bu masaüstünde parola penceresi yok."
+
+msgid "The update could not be installed: {}"
+msgstr "Güncelleme kurulamadı: {}"
+
+msgid "The update could not be downloaded: {}"
+msgstr "Güncelleme indirilemedi: {}"
+
+msgid "You can install it from a terminal:"
+msgstr "Uçbirimden kurabilirsiniz:"
+
+msgid "Copy command"
+msgstr "Komutu kopyala"
+
+msgid "Later"
+msgstr "Daha sonra"
+
+msgid "Close"
+msgstr "Kapat"
+
+msgid "Update"
+msgstr "Güncelle"
+
+msgid "Restart"
+msgstr "Yeniden başlat"
+
+msgid "That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt."
+msgstr "Bu dosya parametrik bir ekolayzer değil. AutoEQ'nun ParametricEQ.txt ya da FixedBandEQ.txt dosyasını seçin."
+
+msgid "That EQ has more than 10 filters."
+msgstr "Bu ekolayzerde 10'dan fazla filtre var."
+
+msgid "Couldn't import the EQ profile: {}"
+msgstr "Ekolayzer profili içe aktarılamadı: {}"
+
+msgid "Import AutoEQ…"
+msgstr "AutoEQ içe aktar…"
+
+msgid "Choose an AutoEQ ParametricEQ.txt file"
+msgstr "Bir AutoEQ ParametricEQ.txt dosyası seçin"
+
+msgid "Remove profile"
+msgstr "Profili kaldır"
+
+msgid "An imported profile is active. Choose a preset to use the sliders."
+msgstr "İçe aktarılmış bir profil etkin. Kaydırıcıları kullanmak için bir hazır ayar seçin."
+
+msgid "Storage & updates"
+msgstr "Depolama ve güncellemeler"
+
+msgid "Cache"
+msgstr "Önbellek"
+
+msgid "{} MB of artwork, audio and pages"
+msgstr "{} MB albüm kapağı, ses ve sayfa"
+
+msgid "Clear"
+msgstr "Temizle"
+
+msgid "Neiro {}"
+msgstr "Neiro {}"
+
+msgid "Updates are managed by your package manager"
+msgstr "Güncellemeleri paket yöneticiniz yönetiyor"
+
+msgid "Version {} is available"
+msgstr "{} sürümü çıktı"
+
+msgid "New releases are looked for once a day"
+msgstr "Yeni sürümler günde bir kez denetlenir"

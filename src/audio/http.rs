@@ -24,6 +24,9 @@ const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const RETRIES: u32 = 3;
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 
+/// Receives the whole file once every byte of it has arrived.
+pub type OnComplete = Box<dyn FnOnce(Vec<u8>) + Send>;
+
 /// Lets a blocked read give up early (track skipped or seeked).
 pub trait Abort: Send + Sync {
     fn aborted(&self) -> bool;
@@ -61,6 +64,16 @@ impl State {
             }
         }
         self.have = merged;
+    }
+
+    /// Every byte of the file is here.
+    fn is_whole(&self) -> bool {
+        self.error.is_none()
+            && self
+                .len
+                .is_some_and(|len| len > 0 && self.data.len() as u64 == len)
+            && self.have.len() == 1
+            && self.have[0] == (0..self.data.len() as u64)
     }
 
     /// Contiguous bytes available from `pos`.
@@ -118,18 +131,33 @@ pub struct HttpSource {
 
 impl HttpSource {
     /// Start downloading `url` and wait (on the calling thread, never the UI) for the response
-    /// headers, so the length is known before the demuxer probes.
+    /// headers, so the length is known before the demuxer probes. `on_complete` runs on the
+    /// blocking pool if the download gets to the end.
     pub fn open(
         client: &reqwest::Client,
         runtime: &tokio::runtime::Handle,
         url: String,
+        on_complete: Option<OnComplete>,
         abort: Arc<dyn Abort>,
     ) -> Result<Self, Error> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
         });
-        runtime.spawn(download(client.clone(), url, Arc::clone(&shared)));
+        let (client, downloading) = (client.clone(), Arc::clone(&shared));
+        runtime.spawn(async move {
+            download(client, url, Arc::clone(&downloading)).await;
+            let Some(on_complete) = on_complete else {
+                return;
+            };
+            let whole = {
+                let state = downloading.lock();
+                state.is_whole().then(|| state.data.clone())
+            };
+            if let Some(bytes) = whole {
+                tokio::task::spawn_blocking(move || on_complete(bytes));
+            }
+        });
 
         let mut st = shared.lock();
         while !st.started {
@@ -401,6 +429,12 @@ mod tests {
         assert_eq!(st.next_missing(40), Some(40));
         st.add(30..50);
         assert_eq!(st.next_missing(0), None);
+        // Only a buffer of the announced size counts as the whole file.
+        assert!(!st.is_whole());
+        st.data = vec![0; 100];
+        assert!(st.is_whole());
+        st.error = Some("broken".into());
+        assert!(!st.is_whole());
     }
 
     #[test]

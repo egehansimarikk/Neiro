@@ -1,5 +1,7 @@
-//! 10-band parametric equalizer settings. Pure data: the M2 DSP thread turns these into biquad
+//! 10-band parametric equalizer settings. Pure data: the mixer thread turns these into biquad
 //! coefficients off the real-time thread and swaps them in atomically.
+
+use serde::{Deserialize, Serialize};
 
 use super::Error;
 
@@ -17,13 +19,15 @@ pub const BAND_LABELS: [&str; BAND_COUNT] = [
 
 pub const MIN_GAIN_DB: f32 = -12.0;
 pub const MAX_GAIN_DB: f32 = 12.0;
+/// Imported profiles may go further than the sliders.
+pub const MAX_PROFILE_GAIN_DB: f32 = 30.0;
 
 /// Q for the peaking bands: one octave bandwidth.
 pub const OCTAVE_Q: f32 = std::f32::consts::SQRT_2;
 /// Q (slope) for the shelving bands at both ends.
 pub const SHELF_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterKind {
     LowShelf,
     Peaking,
@@ -31,7 +35,7 @@ pub enum FilterKind {
 }
 
 /// One filter of the chain, ready to be turned into biquad coefficients.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BandFilter {
     pub kind: FilterKind,
     pub frequency_hz: f32,
@@ -39,7 +43,7 @@ pub struct BandFilter {
     pub gain_db: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preset {
     Flat,
     VShapeIem,
@@ -74,13 +78,25 @@ impl Preset {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// An imported parametric correction (e.g. from AutoEQ): its filters replace the ten fixed bands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub preamp_db: f32,
+    /// At most [`BAND_COUNT`].
+    pub filters: Vec<BandFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EqSettings {
     pub enabled: bool,
     pub preamp_db: f32,
     pub gains_db: [f32; BAND_COUNT],
-    /// `None` once a band has been edited by hand ("Custom").
+    /// `None` once a band has been edited by hand ("Custom"), or while a profile is active.
     pub preset: Option<Preset>,
+    /// While set, it is what plays; `gains_db` are not used.
+    pub profile: Option<Profile>,
 }
 
 impl Default for EqSettings {
@@ -90,6 +106,7 @@ impl Default for EqSettings {
             preamp_db: 0.0,
             gains_db: [0.0; BAND_COUNT],
             preset: Some(Preset::Flat),
+            profile: None,
         }
     }
 }
@@ -100,12 +117,20 @@ impl EqSettings {
         self.gains_db = preset.gains_db();
         self.preamp_db = headroom_db(&self.gains_db);
         self.preset = Some(preset);
+        self.profile = None;
+    }
+
+    pub fn apply_profile(&mut self, profile: Profile) {
+        self.preamp_db = profile.preamp_db;
+        self.preset = None;
+        self.profile = Some(profile);
     }
 
     pub fn set_band(&mut self, band: usize, gain_db: f32) -> Result<(), Error> {
         let slot = self.gains_db.get_mut(band).ok_or(Error::NoSuchBand(band))?;
         *slot = clamp_gain(gain_db);
         self.preset = None;
+        self.profile = None;
         Ok(())
     }
 
@@ -113,8 +138,29 @@ impl EqSettings {
         self.preamp_db = clamp_gain(gain_db);
     }
 
-    /// The filter chain: low shelf, eight peaking bands, high shelf.
+    /// Bring values read from disk back into range.
+    pub fn sanitize(&mut self) {
+        self.preamp_db = clamp(self.preamp_db, MAX_PROFILE_GAIN_DB);
+        for gain in &mut self.gains_db {
+            *gain = clamp_gain(*gain);
+        }
+        if let Some(profile) = &mut self.profile {
+            profile.sanitize();
+        }
+    }
+
+    /// The filter chain: the active profile, or low shelf, eight peaking bands, high shelf.
     pub fn filters(&self) -> [BandFilter; BAND_COUNT] {
+        if let Some(profile) = &self.profile {
+            return std::array::from_fn(|i| {
+                profile.filters.get(i).copied().unwrap_or(BandFilter {
+                    kind: FilterKind::Peaking,
+                    frequency_hz: BAND_FREQUENCIES_HZ[i],
+                    q: OCTAVE_Q,
+                    gain_db: 0.0,
+                })
+            });
+        }
         std::array::from_fn(|i| {
             let kind = match i {
                 0 => FilterKind::LowShelf,
@@ -148,7 +194,9 @@ pub struct Biquad {
 impl BandFilter {
     pub fn coefficients(&self, sample_rate: f64) -> Biquad {
         let a = 10f64.powf(f64::from(self.gain_db) / 40.0);
-        let w0 = std::f64::consts::TAU * f64::from(self.frequency_hz) / sample_rate;
+        // An imported filter may sit above what a low output rate can express.
+        let frequency = f64::from(self.frequency_hz).min(sample_rate * 0.49);
+        let w0 = std::f64::consts::TAU * frequency / sample_rate;
         let (sin, cos) = w0.sin_cos();
         let alpha = sin / (2.0 * f64::from(self.q));
         let sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
@@ -227,6 +275,23 @@ impl EqSettings {
     }
 }
 
+impl Profile {
+    pub fn sanitize(&mut self) {
+        self.filters.truncate(BAND_COUNT);
+        self.preamp_db = clamp(self.preamp_db, MAX_PROFILE_GAIN_DB);
+        for filter in &mut self.filters {
+            filter.gain_db = clamp(filter.gain_db, MAX_PROFILE_GAIN_DB);
+            if !(filter.frequency_hz.is_finite() && filter.frequency_hz > 0.0) {
+                filter.frequency_hz = 1_000.0;
+                filter.gain_db = 0.0;
+            }
+            if !(filter.q.is_finite() && filter.q > 0.0) {
+                filter.q = SHELF_Q;
+            }
+        }
+    }
+}
+
 /// Negative preamp that cancels the largest boost, so a boosted preset cannot clip by itself.
 pub fn headroom_db(gains_db: &[f32]) -> f32 {
     let peak = gains_db.iter().copied().fold(0.0_f32, f32::max);
@@ -234,8 +299,13 @@ pub fn headroom_db(gains_db: &[f32]) -> f32 {
 }
 
 fn clamp_gain(gain_db: f32) -> f32 {
+    clamp(gain_db, MAX_GAIN_DB)
+}
+
+/// Into ±`limit`; not-a-number becomes 0.
+fn clamp(gain_db: f32, limit: f32) -> f32 {
     if gain_db.is_finite() {
-        gain_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB)
+        gain_db.clamp(-limit, limit)
     } else {
         0.0
     }
@@ -323,6 +393,41 @@ mod tests {
         eq.set_band(0, 6.0).unwrap();
         assert!((response(&eq, 10.0) - 6.0).abs() < 0.3);
         assert!(response(&eq, 5_000.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_profile_replaces_the_bands_until_a_preset_or_slider_is_used() {
+        let mut eq = EqSettings::default();
+        eq.apply_profile(Profile {
+            name: "Test".into(),
+            preamp_db: -15.0,
+            filters: vec![BandFilter {
+                kind: FilterKind::Peaking,
+                frequency_hz: 3_000.0,
+                q: 2.0,
+                gain_db: 15.0,
+            }],
+        });
+        eq.sanitize();
+        assert_eq!(eq.preamp_db, -15.0);
+        assert_eq!(eq.filters()[0].frequency_hz, 3_000.0);
+        assert_eq!(eq.filters()[9].gain_db, 0.0);
+        assert!(response(&eq, 3_000.0).abs() < 0.1);
+        eq.set_band(1, 2.0).unwrap();
+        assert!(eq.profile.is_none());
+    }
+
+    #[test]
+    fn filters_above_nyquist_stay_stable() {
+        let filter = BandFilter {
+            kind: FilterKind::Peaking,
+            frequency_hz: 20_000.0,
+            q: 1.0,
+            gain_db: 6.0,
+        };
+        let c = filter.coefficients(32_000.0);
+        // Poles inside the unit circle.
+        assert!(c.a2.abs() < 1.0 && c.a1.abs() < 1.0 + c.a2);
     }
 
     #[test]

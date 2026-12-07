@@ -1,0 +1,110 @@
+# Pushing a tag vX.Y.Z (matching Cargo.toml) publishes a GitHub Release with the four packages and
+# their SHA-256 checksums. The package names are fixed: the self-updater matches on them
+# (src/linux/update.rs).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: deb, rpm, tar.gz
+    # The oldest Ubuntu runner that can build: 22.04 ships PipeWire 0.3.48, and cpal needs the
+    # 0.3.53 headers. It sets the lowest glibc the packages run on (2.39).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libclang-dev libasound2-dev \
+            libfontconfig-dev libfreetype-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Verify
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build packages
+        run: |
+          cargo install --locked cargo-deb cargo-generate-rpm
+          packaging/build-packages.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+
+  arch:
+    name: pkg.tar.zst
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm rust clang pkgconf alsa-lib pipewire fontconfig freetype2 \
+            libglvnd wayland libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi libxrandr \
+            polkit xdg-utils
+
+      - uses: actions/checkout@v7
+
+      - name: Build the package
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          sed -i "s/^pkgver=.*/pkgver=$version/" packaging/arch/PKGBUILD
+          # makepkg refuses to run as root.
+          useradd --create-home builder
+          chown -R builder .
+          mkdir dist && chown builder dist
+          cd packaging/arch
+          sudo -u builder env PKGDEST="$GITHUB_WORKSPACE/dist" makepkg --noconfirm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  publish:
+    needs: [packages, arch]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write the checksums
+        run: |
+          cd dist
+          sha256sum neiro* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Neiro ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag

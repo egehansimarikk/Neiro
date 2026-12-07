@@ -59,11 +59,15 @@ export enum LoadState { idle, loading, ready, failed }
 
 export enum LyricsState { none, loading, synced, plain }
 
-export enum NoticeKind { none, playback, request }
+export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed }
 
 export enum SignInState { requesting, waiting, failed }
 
 export enum SignInError { denied, expired, other }
+
+export enum UpdateStage { available, downloading, installing, done, failed }
+
+export enum UpdateError { download, checksum, authorisation, install }
 
 export global AppIcons {
     out property <image> home: @image-url("icons/home.svg");
@@ -160,6 +164,10 @@ export global AppState {
     callback toggle-like(id: string);
     callback language-changed(index: int);
     callback dynamic-color-changed(enabled: bool);
+
+    // Space used by the artwork, audio and metadata caches; negative when there is no cache.
+    in property <int> cache-mb: -1;
+    callback clear-cache();
 }
 
 export global PlayerState {
@@ -221,11 +229,39 @@ export global EqState {
     in property <float> max-gain: 12;
     // SVG path of the total frequency response, in a 1000×200 viewbox (y = 100 is 0 dB).
     in property <string> response-path;
+    // Imported parametric profiles (AutoEQ); `profile` is the active one, or -1.
+    in property <[string]> profiles;
+    in property <int> profile: -1;
+
+    callback select-profile(index: int);
+    callback import-profile(dialog-title: string);
+    callback remove-profile(index: int);
 
     callback set-band(index: int, gain: float);
     callback select-preset(index: int);
     callback set-preamp(db: float);
     callback set-enabled(enabled: bool);
+}
+
+// The self-updater.
+export global UpdateState {
+    in property <bool> dialog-open;
+    in property <UpdateStage> stage;
+    in property <string> current-version;
+    in property <string> version; // the one on offer
+    in property <string> notes;
+    in property <bool> available;
+    in property <bool> installed; // waiting for a restart
+    in property <bool> managed; // a package manager owns the binary
+    in property <float> progress; // 0..1
+    in property <UpdateError> error;
+    in property <string> error-detail;
+    in property <string> command; // to install by hand
+
+    callback show();
+    callback install();
+    callback later();
+    callback restart();
 }
 
 // Google sign-in with the OAuth 2.0 device flow.

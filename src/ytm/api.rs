@@ -1,7 +1,13 @@
 //! What the application asks of YouTube Music.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use super::{
@@ -15,7 +21,7 @@ use super::{
     stream::{Cache, Streams},
     tv,
 };
-use crate::storage::TokenStore;
+use crate::storage::{Cache as DiskCache, CacheKind, TokenStore};
 
 /// Extra Home sections to load after the first response.
 const HOME_CONTINUATIONS: usize = 3;
@@ -23,6 +29,12 @@ const HOME_CONTINUATIONS: usize = 3;
 const MAX_PAGES: usize = 20;
 /// Set to a directory to save signed-in responses there when debugging the TV parser.
 const DUMP_VAR: &str = "NEIRO_DUMP_TV";
+
+/// How long cached answers are used without asking again. When asking fails, older ones still
+/// serve.
+const HOME_TTL: Duration = Duration::from_secs(60 * 60);
+const PAGE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const LYRICS_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The signed-in user's collection.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -36,6 +48,10 @@ pub struct YtMusic {
     session: Arc<Session>,
     solver: Solver,
     streams: Cache,
+    /// Feeds, pages and lyrics (never the account's), and complete audio streams.
+    disk: Option<DiskCache>,
+    /// Videos that failed to play: their cached copy is not to be trusted.
+    distrusted: Mutex<HashSet<String>>,
 }
 
 fn body(key: &str, value: &str) -> Map<String, Value> {
@@ -69,6 +85,7 @@ impl YtMusic {
         token_store: TokenStore,
         player_cache: PathBuf,
         locale: Locale,
+        disk: Option<DiskCache>,
     ) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -80,6 +97,8 @@ impl YtMusic {
             session,
             solver: Solver::new(http, player_cache),
             streams: Cache::default(),
+            disk,
+            distrusted: Mutex::default(),
         })
     }
 
@@ -115,9 +134,71 @@ impl YtMusic {
         }
     }
 
+    // ── Metadata cache ──────────────────────────────────────────────────────
+
+    /// The cached answer for `name` if younger than `ttl`, else `fetch`'s (cached when `keep`
+    /// says it is worth it), else an old cached one.
+    async fn cached<T>(
+        &self,
+        name: &str,
+        ttl: Duration,
+        keep: impl Fn(&T) -> bool,
+        fetch: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error>
+    where
+        T: Serialize + DeserializeOwned + Send + 'static,
+    {
+        let Some(disk) = self.disk.clone() else {
+            return fetch.await;
+        };
+        // Server titles come in the UI's language.
+        let Locale { hl, gl } = self.innertube.locale();
+        let key = format!("{hl}-{gl}/{name}");
+        let old = {
+            let (disk, key) = (disk.clone(), key.clone());
+            tokio::task::spawn_blocking(move || {
+                let (bytes, age) = disk.read(CacheKind::Metadata, &key)?;
+                Some((serde_json::from_slice::<T>(&bytes).ok()?, age))
+            })
+            .await
+            .unwrap_or(None)
+        };
+        let old = match old {
+            Some((value, age)) if age < ttl => return Ok(value),
+            other => other.map(|(value, _)| value),
+        };
+        match fetch.await {
+            Ok(value) => {
+                if keep(&value)
+                    && let Ok(bytes) = serde_json::to_vec(&value)
+                {
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(err) = disk.write(CacheKind::Metadata, &key, &bytes) {
+                            tracing::debug!(%err, "could not cache the answer");
+                        }
+                    });
+                }
+                Ok(value)
+            }
+            Err(err) => match old {
+                Some(value) => {
+                    tracing::debug!(%err, name, "using an older cached answer");
+                    Ok(value)
+                }
+                None => Err(err),
+            },
+        }
+    }
+
     // ── Browsing (anonymous) ────────────────────────────────────────────────
 
     pub async fn home(&self) -> Result<Feed, Error> {
+        let has_rows = |feed: &Feed| !feed.shelves.is_empty();
+        self.cached("home", HOME_TTL, has_rows, self.fetch_home())
+            .await
+    }
+
+    async fn fetch_home(&self) -> Result<Feed, Error> {
         let mut feed = parse::feed(&self.web("browse", body("browseId", "FEmusic_home")).await?);
         for _ in 0..HOME_CONTINUATIONS {
             let Some(next) = feed.continuation.take() else {
@@ -137,10 +218,14 @@ impl YtMusic {
     }
 
     pub async fn explore(&self) -> Result<Feed, Error> {
-        let response = self
-            .web("browse", body("browseId", "FEmusic_explore"))
-            .await?;
-        Ok(parse::feed(&response))
+        let has_rows = |feed: &Feed| !feed.shelves.is_empty();
+        self.cached("explore", PAGE_TTL, has_rows, async {
+            let response = self
+                .web("browse", body("browseId", "FEmusic_explore"))
+                .await?;
+            Ok(parse::feed(&response))
+        })
+        .await
     }
 
     pub async fn search(&self, query: &str, filter: SearchFilter) -> Result<Vec<Item>, Error> {
@@ -160,6 +245,12 @@ impl YtMusic {
                 ..Page::default()
             });
         }
+        let name = format!("page/{id}");
+        self.cached(&name, PAGE_TTL, |_| true, self.fetch_page(id))
+            .await
+    }
+
+    async fn fetch_page(&self, id: &str) -> Result<Page, Error> {
         let response = self.web("browse", body("browseId", id)).await?;
         let mut page = parse::page(&response, id);
         if page.title.is_empty() && page.songs.is_empty() && page.shelves.is_empty() {
@@ -220,6 +311,14 @@ impl YtMusic {
 
     /// Synced lyrics if there are any, else plain ones, else `None`.
     pub async fn lyrics(&self, video_id: &str) -> Result<Option<Lyrics>, Error> {
+        let name = format!("lyrics/{video_id}");
+        // "No lyrics" is asked again next time: they may be added.
+        let found = |lyrics: &Option<Lyrics>| lyrics.is_some();
+        self.cached(&name, LYRICS_TTL, found, self.fetch_lyrics(video_id))
+            .await
+    }
+
+    async fn fetch_lyrics(&self, video_id: &str) -> Result<Option<Lyrics>, Error> {
         let watch = self.next(Some(video_id), None).await?;
         let Some(browse_id) = parse::lyrics_tab(&watch) else {
             return Ok(None);
@@ -350,9 +449,40 @@ impl YtMusic {
         .await
     }
 
-    /// The cached URL stopped working (expired, or the network changed).
+    /// Playing failed: the URL expired (or the network changed), or the cached copy is damaged.
     pub fn forget_stream(&self, video_id: &str) {
         self.streams.forget(video_id);
+        self.distrusted().insert(video_id.to_owned());
+    }
+
+    fn distrusted(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.distrusted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // The three below touch the disk: call them off the UI thread.
+
+    pub fn cached_audio(&self, video_id: &str) -> Option<PathBuf> {
+        if self.distrusted().remove(video_id) {
+            self.discard_audio(video_id);
+            return None;
+        }
+        self.disk.as_ref()?.path(CacheKind::Audio, video_id)
+    }
+
+    pub fn store_audio(&self, video_id: &str, bytes: &[u8]) {
+        if let Some(disk) = &self.disk
+            && let Err(err) = disk.write(CacheKind::Audio, video_id, bytes)
+        {
+            tracing::debug!(%err, "could not cache the stream");
+        }
+    }
+
+    pub fn discard_audio(&self, video_id: &str) {
+        if let Some(disk) = &self.disk {
+            disk.remove(CacheKind::Audio, video_id);
+        }
     }
 }
 
@@ -371,6 +501,7 @@ mod tests {
             TokenStore::new(dir.join("oauth.json")),
             dir.join("player"),
             Locale::default(),
+            None,
         )
         .unwrap();
         let url = yt.stream_url(&video_id).await.unwrap();

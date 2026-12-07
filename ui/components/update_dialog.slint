@@ -1,0 +1,207 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, LinearProgressIndicator, ScrollView, Elevation } from "@material";
+import { UpdateState, UpdateStage, UpdateError } from "../state.slint";
+
+// Material 3 dialog of the self-updater, drawn over the whole window.
+export component UpdateDialog inherits Rectangle {
+    background: MaterialPalette.scrim.with-alpha(0.55);
+    accessible-role: groupbox;
+    accessible-label: @tr("Update Neiro");
+
+    // Swallow clicks and scrolling aimed at the window behind.
+    TouchArea {
+        scroll-event => { accept }
+    }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                UpdateState.later();
+            }
+            accept
+        }
+
+        Elevation {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: card.min-height;
+            border_radius: MaterialStyleMetrics.border_radius_28;
+            background: MaterialPalette.surface_container_high;
+
+            TouchArea { }
+
+            card := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                MaterialText {
+                    text: UpdateState.stage == UpdateStage.done ? @tr("Neiro was updated") : @tr("Update Neiro");
+                    style: MaterialTypography.headline_small;
+                    color: MaterialPalette.on_surface;
+                }
+
+                if UpdateState.stage == UpdateStage.available: VerticalLayout {
+                    spacing: 12px;
+
+                    MaterialText {
+                        text: @tr("Version {0} is available. You have {1}.", UpdateState.version, UpdateState.current-version);
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+
+                    if UpdateState.notes != "": Rectangle {
+                        height: 200px;
+                        border-radius: 16px;
+                        background: MaterialPalette.surface_container;
+                        clip: true;
+
+                        ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content_height: notes.preferred-height;
+
+                            notes := VerticalLayout {
+                                width: parent.width;
+                                padding: 12px;
+                                alignment: start;
+
+                                MaterialText {
+                                    text: UpdateState.notes;
+                                    style: MaterialTypography.body_small;
+                                    color: MaterialPalette.on_surface;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if UpdateState.stage == UpdateStage.downloading: VerticalLayout {
+                    spacing: 12px;
+
+                    MaterialText {
+                        text: @tr("Downloading… {}%", round(UpdateState.progress * 100));
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                    }
+
+                    LinearProgressIndicator {
+                        progress: UpdateState.progress;
+                    }
+                }
+
+                if UpdateState.stage == UpdateStage.installing: VerticalLayout {
+                    spacing: 12px;
+
+                    MaterialText {
+                        text: @tr("Installing… waiting for authorisation.");
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+
+                    LinearProgressIndicator {
+                        indeterminate: true;
+                    }
+                }
+
+                if UpdateState.stage == UpdateStage.done: MaterialText {
+                    text: @tr("Restart to use version {}.", UpdateState.version);
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+
+                if UpdateState.stage == UpdateStage.failed: VerticalLayout {
+                    spacing: 12px;
+
+                    MaterialText {
+                        text: UpdateState.error == UpdateError.checksum ? @tr("The download did not match its checksum and was deleted.")
+                            : UpdateState.error == UpdateError.authorisation ? @tr("Not authorised, or no password prompt is available on this desktop.")
+                            : UpdateState.error == UpdateError.install ? @tr("The update could not be installed: {}", UpdateState.error-detail)
+                            : @tr("The update could not be downloaded: {}", UpdateState.error-detail);
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.error;
+                        wrap: word-wrap;
+                    }
+
+                    if UpdateState.command != "": VerticalLayout {
+                        spacing: 8px;
+
+                        MaterialText {
+                            text: @tr("You can install it from a terminal:");
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                        }
+
+                        Rectangle {
+                            border-radius: 12px;
+                            background: MaterialPalette.surface_container;
+                            height: command-box.preferred-height;
+
+                            command-box := VerticalLayout {
+                                padding: 12px;
+
+                                command := TextInput {
+                                    read-only: true;
+                                    single-line: false;
+                                    wrap: char-wrap;
+                                    text: UpdateState.command;
+                                    font-family: "monospace";
+                                    font-size: 13px;
+                                    color: MaterialPalette.on_surface;
+                                    selection-background-color: MaterialPalette.primary;
+                                    selection-foreground-color: MaterialPalette.on_primary;
+                                    accessible-role: text;
+                                    accessible-label: UpdateState.command;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+
+                            TextButton {
+                                text: @tr("Copy command");
+                                clicked => {
+                                    command.select-all();
+                                    command.copy();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    if UpdateState.stage != UpdateStage.installing: TextButton {
+                        text: UpdateState.stage == UpdateStage.available || UpdateState.stage == UpdateStage.done ? @tr("Later")
+                            : UpdateState.stage == UpdateStage.downloading ? @tr("Cancel")
+                            : @tr("Close");
+                        clicked => { UpdateState.later(); }
+                    }
+
+                    if UpdateState.stage == UpdateStage.available: FilledButton {
+                        text: @tr("Update");
+                        clicked => { UpdateState.install(); }
+                    }
+
+                    if UpdateState.stage == UpdateStage.failed: FilledButton {
+                        text: @tr("Try again");
+                        clicked => { UpdateState.install(); }
+                    }
+
+                    if UpdateState.stage == UpdateStage.done: FilledButton {
+                        text: @tr("Restart");
+                        clicked => { UpdateState.restart(); }
+                    }
+                }
+            }
+        }
+    }
+}

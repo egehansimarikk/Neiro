@@ -394,6 +394,7 @@ impl Controller {
         match page {
             Page::Explore if !self.content.explore_requested => self.load_feed(FeedKind::Explore),
             Page::Library if !self.content.library_requested => self.load_library(),
+            Page::Audio => self.request_cache_size(),
             _ => {}
         }
     }

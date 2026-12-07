@@ -1,7 +1,7 @@
 //! Play queue with shuffle and repeat. Items are kept in their original order; `order` is the
 //! play order (identity or a shuffle) and `cursor` points into it.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum RepeatMode {
     #[default]
     Off,

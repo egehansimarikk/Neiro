@@ -16,6 +16,7 @@
 //! * The UI talks to the engine through [`Engine`]: commands over a channel, events back over a
 //!   channel, and a handful of atomics for pause / volume / position.
 
+pub mod autoeq;
 mod decode;
 mod dsp;
 mod engine;
@@ -36,9 +37,21 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub type ResolveFuture = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
 
 /// Looks up the HTTP URL of a [`Remote`] stream. Such URLs are signed and short-lived, so they
-/// are fetched when the track is opened, not when it is queued.
+/// are fetched when the track is opened, not when it is queued. It may also keep complete streams,
+/// so a replay needs no network; those methods may block (never called on the UI thread).
 pub trait Resolve: Send + Sync {
     fn resolve(&self, id: Arc<str>) -> ResolveFuture;
+
+    /// A complete copy on disk.
+    fn cached(&self, _id: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// The whole stream has been downloaded.
+    fn store(&self, _id: &str, _bytes: &[u8]) {}
+
+    /// The cached copy turned out to be unreadable.
+    fn discard(&self, _id: &str) {}
 }
 
 /// A stream known by id; equal when the ids are.
@@ -58,6 +71,20 @@ impl Remote {
 
     fn resolve(&self) -> ResolveFuture {
         self.resolver.resolve(Arc::clone(&self.id))
+    }
+
+    fn cached(&self) -> Option<PathBuf> {
+        self.resolver.cached(&self.id)
+    }
+
+    fn discard(&self) {
+        self.resolver.discard(&self.id);
+    }
+
+    /// Hands the complete download to the resolver.
+    fn keeper(&self) -> http::OnComplete {
+        let (id, resolver) = (Arc::clone(&self.id), Arc::clone(&self.resolver));
+        Box::new(move |bytes| resolver.store(&id, &bytes))
     }
 }
 

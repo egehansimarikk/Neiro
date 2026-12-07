@@ -1,5 +1,5 @@
-//! Artwork downloads: fetched and decoded on the I/O runtime, kept in memory (M4 adds the disk
-//! cache), handed to the UI thread through the message channel.
+//! Artwork: read from the disk cache or downloaded, decoded on the I/O runtime, kept in memory,
+//! and handed to the UI thread through the message channel.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,7 +11,10 @@ use crossbeam::channel::Sender;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tokio::{runtime::Handle, sync::Semaphore};
 
-use crate::ui::artwork::Artwork;
+use crate::{
+    storage::{Cache, CacheKind},
+    ui::artwork::Artwork,
+};
 
 use super::Msg;
 
@@ -32,6 +35,7 @@ pub(super) struct Covers {
     runtime: Handle,
     tx: Sender<Msg>,
     permits: Arc<Semaphore>,
+    disk: Option<Cache>,
     cache: HashMap<String, (Artwork, Image)>,
     /// In flight, or failed (not retried until the cache is cleared).
     requested: HashSet<String>,
@@ -49,7 +53,27 @@ fn decode(bytes: &[u8]) -> Option<Artwork> {
     ))
 }
 
-async fn fetch(http: reqwest::Client, url: String) -> Option<Artwork> {
+/// The cached picture; a broken file is dropped.
+async fn from_disk(disk: Cache, url: String) -> Option<Artwork> {
+    tokio::task::spawn_blocking(move || {
+        let (bytes, _) = disk.read(CacheKind::Covers, &url)?;
+        let art = decode(&bytes);
+        if art.is_none() {
+            disk.remove(CacheKind::Covers, &url);
+        }
+        art
+    })
+    .await
+    .ok()?
+}
+
+async fn fetch(http: reqwest::Client, disk: Option<Cache>, url: String) -> Option<Artwork> {
+    if let Some(disk) = &disk
+        && let Some(art) = from_disk(disk.clone(), url.clone()).await
+    {
+        return Some(art);
+    }
+    let key = url.clone();
     let response = http.get(url).send().await.ok()?.error_for_status().ok()?;
     if response
         .content_length()
@@ -61,13 +85,25 @@ async fn fetch(http: reqwest::Client, url: String) -> Option<Artwork> {
     if bytes.len() > MAX_BYTES {
         return None;
     }
-    tokio::task::spawn_blocking(move || decode(&bytes))
-        .await
-        .ok()?
+    tokio::task::spawn_blocking(move || {
+        let art = decode(&bytes)?;
+        if let Some(disk) = disk
+            && let Err(err) = disk.write(CacheKind::Covers, &key, &bytes)
+        {
+            tracing::debug!(%err, "could not cache the picture");
+        }
+        Some(art)
+    })
+    .await
+    .ok()?
 }
 
 impl Covers {
-    pub fn new(runtime: Handle, tx: Sender<Msg>) -> Result<Self, reqwest::Error> {
+    pub fn new(
+        runtime: Handle,
+        tx: Sender<Msg>,
+        disk: Option<Cache>,
+    ) -> Result<Self, reqwest::Error> {
         let http = reqwest::Client::builder()
             .user_agent(concat!("neiro/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(20))
@@ -77,6 +113,7 @@ impl Covers {
             runtime,
             tx,
             permits: Arc::new(Semaphore::new(PARALLEL)),
+            disk,
             cache: HashMap::new(),
             requested: HashSet::new(),
         })
@@ -90,15 +127,21 @@ impl Covers {
         if url.starts_with("https://") && self.requested.insert(url.to_owned()) {
             let (http, tx, url) = (self.http.clone(), self.tx.clone(), url.to_owned());
             let permits = Arc::clone(&self.permits);
+            let disk = self.disk.clone();
             self.runtime.spawn(async move {
                 // The semaphore is never closed.
                 let _permit = permits.acquire_owned().await;
-                let art = fetch(http, url.clone()).await;
+                let art = fetch(http, disk, url.clone()).await;
                 // The UI is gone if this fails.
                 let _ = tx.send(Msg::Cover { url, art });
             });
         }
         Image::default()
+    }
+
+    /// Let failed downloads be tried again.
+    pub fn forget_requests(&mut self) {
+        self.requested.clear();
     }
 
     pub fn artwork(&self, url: &str) -> Option<&Artwork> {

@@ -1,5 +1,5 @@
-import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon } from "@material";
-import { AppState, PlayerState, AppIcons } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton } from "@material";
+import { AppState, PlayerState, UpdateState, AppIcons } from "../state.slint";
 import { SectionHeader } from "../components/shelf.slint";
 import { LevelSlider } from "../components/eq_slider.slint";
 import { EqPanel } from "../components/eq_panel.slint";
@@ -189,6 +189,7 @@ export component AudioSettingsView {
 
                     VerticalLayout {
                         alignment: center;
+                        horizontal-stretch: 0;
                         Switch {
                             checked <=> AppState.dynamic-color;
                             checked_state_changed(on) => { AppState.dynamic-color-changed(on); }
@@ -206,6 +207,56 @@ export component AudioSettingsView {
                             items: [{ text: @tr("System") }, { text: "English" }, { text: "Türkçe" }];
                             current_index <=> AppState.language;
                             index_changed(i) => { AppState.language-changed(i); }
+                        }
+                    }
+                }
+            }
+
+            SettingsCard {
+                MaterialText {
+                    text: @tr("Storage & updates");
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
+                if AppState.cache-mb >= 0: SettingRow {
+                    icon: AppIcons.album;
+                    title: @tr("Cache");
+                    subtitle: @tr("{} MB of artwork, audio and pages", AppState.cache-mb);
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TextButton {
+                            text: @tr("Clear");
+                            clicked => { AppState.clear-cache(); }
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.restart;
+                    title: @tr("Neiro {}", UpdateState.current-version);
+                    subtitle: UpdateState.managed ? @tr("Updates are managed by your package manager")
+                        : UpdateState.installed ? @tr("Restart to use version {}.", UpdateState.version)
+                        : UpdateState.available ? @tr("Version {} is available", UpdateState.version)
+                        : @tr("New releases are looked for once a day");
+
+                    if UpdateState.available: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TonalButton {
+                            text: @tr("Update");
+                            clicked => { UpdateState.show(); }
+                        }
+                    }
+
+                    if UpdateState.installed: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TonalButton {
+                            text: @tr("Restart");
+                            clicked => { UpdateState.restart(); }
                         }
                     }
                 }

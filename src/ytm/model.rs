@@ -1,7 +1,10 @@
-//! Plain data returned by the YouTube Music backend. No JSON, no UI types.
+//! Plain data returned by the YouTube Music backend. No wire format, no UI types; the
+//! serialization derives are for the metadata cache.
+
+use serde::{Deserialize, Serialize};
 
 /// A playable track (a "song" or a music video).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Song {
     pub video_id: String,
     pub title: String,
@@ -16,7 +19,7 @@ pub struct Song {
     pub explicit: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CardKind {
     Album,
     Playlist,
@@ -24,7 +27,7 @@ pub enum CardKind {
 }
 
 /// A tile that opens a page (album, playlist, artist).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Card {
     /// A browse id (`MPRE…`, `VL…`, `UC…`), or `RD:<playlist id>` for a mix that can only be
     /// played, or `TV:<browse id>` for something that needs the account to be read.
@@ -35,14 +38,14 @@ pub struct Card {
     pub kind: CardKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     Song(Song),
     Card(Card),
 }
 
 /// A titled row of a feed or page.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {
     pub title: String,
     /// Small line above the title ("Start radio from a song").
@@ -51,7 +54,7 @@ pub struct Shelf {
 }
 
 /// How to ask for the next part of a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Continuation {
     /// `continuationCommand.token`, sent in the request body.
     Token(String),
@@ -59,14 +62,14 @@ pub enum Continuation {
     Legacy(String),
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Feed {
     pub shelves: Vec<Shelf>,
     pub continuation: Option<Continuation>,
 }
 
 /// An album, playlist or artist page.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     pub title: String,
     pub subtitle: String,
@@ -87,14 +90,14 @@ pub struct Radio {
     pub continuation: Option<Continuation>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricLine {
     /// `None` for plain (unsynced) lyrics.
     pub start_ms: Option<u32>,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lyrics {
     pub lines: Vec<LyricLine>,
     /// Attribution given by YouTube Music ("Source: …").

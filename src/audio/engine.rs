@@ -441,7 +441,17 @@ impl Mixer {
         let write = self.shared.write_pos.load(Ordering::Relaxed);
         self.shared.read_pos.store(write, Ordering::Release);
         self.shared.discard_until.store(write, Ordering::Release);
-        match output::open(&self.host, self.device.as_deref(), &self.shared) {
+        let opened = output::open(&self.host, self.device.as_deref(), &self.shared).or_else(
+            // A saved or selected device that is unplugged must not mean silence.
+            |err| match self.device {
+                Some(_) => {
+                    tracing::warn!(%err, "using the default output instead");
+                    output::open(&self.host, None, &self.shared)
+                }
+                None => Err(err),
+            },
+        );
+        match opened {
             Ok((out, producer)) => {
                 let rate_changed = out.rate != self.rate;
                 self.rate = out.rate;

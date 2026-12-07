@@ -51,6 +51,21 @@ impl AppPaths {
         self.cache_dir.join("player")
     }
 
+    /// Settings database.
+    pub fn database_file(&self) -> PathBuf {
+        self.config_dir.join("neiro.redb")
+    }
+
+    /// Index of the artwork, audio and metadata caches kept beside it.
+    pub fn cache_index_file(&self) -> PathBuf {
+        self.cache_dir.join("cache.redb")
+    }
+
+    /// Downloaded updates, until they are installed.
+    pub fn updates_dir(&self) -> PathBuf {
+        self.cache_dir.join("updates")
+    }
+
     /// Create both directories if they do not exist yet.
     pub fn ensure_dirs(&self) -> Result<(), Error> {
         create_dir(&self.config_dir)?;

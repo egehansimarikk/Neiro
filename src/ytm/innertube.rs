@@ -52,6 +52,13 @@ impl InnerTube {
         }
     }
 
+    pub fn locale(&self) -> Locale {
+        self.locale
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn set_locale(&self, locale: Locale) {
         *self.locale.lock().unwrap_or_else(PoisonError::into_inner) = locale;
     }

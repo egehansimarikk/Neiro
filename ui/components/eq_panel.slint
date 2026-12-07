@@ -75,6 +75,41 @@ export component EqPanel {
             }
         }
 
+        // Imported headphone corrections.
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            TextButton {
+                text: @tr("Import AutoEQ…");
+                clicked => { EqState.import-profile(@tr("Choose an AutoEQ ParametricEQ.txt file")); }
+            }
+
+            if EqState.profile >= 0: TextButton {
+                text: @tr("Remove profile");
+                clicked => { EqState.remove-profile(EqState.profile); }
+            }
+        }
+
+        if EqState.profiles.length > 0: ScrollView {
+            height: 40px;
+            vertical_scrollbar_policy: always_off;
+            content_width: profile-chips.preferred-width;
+            content_height: self.visible_height;
+
+            profile-chips := HorizontalLayout {
+                spacing: 8px;
+                height: 32px;
+                alignment: start;
+
+                for name[i] in EqState.profiles: Chip {
+                    text: name;
+                    selected: EqState.profile == i;
+                    clicked => { EqState.select-profile(i); }
+                }
+            }
+        }
+
         HorizontalLayout {
             spacing: 12px;
 
@@ -153,14 +188,16 @@ export component EqPanel {
                     label: band.label;
                     minimum: EqState.min-gain;
                     maximum: EqState.max-gain;
-                    enabled: EqState.enabled;
+                    enabled: EqState.enabled && EqState.profile < 0;
                     edited(v) => { EqState.set-band(i, v); }
                 }
             }
         }
 
         MaterialText {
-            text: @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB.");
+            text: EqState.profile >= 0
+                ? @tr("An imported profile is active. Choose a preset to use the sliders.")
+                : @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB.");
             style: MaterialTypography.body_small;
             color: MaterialPalette.on_surface_variant;
             wrap: word-wrap;

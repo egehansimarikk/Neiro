@@ -1,0 +1,35 @@
+# Maintainer: egehansimarikk <egehansimarikk@users.noreply.github.com>
+# Builds the checked-out source (used by the release workflow): `cd packaging/arch && makepkg`.
+# The package must be called `neiro`: the self-updater only updates packages of that name.
+pkgname=neiro
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native YouTube Music client for the Linux desktop'
+arch=('x86_64')
+url='https://github.com/egehansimarikk/Neiro'
+license=('GPL-3.0-only')
+depends=(
+    'gcc-libs' 'glibc' 'alsa-lib' 'pipewire' 'fontconfig' 'freetype2'
+    # Loaded at run time by the windowing and rendering libraries.
+    'libglvnd' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcursor' 'libxi' 'libxrandr'
+    # The updater and the sign-in dialog.
+    'polkit' 'xdg-utils'
+)
+makedepends=('rust' 'clang' 'pkgconf')
+# makepkg's LTO flags break the C parts (QuickJS, aws-lc) at link time.
+options=('!lto' '!debug')
+source=()
+
+build() {
+    cd "$startdir/../.."
+    cargo build --release --locked
+}
+
+package() {
+    cd "$startdir/../.."
+    local app_id=io.github.egehansimarikk.neiro
+    install -Dm755 target/release/neiro "$pkgdir/usr/bin/neiro"
+    install -Dm644 "packaging/$app_id.desktop" "$pkgdir/usr/share/applications/$app_id.desktop"
+    install -Dm644 "packaging/$app_id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/neiro/LICENSE"
+}

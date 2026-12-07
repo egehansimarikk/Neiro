@@ -1,7 +1,7 @@
 //! The play queue, the audio engine and everything about the current track: transport, radio,
 //! lyrics, artwork theming.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -11,7 +11,7 @@ use crate::{
         TrackInfo,
         eq::{BAND_COUNT, BAND_LABELS, EqSettings, Preset},
     },
-    player::PlayQueue,
+    player::{PlayQueue, RepeatMode},
     ui::{self, AppWindow, EqBand, EqState, LyricLine, LyricsState, NoticeKind, PlayerState},
     ytm::{
         YtMusic,
@@ -42,6 +42,18 @@ impl Resolve for Resolver {
     fn resolve(&self, id: Arc<str>) -> ResolveFuture {
         let yt = Arc::clone(&self.0);
         Box::pin(async move { yt.stream_url(&id).await.map_err(|e| e.to_string()) })
+    }
+
+    fn cached(&self, id: &str) -> Option<PathBuf> {
+        self.0.cached_audio(id)
+    }
+
+    fn store(&self, id: &str, bytes: &[u8]) {
+        self.0.store_audio(id, bytes);
+    }
+
+    fn discard(&self, id: &str) {
+        self.0.discard_audio(id);
     }
 }
 
@@ -78,6 +90,28 @@ pub(super) struct Playback {
 }
 
 impl Playback {
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn is_ended(&self) -> bool {
+        self.ended
+    }
+
+    pub fn position(&self) -> f64 {
+        self.position
+    }
+
+    /// The chosen output device; `None` follows the system default.
+    pub fn device(&self) -> Option<&str> {
+        self.device.as_deref()
+    }
+
+    pub fn restore_device(&mut self, id: String) {
+        self.engine.select_device(Some(id.clone()));
+        self.device = Some(id);
+    }
+
     pub fn new(engine: Engine, volume: f32, seed: u64) -> Self {
         Self {
             queue: PlayQueue::new(seed),
@@ -120,7 +154,7 @@ impl Controller {
         }
     }
 
-    fn current_index(&self) -> Option<usize> {
+    pub(super) fn current_index(&self) -> Option<usize> {
         self.player.queue.current().copied()
     }
 
@@ -134,7 +168,7 @@ impl Controller {
             .and_then(|t| self.player.infos.get(&t))
     }
 
-    fn duration_of(&self, index: usize) -> f64 {
+    pub(super) fn duration_of(&self, index: usize) -> f64 {
         let stated = match self.tracks.get(index) {
             Some(Entry::Song(s)) => s.duration_secs.map(f64::from),
             Some(Entry::External(e)) => e.duration,
@@ -295,16 +329,29 @@ impl Controller {
     pub(super) fn refresh_eq(&self, window: &AppWindow) {
         let eq = window.global::<EqState>();
         let settings = &self.player.eq;
+        // An imported profile has its own filters: the sliders rest at zero meanwhile.
+        let profile = settings.profile.as_ref();
         let bands: Vec<EqBand> = (0..BAND_COUNT)
             .map(|i| EqBand {
                 label: BAND_LABELS[i].into(),
-                gain: settings.gains_db[i],
+                gain: profile.map_or(settings.gains_db[i], |_| 0.0),
             })
             .collect();
         eq.set_bands(ModelRc::new(VecModel::from(bands)));
         eq.set_response_path(response_path(settings).into());
         eq.set_preamp(settings.preamp_db);
-        eq.set_preset(settings.preset.map_or(Preset::ALL.len(), Preset::index) as i32);
+        eq.set_preset(match (profile, settings.preset) {
+            (Some(_), _) => -1,
+            (None, preset) => preset.map_or(Preset::ALL.len(), Preset::index) as i32,
+        });
+        let names: Vec<SharedString> = self
+            .profiles
+            .iter()
+            .map(|p| p.name.as_str().into())
+            .collect();
+        eq.set_profiles(ModelRc::new(VecModel::from(names)));
+        let selected = profile.and_then(|a| self.profiles.iter().position(|p| p.name == a.name));
+        eq.set_profile(selected.map_or(-1, |i| i as i32));
         if eq.get_enabled() != settings.enabled {
             eq.set_enabled(settings.enabled);
         }
@@ -737,6 +784,7 @@ impl Controller {
             self.player.engine.seek(seconds);
             self.player.position = seconds;
         }
+        self.mpris.seeked(seconds);
         if let Some(w) = self.window() {
             self.refresh_position(&w);
         }
@@ -756,7 +804,10 @@ impl Controller {
     }
 
     pub(super) fn cycle_repeat(&mut self) {
-        let mode = self.player.queue.repeat().next();
+        self.set_repeat(self.player.queue.repeat().next());
+    }
+
+    pub(super) fn set_repeat(&mut self, mode: RepeatMode) {
         self.player.queue.set_repeat(mode);
         self.send_next();
         if let Some(w) = self.window() {

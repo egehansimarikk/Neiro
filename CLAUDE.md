@@ -62,7 +62,9 @@ src/
   app/             UI controller (UI thread only): mod.rs (messages, tick, callbacks), playback.rs
                    (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
                    library), account.rs (sign-in, likes), models.rs (tracks, Slint models),
-                   covers.rs (artwork download + decode)
+                   covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
+                   system.rs (MPRIS state and commands, cache size), profiles.rs (AutoEQ import),
+                   update.rs (update check and dialog)
   ui/              Slint glue: generated bindings, theme engine, artwork sampling
   player/          playback queue (order, shuffle, repeat, peek-next) — pure logic, no I/O
   audio/           engine.rs   Engine handle (UI) + mixer thread: gapless, crossfade, seek, devices
@@ -74,15 +76,19 @@ src/
                    dsp.rs      seqlock coefficient set, biquad chain, preamp, ramps, soft clip
                    output.rs   cpal device list/open + the real-time callback
                    timeline.rs read position → (track, position) mapping for the UI
-                   eq.rs       EQ model + presets; test_synth.rs generated tones for tests only
+                   eq.rs       EQ model, presets, imported profiles
+                   autoeq.rs   ParametricEQ.txt / FixedBandEQ.txt parser
+                   test_synth.rs generated tones for tests only
   ytm/             api.rs      YtMusic facade used by app/
                    clients.rs  every InnerTube client profile and the OAuth client (one place)
                    innertube.rs transport, visitor id, bearer auth, retry on 401
                    auth.rs     OAuth2 device flow, refresh, sign-out
                    model.rs, parse.rs (WEB_REMIX), tv.rs (TV tiles), json.rs
                    stream.rs   stream URL resolver; solver.rs + solver_js/ sig / n solver (QuickJS)
-  linux/           M4: MPRIS2, desktop integration, install-type detection + self-updater
-  storage/         XDG paths, OAuth token file; M4: redb settings + LRU caches
+  linux/           mpris.rs (MPRIS2), portal.rs (file chooser), install.rs (install-type
+                   detection), update.rs (release check, download, verify, install)
+  storage/         paths.rs (XDG), token.rs (OAuth file), db.rs (redb settings + writer thread),
+                   cache.rs (size-bounded LRU: covers, audio, metadata)
 ui/
   main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
   state.slint      shared structs + globals (AppState, PlayerState, EqState)
@@ -92,8 +98,8 @@ ui/
   icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
   vendor/material-1.1.0/   official Slint Material 3 library (MIT) — never edit; upgrade by replacing
 translations/tr/LC_MESSAGES/neiro.po   Turkish catalogue (bundled at compile time)
-packaging/         M4: .desktop file, SVG icon, PKGBUILD, tarball layout
-.github/workflows/ M4: release CI
+packaging/         .desktop file, SVG icon, arch/PKGBUILD, build-packages.sh (deb, rpm, tar.gz)
+.github/workflows/ release CI
 ```
 
 Module dependencies point one way: `app → ui, player, audio, ytm, linux, storage`.
@@ -111,6 +117,7 @@ types from the domain modules.
 | cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only (see constraint 3) |
 | `neiro-solver` (one per solve, big stack) | the QuickJS runtime running the player script | result back to tokio |
 | short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
+| `neiro-store` | writing settings to the database | fed snapshots by the UI over a channel; joined on exit |
 
 ## UI rules
 
@@ -170,6 +177,10 @@ types from the domain modules.
 | Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made Opus/WebM, AAC/M4A, Ogg Opus |
 | Test audio | `Source::Synth` (generated tones, `audio/test_synth.rs`) exists only under `cfg(test)`. The app plays `Source::Remote` (video id, URL resolved on the track thread), `Url` and `File`. | engine tests without network or media files |
 | Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
+| Caches (M4) | `cache.redb` indexes one file per entry under `covers/` (200 MiB), `audio/` (1 GiB) and `metadata/` (32 MiB), least recently used evicted first. Metadata = Home (1 h), Explore and pages (6 h), lyrics (30 d), keyed by language; an expired answer still serves when the request fails. **Account data is never cached.** A stream is cached only once downloaded completely. | replay and startup without the network; no personal data left behind after sign-out |
+| One instance holds storage (M4) | A second Neiro cannot lock the databases: it runs without saved settings, cache or update checks. | redb takes an exclusive lock |
+| MPRIS name (M4) | Ask whether `org.mpris.MediaPlayer2.neiro` is owned before claiming it; else use `.instance<pid>`. | zbus requests names with "replace existing", so a second instance silently stole the first one's media keys |
+| EQ profiles (M4) | An AutoEQ parametric file (≤10 filters) replaces the ten fixed bands while active; its gains are not fitted to the sliders, which are disabled meanwhile. The file is picked with the XDG desktop portal (over the zbus that MPRIS brings). | exact correction; no file-dialog dependency |
 | Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
 | Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
@@ -207,9 +218,10 @@ types from the domain modules.
 
 ## Packaging & self-updater (M4)
 
-**Release CI** (`.github/workflows/release.yml`, triggered by a `v*` tag) builds x86_64 and publishes
-four assets on a GitHub Release of `github.com/egehansimarikk/Neiro`. Asset names are fixed, because
-the updater matches on them:
+**Release CI** (`.github/workflows/release.yml`, triggered by a `v*` tag matching the version in
+`Cargo.toml`) builds x86_64 and publishes four packages plus a `SHA256SUMS` file (for people
+downloading by hand; the updater uses the API's `digest`) on a GitHub Release of
+`github.com/egehansimarikk/Neiro`. Package names are fixed, because the updater matches on them:
 
 | Format | Asset name | Built with | Targets |
 |---|---|---|---|
@@ -221,8 +233,10 @@ the updater matches on them:
 - Packages install `/usr/bin/neiro`, `/usr/share/applications/io.github.egehansimarikk.neiro.desktop`
   and `/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg`. Declare runtime
   deps: PipeWire client library, `polkit` (for `pkexec`) and `xdg-utils` (for `xdg-open`).
-- Build `.deb` / `.rpm` / `.tar.gz` on the oldest supported Ubuntu runner so the glibc requirement stays
-  low. CI needs `libpipewire-0.3-dev` + `libclang` (see Audio output).
+- Build `.deb` / `.rpm` / `.tar.gz` (`packaging/build-packages.sh`) on **`ubuntu-24.04`**, so the
+  glibc requirement stays low (2.39). Not 22.04: it ships PipeWire 0.3.48 and `cpal`'s bindings do not
+  compile below 0.3.53 (verified 2026-12). CI needs `libpipewire-0.3-dev` + `libclang` (see Audio
+  output).
 - Licence metadata in every package: `GPL-3.0-only`; ship `LICENSE` in the tarball and as
   `/usr/share/licenses/neiro/LICENSE`.
 
@@ -259,8 +273,16 @@ package manager". If no package manager owns it → portable `.tar.gz`.
     `pkexec /usr/bin/install -m 0755 <staged> <exe>`.
 - `pkexec` exit 126 = the user dismissed the dialog (back to the dialog, no error). Exit 127 = not
   authorised or no Polkit agent: show the error and the exact command to run manually.
-- On success, offer a one-click **Restart**: spawn `current_exe()` (the new binary at the same path)
-  with the same args, then quit the event loop. Delete the downloaded files after a successful install.
+- `pkexec` is run with `--disable-internal-agent`: with no desktop agent it must fail (127), not
+  prompt on a terminal.
+- On success, offer a one-click **Restart**: quit the event loop, close everything, then `main` spawns
+  the binary's path (captured at startup) with the same args, so the new process finds the database
+  lock and bus name free. Delete the downloaded files after a successful install.
+- A release found by a check is remembered, so "Later" can be undone from Settings without another
+  request. There is deliberately no "check now" button (one automatic check per start and day).
+- **Known limit:** the checksum comes over the same TLS connection as the release, so it catches
+  corrupted downloads, not someone who can intercept that connection (e.g. a TLS-inspecting proxy
+  whose root the system trusts). Releases are not signed.
 
 ## Dependency pins
 
@@ -274,10 +296,10 @@ features + `isomp4`, `aac`, `mp3`), `opus-decoder` 0.1.1, `cpal` 0.18.2 (`pipewi
 Note: reqwest's `rustls` feature uses the `aws-lc-rs` crypto provider, which compiles C (aws-lc)
 with the system C compiler. Accepted as part of the planned `reqwest (rustls)` choice.
 
-Planned, versions verified on crates.io 2026-12: `mpris-server` 0.11.0 (`tokio`), `redb` 5.0.1.
-Planned for M4, versions **not yet verified** (check crates.io when adding): `semver`, `sha2`,
-`flate2` (default pure-Rust `miniz_oxide` backend), `tar`. CI-only tools (not crate deps):
-`cargo-deb`, `cargo-generate-rpm`.
+M4: `mpris-server` 0.11.0 (`tokio`; brings zbus 6), `futures-util` 0.3 (signal streams), `redb` 5.0.1,
+`semver` 1, `sha2` 0.11, `flate2` 1.1 (default pure-Rust `miniz_oxide` backend), `tar` 0.4 (no default
+features); `tokio` also has `fs`, `io-util`. CI-only tools (not crate deps): `cargo-deb`,
+`cargo-generate-rpm`.
 Add a dependency only in the milestone that uses it. Prefer pure-Rust crates; ask before adding
 anything that links a C library not listed here.
 
@@ -321,7 +343,9 @@ Milestones are only "done" when all of the above pass and nothing is stubbed.
       Flow login dialog + bearer auth + token refresh (see Authentication), split-client stream
       URLs, rquickjs solver with cache; mock catalogue removed. Owner verified playback, sign-in,
       library and likes live (2026-12-07).
-- [ ] **M4 Linux polish + distribution** — MPRIS2, redb settings/EQ, LRU covers cache, audio
+- [x] **M4 Linux polish + distribution** — MPRIS2, redb settings/EQ, LRU covers cache, audio
       cache on disk, desktop entry + SVG icon, AutoEQ import, release CI for deb/rpm/pkg.tar.zst/tar.gz,
       install-type detection, GitHub self-updater with `pkexec` install + restart
-      (see Packaging & self-updater).
+      (see Packaging & self-updater). Marked complete by the owner (2026-12-07). **Not yet exercised:**
+      the release workflow and its packages (first `v*` tag), an in-app update, the AutoEQ file
+      picker, audio replay from cache with live tracks, and the desktop's media widget / media keys.

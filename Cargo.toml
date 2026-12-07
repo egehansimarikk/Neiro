@@ -32,7 +32,7 @@ biquad = "0.6.0"
 rubato = "5.1.0"
 audioadapter-buffers = "5.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "form", "query", "gzip"] }
-tokio = { version = "1.54", features = ["rt-multi-thread", "net", "time", "sync", "process"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "net", "time", "sync", "process", "fs", "io-util"] }
 
 # YouTube Music (M3): InnerTube JSON, the signature solver's JS engine, and cover decoding.
 serde = { version = "1.0", features = ["derive"] }
@@ -40,10 +40,61 @@ serde_json = "1.0"
 rquickjs = "0.15.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
+# Linux integration and storage (M4): MPRIS2 (zbus, also used for the file-chooser portal),
+# settings / cache index, and the self-updater (versions, checksums, tarball).
+mpris-server = { version = "0.11.0", features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false }
+redb = "5.0.1"
+semver = "1.0"
+sha2 = "0.11"
+flate2 = "1.1"
+tar = { version = "0.4", default-features = false }
+
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Package metadata, read by packaging/build-packages.sh. `$auto` finds the linked libraries; the
+# others are loaded at run time (windowing, rendering) or run (pkexec, xdg-open).
+[package.metadata.deb]
+maintainer = "egehansimarikk <egehansimarikk@users.noreply.github.com>"
+copyright = "egehansimarikk"
+license-file = ["LICENSE", "0"]
+section = "sound"
+priority = "optional"
+revision = ""
+depends = "$auto, libgl1, libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, pkexec | policykit-1, xdg-utils"
+assets = [
+    ["target/release/neiro", "usr/bin/", "755"],
+    ["packaging/io.github.egehansimarikk.neiro.desktop", "usr/share/applications/", "644"],
+    ["packaging/io.github.egehansimarikk.neiro.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["LICENSE", "usr/share/licenses/neiro/", "644"],
+]
+
+[package.metadata.generate-rpm]
+release = "1"
+assets = [
+    { source = "target/release/neiro", dest = "/usr/bin/neiro", mode = "755" },
+    { source = "packaging/io.github.egehansimarikk.neiro.desktop", dest = "/usr/share/applications/io.github.egehansimarikk.neiro.desktop", mode = "644" },
+    { source = "packaging/io.github.egehansimarikk.neiro.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/neiro/LICENSE", mode = "644" },
+]
+
+# Library names differ between Fedora and openSUSE; sonames do not.
+[package.metadata.generate-rpm.requires]
+polkit = "*"
+xdg-utils = "*"
+"libGL.so.1()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libXrandr.so.2()(64bit)" = "*"
 
 [dev-dependencies]
 tokio = { version = "1.54", features = ["macros"] }

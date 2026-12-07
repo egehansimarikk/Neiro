@@ -74,22 +74,49 @@ pub fn open(
             &ctx.client,
             &ctx.runtime,
             url.clone(),
+            None,
             abort,
         )?),
         Source::Remote(remote) => {
+            if let Some(path) = remote.cached() {
+                let cached = File::open(&path)
+                    .map_err(|source| Error::OpenFile { path, source })
+                    .and_then(|file| probe(Box::new(file), &Hint::new(), ctx.out_rate));
+                match cached {
+                    Ok(decoded) => return Ok(decoded),
+                    Err(err) => {
+                        tracing::warn!(%err, "unreadable cached stream; downloading it again");
+                        remote.discard();
+                    }
+                }
+            }
             let url = resolve(remote, ctx, abort.as_ref())?;
-            Box::new(HttpSource::open(&ctx.client, &ctx.runtime, url, abort)?)
+            Box::new(HttpSource::open(
+                &ctx.client,
+                &ctx.runtime,
+                url,
+                Some(remote.keeper()),
+                abort,
+            )?)
         }
     };
+    probe(media, &hint, ctx.out_rate)
+}
+
+fn probe(
+    media: Box<dyn MediaSource>,
+    hint: &Hint,
+    out_rate: u32,
+) -> Result<Box<dyn PcmSource>, Error> {
     let byte_len = media.byte_len();
     let mss = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
     let format = symphonia::default::get_probe().probe(
-        &hint,
+        hint,
         mss,
         FormatOptions::default(),
         MetadataOptions::default(),
     )?;
-    Ok(Box::new(Decoded::new(format, byte_len, ctx.out_rate)?))
+    Ok(Box::new(Decoded::new(format, byte_len, out_rate)?))
 }
 
 /// Run the resolver on the I/O runtime and wait for it here, giving up if `abort` says so.

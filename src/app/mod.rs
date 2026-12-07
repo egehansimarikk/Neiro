@@ -8,10 +8,15 @@ mod content;
 mod covers;
 mod models;
 mod playback;
+mod profiles;
+mod settings;
+mod system;
+mod update;
 
 use std::{
     cell::RefCell,
     collections::HashSet,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -25,12 +30,17 @@ use tokio::runtime::Handle;
 use crate::{
     audio::{
         Engine, Source,
-        eq::{MAX_GAIN_DB, MIN_GAIN_DB, Preset},
+        eq::{MAX_GAIN_DB, MIN_GAIN_DB, Preset, Profile},
     },
-    storage::{AppPaths, TokenStore},
+    linux::{
+        install::InstallKind,
+        mpris::{self, Mpris},
+        update::{Outcome, Release},
+    },
+    storage::{AppPaths, Cache, Store, TokenStore, Writer},
     ui::{
         AppState, AppWindow, AuthState, EqState, NoticeKind, Page, PlayerState, SearchFilter,
-        artwork::Artwork, theme::ThemeEngine,
+        UpdateState, artwork::Artwork, theme::ThemeEngine,
     },
     ytm::{
         self, Library, Locale, YtMusic,
@@ -45,11 +55,12 @@ use self::{
     covers::Covers,
     models::{Bound, External, Tracks},
     playback::Playback,
+    settings::Settings,
+    update::{UpdateFailure, UpdateFlow},
 };
 
 /// UI refresh rate for position, events and answers from the network.
 const TICK: Duration = Duration::from_millis(100);
-const DEFAULT_VOLUME: f32 = 0.7;
 /// How long an error message stays on screen.
 const NOTICE_TIME: Duration = Duration::from_secs(6);
 /// Settings → Language: 0 = system, 1 = English, 2 = Türkçe.
@@ -109,6 +120,16 @@ enum Msg {
         result: Result<(), SignInFailure>,
     },
     SignedOut,
+    /// Something the media controls asked for.
+    Media(mpris::Command),
+    ImportDone(Option<Profile>),
+    CacheSize(u64),
+    /// Show a notice.
+    Failed(NoticeKind, String),
+    UpdateChecked(InstallKind, Option<Release>, bool),
+    UpdateProgress(f32),
+    UpdateInstalling,
+    UpdateDone(Result<Outcome, UpdateFailure>),
 }
 
 struct Controller {
@@ -127,12 +148,35 @@ struct Controller {
     liked: HashSet<String>,
     theme: ThemeEngine,
     dynamic_color: bool,
+    /// The settings as last handed to the storage thread.
+    saved: Settings,
+    writer: Option<Writer<Settings>>,
+    cache: Option<Cache>,
+    mpris: Mpris,
+    /// Imported EQ profiles.
+    profiles: Vec<Profile>,
+    importing: bool,
+    update: UpdateFlow,
     notice_until: Option<Instant>,
     started: Instant,
 }
 
-/// `open` are files / URLs from the command line: they are queued and start playing.
-pub fn run(open: Vec<Source>, paths: &AppPaths) -> anyhow::Result<()> {
+/// Storage that is missing (another Neiro holds it, or the disk is unwritable) only costs memory
+/// of settings and the cache; the app still runs.
+fn open_storage(paths: &AppPaths) -> (Option<Arc<Store>>, Option<Cache>) {
+    let store = Store::open(&paths.database_file())
+        .inspect_err(|err| tracing::warn!(?err, "settings will not be saved"))
+        .ok()
+        .map(Arc::new);
+    let cache = Cache::open(&paths.cache_index_file(), &paths.cache_dir)
+        .inspect_err(|err| tracing::warn!(?err, "running without a disk cache"))
+        .ok();
+    (store, cache)
+}
+
+/// `open` are files / URLs from the command line: they are queued and start playing. `exe` is the
+/// binary an update would replace. Returns whether to start it again (after an update).
+pub fn run(open: Vec<Source>, paths: &AppPaths, exe: Option<PathBuf>) -> anyhow::Result<bool> {
     // All network traffic runs here; the UI thread never waits on it.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -140,27 +184,49 @@ pub fn run(open: Vec<Source>, paths: &AppPaths) -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("could not start the I/O runtime")?;
+    let (store, cache) = open_storage(paths);
+    // Read before the event loop starts, so nothing is waiting on the disk.
+    let mut saved: Settings = store
+        .as_ref()
+        .and_then(|store| store.get(settings::KEY).ok().flatten())
+        .unwrap_or_default();
+    saved.sanitize();
+    let language = saved.language;
+
     let engine = Engine::start(runtime.handle().clone()).context("could not start audio")?;
     let yt = YtMusic::new(
         TokenStore::new(paths.oauth_file()),
         paths.player_cache_dir(),
-        locale_for(0),
+        locale_for(language),
+        cache.clone(),
     )
     .context("could not set up YouTube Music")?;
 
     let window = AppWindow::new().context("failed to create the main window")?;
     // Needs the platform (created with the first window) and must happen before the window is shown.
     slint::set_xdg_app_id(APP_ID).context("could not set the Wayland app id")?;
+    let writer = match &store {
+        Some(store) => Some(
+            Writer::start(Arc::clone(store), settings::KEY)
+                .context("could not start the storage thread")?,
+        ),
+        None => None,
+    };
     let controller = Rc::new(RefCell::new(Controller::new(
         &window,
         runtime.handle().clone(),
         engine,
         Arc::new(yt),
+        saved,
+        writer,
+        cache,
+        UpdateFlow::new(paths.updates_dir(), exe),
     )?));
 
     wire_callbacks(&window, &controller);
-    apply_language(0);
+    apply_language(language);
     controller.borrow_mut().start(&window, open);
+    controller.borrow().start_update_check(store);
 
     // Drive position, engine events and network answers. Kept alive until `run` returns.
     let ticker = Timer::default();
@@ -175,27 +241,43 @@ pub fn run(open: Vec<Source>, paths: &AppPaths) -> anyhow::Result<()> {
 
     window.run().context("the UI event loop failed")?;
 
+    let restart = {
+        let mut c = controller.borrow_mut();
+        c.shutdown();
+        c.update.restart
+    };
     // Release the callbacks' references so the engine shuts down before the I/O runtime.
     drop(ticker);
     drop(window);
     drop(controller);
-    drop(runtime);
-    Ok(())
+    // Do not wait for a download or a file dialog still in progress.
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    Ok(restart)
 }
 
 impl Controller {
+    #[allow(clippy::too_many_arguments)] // Constructed in one place, from parts built there.
     fn new(
         window: &AppWindow,
         runtime: Handle,
         engine: Engine,
         yt: Arc<YtMusic>,
+        saved: Settings,
+        writer: Option<Writer<Settings>>,
+        cache: Option<Cache>,
+        update: UpdateFlow,
     ) -> anyhow::Result<Self> {
         let (tx, rx) = channel::unbounded();
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
-        let covers = Covers::new(runtime.clone(), tx.clone())
+        let covers = Covers::new(runtime.clone(), tx.clone(), cache.clone())
             .context("could not set up artwork downloads")?;
+        let media = tx.clone();
+        let mpris = Mpris::start(&runtime, move |command| {
+            // The receiver only disappears when the app is closing.
+            let _ = media.send(Msg::Media(command));
+        });
         Ok(Self {
             window: window.as_weak(),
             runtime,
@@ -205,12 +287,19 @@ impl Controller {
             tracks: Tracks::default(),
             bound: Bound::default(),
             covers,
-            player: Playback::new(engine, DEFAULT_VOLUME, seed),
+            player: Playback::new(engine, saved.volume, seed),
             content: Content::default(),
             sign_in: SignIn::default(),
             liked: HashSet::new(),
             theme: ThemeEngine::new(window),
             dynamic_color: true,
+            saved,
+            writer,
+            cache,
+            mpris,
+            profiles: Vec::new(),
+            importing: false,
+            update,
             notice_until: None,
             started: Instant::now(),
         })
@@ -231,18 +320,13 @@ impl Controller {
 
     fn start(&mut self, window: &AppWindow, open: Vec<Source>) {
         self.theme.set_brand_now();
-
-        window
-            .global::<PlayerState>()
-            .set_volume(self.player.volume);
+        self.apply_settings(window);
         self.refresh_devices(window);
 
         let eq = window.global::<EqState>();
         eq.set_min_gain(MIN_GAIN_DB);
         eq.set_max_gain(MAX_GAIN_DB);
         self.refresh_eq(window);
-        self.player.engine.set_eq(&self.player.eq);
-        self.player.engine.set_volume(self.player.volume);
 
         self.restore_session();
         self.load_feed(FeedKind::Home);
@@ -274,6 +358,8 @@ impl Controller {
         self.tick_engine();
         self.tick_search();
         self.tick_sign_in();
+        self.sync_mpris();
+        self.save_settings();
         if self.notice_until.is_some_and(|t| t <= Instant::now()) {
             self.notice_until = None;
             if let Some(w) = self.window() {
@@ -310,6 +396,35 @@ impl Controller {
             Msg::DeviceCode { generation, code } => self.on_device_code(generation, &code),
             Msg::SignInDone { generation, result } => self.on_sign_in_done(generation, result),
             Msg::SignedOut => self.on_signed_out(),
+            Msg::Media(command) => self.on_media_command(command),
+            Msg::ImportDone(profile) => self.on_import_done(profile),
+            Msg::CacheSize(bytes) => self.on_cache_size(bytes),
+            Msg::Failed(kind, detail) => {
+                // A failed import is over; another may be started.
+                if matches!(
+                    kind,
+                    NoticeKind::ImportFormat | NoticeKind::ImportTooMany | NoticeKind::ImportFailed
+                ) {
+                    self.importing = false;
+                }
+                self.notice(kind, "", &detail);
+            }
+            Msg::UpdateChecked(kind, release, prompt) => {
+                self.on_update_checked(kind, release, prompt);
+            }
+            Msg::UpdateProgress(done) => self.on_update_progress(done),
+            Msg::UpdateInstalling => self.on_update_installing(),
+            Msg::UpdateDone(result) => self.on_update_done(result),
+        }
+    }
+
+    /// Write what has not been written yet, before the process ends.
+    fn shutdown(&mut self) {
+        self.save_settings();
+        // Joins the storage thread.
+        self.writer = None;
+        if let Some(cache) = &self.cache {
+            cache.flush();
         }
     }
 
@@ -409,6 +524,7 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     let player = window.global::<PlayerState>();
     let eq = window.global::<EqState>();
     let auth = window.global::<AuthState>();
+    let update = window.global::<UpdateState>();
 
     macro_rules! on {
         ($global:expr, $method:ident, |$c:ident $(, $arg:ident : $ty:ty)*| $body:block) => {{
@@ -452,6 +568,14 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(app, on_language_changed, |c, index: i32| {
         c.language_changed(index)
     });
+
+    on!(app, on_clear_cache, |c| { c.clear_cache() });
+
+    // Updates
+    on!(update, on_show, |c| { c.show_update() });
+    on!(update, on_install, |c| { c.install_update() });
+    on!(update, on_later, |c| { c.dismiss_update() });
+    on!(update, on_restart, |c| { c.restart_to_update() });
 
     // Account
     on!(auth, on_sign_in, |c| { c.sign_in() });
@@ -530,6 +654,15 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(eq, on_set_enabled, |c, enabled: bool| {
         c.player.eq.enabled = enabled;
         c.player.engine.set_eq(&c.player.eq);
+    });
+    on!(eq, on_import_profile, |c, title: SharedString| {
+        c.import_profile(title.into())
+    });
+    on!(eq, on_select_profile, |c, index: i32| {
+        c.select_profile(index)
+    });
+    on!(eq, on_remove_profile, |c, index: i32| {
+        c.remove_profile(index)
     });
 }
 

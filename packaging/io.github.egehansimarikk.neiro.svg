@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Neiro (音色, tone colour): a sound wave in five colours. Original artwork, GPL-3.0-only. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b1b4d"/>
+      <stop offset="1" stop-color="#120c24"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ground)"/>
+  <g stroke-width="22" stroke-linecap="round" fill="none">
+    <path d="M52 108V148" stroke="#ff7a90"/>
+    <path d="M90 78V178" stroke="#ffb26b"/>
+    <path d="M128 52V204" stroke="#f6e27a"/>
+    <path d="M166 88V168" stroke="#7ee0c0"/>
+    <path d="M204 112V144" stroke="#8ab4ff"/>
+  </g>
+</svg>

@@ -2,3 +2,8 @@
 *.mo
 .idea/
 .vscode/
+# Release packages and makepkg working files
+/dist
+/packaging/arch/pkg
+/packaging/arch/src
+*.pkg.tar.zst
