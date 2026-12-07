@@ -12,9 +12,8 @@ use tokio::{
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 
-/// The installed icon's name: the app id.
-const ICON_NAME: &str = "io.github.egehansimarikk.neiro";
-const ICON_SIDE: i32 = 64;
+/// The sizes the icon is drawn at; the host picks one.
+const ICON_SIDES: [i32; 2] = [32, 64];
 
 /// What happened in the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,13 +70,14 @@ impl ksni::Tray for Item {
         "Neiro".into()
     }
 
+    /// Empty on purpose: hosts prefer a name over the pixmap, and Plasma shows a "?" for a
+    /// name the icon theme lacks (`cargo run`, an unpacked tarball).
     fn icon_name(&self) -> String {
-        ICON_NAME.into()
+        String::new()
     }
 
-    /// For a copy whose icon is not installed.
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![pixmap(ICON_SIDE)]
+        ICON_SIDES.map(pixmap).into()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -89,8 +89,8 @@ impl ksni::Tray for Item {
                 .now_playing
                 .replace('&', "&amp;")
                 .replace('<', "&lt;"),
-            icon_name: ICON_NAME.into(),
-            icon_pixmap: Vec::new(),
+            icon_name: String::new(),
+            icon_pixmap: self.icon_pixmap(),
         }
     }
 
@@ -127,7 +127,8 @@ impl ksni::Tray for Item {
 
 /// The app's sound wave: five coloured bars on a dark rounded square (the SVG icon, 256 units).
 fn pixmap(side: i32) -> ksni::Icon {
-    const GROUND: [u8; 3] = [0x1f, 0x13, 0x38];
+    // The ground's gradient, from the top left corner to the bottom right one.
+    const GROUND: ([u8; 3], [u8; 3]) = ([0x2b, 0x1b, 0x4d], [0x12, 0x0c, 0x24]);
     const BARS: [(f32, f32, f32, [u8; 3]); 5] = [
         (52.0, 108.0, 148.0, [0xff, 0x7a, 0x90]),
         (90.0, 78.0, 178.0, [0xff, 0xb2, 0x6b]),
@@ -146,7 +147,11 @@ fn pixmap(side: i32) -> ksni::Icon {
             let (dx, dy) = ((x - 128.0).abs() - 64.0, (y - 128.0).abs() - 64.0);
             let outside = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - 56.0;
             let alpha = cover(outside);
-            let mut colour = GROUND.map(f32::from);
+            let t = ((x + y - 16.0) / 480.0).clamp(0.0, 1.0);
+            let mut colour: [f32; 3] = std::array::from_fn(|i| {
+                let (from, to) = (f32::from(GROUND.0[i]), f32::from(GROUND.1[i]));
+                from + (to - from) * t
+            });
             for (bar_x, top, bottom, bar) in BARS {
                 let near = (x - bar_x).hypot(y - y.clamp(top, bottom)) - 11.0;
                 let part = cover(near);
@@ -254,7 +259,23 @@ mod tests {
         assert_eq!(pixel(0, 0)[0], 0);
         // The tall middle bar's colour in the centre, the ground above its end.
         assert_eq!(pixel(16, 16), [255, 0xf6, 0xe2, 0x7a]);
-        assert_eq!(pixel(16, 3), [255, 0x1f, 0x13, 0x38]);
+        assert_eq!(pixel(16, 2), [255, 36, 23, 65]);
+    }
+
+    #[test]
+    fn shows_its_own_pixmaps_not_a_themed_icon() {
+        let item = Item {
+            menu: Menu::default(),
+            send: Arc::new(|_| {}),
+            offline: Arc::default(),
+        };
+        assert!(ksni::Tray::icon_name(&item).is_empty());
+        assert!(ksni::Tray::tool_tip(&item).icon_name.is_empty());
+        let sides: Vec<i32> = ksni::Tray::icon_pixmap(&item)
+            .iter()
+            .map(|icon| icon.width)
+            .collect();
+        assert_eq!(sides, ICON_SIDES);
     }
 
     #[test]
