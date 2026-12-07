@@ -1,0 +1,206 @@
+# Neiro
+
+*音色 (neiro): tone colour, timbre.*
+
+**A native, Linux-exclusive YouTube Music desktop client written in pure Rust.**
+
+[![Rust 1.97+](https://img.shields.io/badge/Rust-1.97%2B-orange)](https://www.rust-lang.org)
+[![Linux | PipeWire](https://img.shields.io/badge/Linux-PipeWire-informational)](https://pipewire.org)
+[![Slint Material 3](https://img.shields.io/badge/Slint-Material%203-2379f4)](https://slint.dev)
+[![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/egehansimarikk/Neiro)](https://github.com/egehansimarikk/Neiro/releases/latest)
+
+<!-- ![Neiro Screenshot](docs/screenshot.png) -->
+
+Neiro is an unofficial client. It is not affiliated with or endorsed by Google or YouTube, and it
+relies on private APIs that can change or stop working without notice.
+
+## Features
+
+### Material You interface
+
+- [Slint](https://slint.dev) with its Material 3 component library, GPU-rendered through Skia on
+  Wayland and X11.
+- The whole palette is derived from the current album cover (HCT colour science from
+  `material-colors`) and cross-fades when the track changes.
+- Dark (default), light and system modes. English and Turkish, switchable at runtime.
+
+### Audio engine
+
+- No external media binaries: `yt-dlp`, `mpv` and `ffmpeg` are not needed. Extraction, decoding and
+  playback all happen inside the `neiro` process.
+- YouTube audio is streamed as M4A/AAC (itag 141 at 256 kbps when offered, else 140 at 128 kbps,
+  else 139) using `reqwest` range requests.
+- Decoded by `symphonia`, resampled by `rubato`, passed between threads over lock-free `rtrb` ring
+  buffers, and played through `cpal` on PipeWire (ALSA fallback).
+- Gapless playback, crossfade from 0 to 12 s, seeking, output device selection with hot-plug rescan.
+- Live telemetry: codec, sample rates, bitrate, buffer and underruns.
+
+### DSP and equalizer
+
+- 10-band biquad EQ (low shelf, eight peaking bands, high shelf), preamp and soft clipper, running
+  in the real-time callback without locks or allocation.
+- Presets: *Flat*, *V-Shape IEM*, *Bass Boost*, *Vocal*.
+- Import of [AutoEQ](https://github.com/jaakkopasanen/AutoEq) `ParametricEQ.txt` and
+  `FixedBandEQ.txt` profiles. A parametric profile (up to 10 filters) replaces the fixed bands while
+  it is active.
+
+### YouTube Music
+
+- Direct InnerTube API: Home, Explore, Search with filters (songs, albums, artists, playlists),
+  album, artist and playlist pages, radio and synced lyrics.
+- Stream URLs come from the `VISIONOS` client. For signed-in users, a TV-client fallback solves
+  YouTube's signature challenge in an embedded QuickJS runtime.
+- Sign-in uses the **OAuth2 Device Flow** (`google.com/device`) for your library, playlists and
+  likes. There is no embedded WebView, and Neiro never sees your Google password.
+- Home, search and lyrics are always requested anonymously, so **Home is not personalised**.
+
+### Linux integration
+
+- **MPRIS2** (`org.mpris.MediaPlayer2.neiro`) for KDE/GNOME media widgets and media keys.
+- Settings stored with `redb`; size-bounded LRU caches for artwork, audio and metadata.
+- In-app updater from GitHub Releases for `.deb`, `.rpm`, `.pkg.tar.zst` and `.tar.gz` installs. It
+  verifies the SHA-256 digest and asks for authorisation through Polkit (`pkexec`) when needed.
+
+| Path | Contents |
+|---|---|
+| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`, mode `0600`) |
+| `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, player script, downloaded updates |
+
+## Architecture
+
+```
+ ┌──────────────────────────┐   requests    ┌───────────────────────────────┐
+ │        UI thread         │ ────────────▶ │         Tokio runtime         │
+ │  Slint event loop, queue │               │  InnerTube, OAuth, covers,    │
+ │  and app controller      │ ◀──────────── │  MPRIS, updater, HTTP ranges  │
+ └────────────┬─────────────┘   results     └───────────────┬───────────────┘
+              │ commands, atomics                           │ compressed bytes
+              ▼                                             ▼
+ ┌──────────────────────────┐               ┌───────────────────────────────┐
+ │       neiro-mixer        │  controls     │  neiro-track (one per track)  │
+ │  gapless, crossfade,     │ ────────────▶ │  symphonia decode             │
+ │  EQ coefficients, device │ ◀──────────── │  rubato resample              │
+ └────────────┬─────────────┘  chunk ring   └───────────────────────────────┘
+              │                  (rtrb)
+              │ sample ring (rtrb, 0.5 s) + coefficients (seqlock)
+              ▼
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │  Real-time cpal callback: biquad EQ → preamp / volume → soft clip        │
+ │  no locks, no allocation, no I/O                                         │
+ └─────────────────────────────────────┬────────────────────────────────────┘
+                                       ▼
+                               PipeWire (or ALSA)
+```
+
+## Installation
+
+Download a package from [GitHub Releases](https://github.com/egehansimarikk/Neiro/releases).
+Packages are x86_64 only. Replace `<ver>` below with the release version.
+
+The `.deb`, `.rpm` and `.tar.gz` builds need **glibc 2.39 or newer** (for example Ubuntu 24.04,
+Debian 13 or Fedora 40). The Arch package is built against current Arch libraries.
+
+### Debian / Ubuntu / PikaOS
+
+```sh
+sudo apt install ./neiro_<ver>_amd64.deb
+```
+
+### Fedora
+
+```sh
+sudo dnf install ./neiro-<ver>-1.x86_64.rpm
+```
+
+### openSUSE
+
+The RPM is not signed, so `zypper` has to be told to accept it:
+
+```sh
+sudo zypper install --allow-unsigned-rpm ./neiro-<ver>-1.x86_64.rpm
+```
+
+### Arch / CachyOS
+
+```sh
+sudo pacman -U ./neiro-<ver>-1-x86_64.pkg.tar.zst
+```
+
+### Portable tarball
+
+The tarball does not pull in dependencies. You need the PipeWire client library, ALSA, fontconfig,
+FreeType, the usual OpenGL/EGL and Wayland/X11 libraries, `xdg-utils` (sign-in) and Polkit (only for
+updating a root-owned install).
+
+```sh
+tar -xzf neiro-<ver>-x86_64.tar.gz
+cd neiro-<ver>-x86_64
+install -Dm755 neiro ~/.local/bin/neiro
+install -Dm644 io.github.egehansimarikk.neiro.desktop \
+  ~/.local/share/applications/io.github.egehansimarikk.neiro.desktop
+install -Dm644 io.github.egehansimarikk.neiro.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/io.github.egehansimarikk.neiro.svg
+```
+
+Make sure `~/.local/bin` is on your `PATH`.
+
+Releases are not signed. Each one ships a `SHA256SUMS` file for checking manual downloads:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+## Building from source
+
+You need a Rust toolchain **1.97 or newer** ([rustup](https://rustup.rs)), a C/C++ toolchain,
+`libclang`, `pkg-config` and the development headers below. The first build downloads prebuilt Skia
+binaries.
+
+```sh
+# Debian / Ubuntu / PikaOS (PipeWire 0.3.53 or newer, so Ubuntu 22.04 is too old)
+sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libasound2-dev \
+  libfontconfig-dev libfreetype-dev
+
+# Fedora
+sudo dnf install gcc gcc-c++ pkgconf clang-devel pipewire-devel alsa-lib-devel \
+  fontconfig-devel freetype-devel
+
+# Arch / CachyOS
+sudo pacman -S --needed base-devel clang pipewire alsa-lib fontconfig freetype2
+```
+
+```sh
+git clone https://github.com/egehansimarikk/Neiro.git
+cd Neiro
+cargo build --release --locked
+./target/release/neiro
+```
+
+### Command line
+
+```sh
+neiro [FILE|URL]...
+```
+
+With no arguments Neiro just opens. Local files and direct HTTP(S) media URLs are queued and played
+in order. A URL must point at the audio itself, not at a YouTube watch page. Supported formats
+include AAC/M4A, MP3, FLAC, Vorbis and WAV; **Opus is not supported**.
+
+Set `RUST_LOG=neiro=debug` for verbose logs.
+
+### Development
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+[CLAUDE.md](CLAUDE.md) documents the module layout, threading rules and design decisions.
+
+## License
+
+Neiro is licensed under **GPL-3.0-only**; see [LICENSE](LICENSE). Slint is used under its
+GPL-3.0-only option. The icons in `ui/icons/` are Material Icons under
+[Apache-2.0](ui/icons/LICENSE).
