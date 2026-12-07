@@ -1,17 +1,28 @@
-//! OAuth 2.0 device flow and the signed-in session (CLAUDE.md, "Authentication").
+//! OAuth 2.0 device flow and the signed-in session (CLAUDE.md, "Authentication"), and the
+//! optional browser session that playlists are changed with.
 //!
-//! Nothing here logs a token, a code or the client secret.
+//! Nothing here logs a token, a code, a cookie or the client secret.
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    path::PathBuf,
+    sync::{
+        MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha1::{Digest as _, Sha1};
 use tokio::sync::Mutex;
 
-use super::{Error, clients::oauth, json::str_at};
-use crate::storage::{OAuthToken, TokenStore};
+use super::{
+    Error,
+    clients::{WEB_REMIX, oauth},
+    json::str_at,
+};
+use crate::storage::{OAuthToken, PrivateFile, TokenStore, hex};
 
 /// Refresh this long before the access token expires.
 const EXPIRY_MARGIN_SECS: u64 = 60;
@@ -38,7 +49,7 @@ enum Poll {
     Failed(String),
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -281,8 +292,179 @@ impl Session {
     }
 }
 
+/// The cookies a `SAPISIDHASH` can be made from, the one preferred first.
+const SAPISID_COOKIES: [&str; 2] = ["__Secure-3PAPISID", "SAPISID"];
+
+/// A web browser's session with music.youtube.com: the `Cookie` header it would send. Google
+/// refuses the OAuth token for changing playlists; this is used for that and nothing else (see
+/// `InnerTube::write_playlist`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserCookie {
+    header: String,
+    /// The browser it was read from; empty when pasted.
+    source: String,
+}
+
+/// Never print the cookies.
+impl std::fmt::Debug for BrowserCookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserCookie")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BrowserCookie {
+    /// From a `Cookie` header's value, with or without the `Cookie:` in front, or from a block of
+    /// request headers that has one. `None` if it holds no YouTube sign-in.
+    pub fn parse(text: &str, source: &str) -> Option<Self> {
+        let labelled = text.lines().find_map(|line| {
+            let (label, value) = line.trim().split_at_checked("cookie:".len())?;
+            label.eq_ignore_ascii_case("cookie:").then_some(value)
+        });
+        let header = labelled.unwrap_or(text).trim();
+        // Anything else cannot be put into a request header.
+        if !header.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+            return None;
+        }
+        let cookie = Self {
+            header: header.to_owned(),
+            source: source.to_owned(),
+        };
+        cookie.sapisid()?;
+        Some(cookie)
+    }
+
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &str> {
+        self.pairs().map(|(_, value)| value)
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.header
+            .split(';')
+            .filter_map(|pair| pair.trim().split_once('='))
+    }
+
+    fn sapisid(&self) -> Option<&str> {
+        SAPISID_COOKIES.iter().find_map(|wanted| {
+            self.pairs()
+                .find(|(name, value)| name == wanted && !value.is_empty())
+                .map(|(_, value)| value)
+        })
+    }
+
+    /// The `Authorization` header that goes with the cookies, for a request made at `timestamp`
+    /// (Unix seconds).
+    pub fn authorization(&self, timestamp: u64) -> String {
+        // A `BrowserCookie` without one is never made (`parse`) nor kept (`BrowserSession`).
+        let sapisid = self.sapisid().unwrap_or_default();
+        let signed = format!("{timestamp} {sapisid} {}", WEB_REMIX.origin);
+        format!("SAPISIDHASH {timestamp}_{}", hex(&Sha1::digest(signed)))
+    }
+}
+
+/// Whether playlists can be changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserLink {
+    Missing,
+    /// `source` is the browser's name, empty for a pasted cookie.
+    Connected {
+        source: String,
+    },
+    /// YouTube refused it: it has to be connected again.
+    Expired,
+}
+
+#[derive(Default)]
+struct Browser {
+    cookie: Option<BrowserCookie>,
+    refused: bool,
+}
+
+/// The connected browser session and its file (mode 0600). The file is only touched while the
+/// lock is held, so that connecting cannot outlast a sign-out.
+pub struct BrowserSession {
+    file: PrivateFile,
+    state: std::sync::Mutex<Browser>,
+}
+
+impl BrowserSession {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            file: PrivateFile::new(path),
+            state: Default::default(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, Browser> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Read the saved session, if there is one. Blocking.
+    pub fn load(&self) -> Result<(), Error> {
+        let mut state = self.state();
+        let saved: Option<BrowserCookie> = self.file.load()?;
+        state.cookie = saved.filter(|cookie| cookie.sapisid().is_some());
+        state.refused = false;
+        Ok(())
+    }
+
+    /// Keep `cookie`, unless `signed_in` says that there is no account any more. Blocking.
+    pub fn connect(
+        &self,
+        cookie: BrowserCookie,
+        signed_in: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
+        let mut state = self.state();
+        if !signed_in() {
+            return Err(Error::SignedOut);
+        }
+        self.file.save(&cookie)?;
+        state.cookie = Some(cookie);
+        state.refused = false;
+        Ok(())
+    }
+
+    /// Delete the session and its file. Blocking.
+    pub fn forget(&self) -> Result<(), Error> {
+        let mut state = self.state();
+        *state = Browser::default();
+        self.file.delete()?;
+        Ok(())
+    }
+
+    pub fn cookie(&self) -> Option<BrowserCookie> {
+        self.state().cookie.clone()
+    }
+
+    /// YouTube refused `used`. (Not marked if another one has been connected since.)
+    pub fn refused(&self, used: &BrowserCookie) {
+        let mut state = self.state();
+        if state.cookie.as_ref() == Some(used) {
+            state.refused = true;
+        }
+    }
+
+    pub fn link(&self) -> BrowserLink {
+        let state = self.state();
+        match &state.cookie {
+            None => BrowserLink::Missing,
+            Some(_) if state.refused => BrowserLink::Expired,
+            Some(cookie) => BrowserLink::Connected {
+                source: cookie.source.clone(),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use serde_json::json;
 
     use super::*;
@@ -341,6 +523,81 @@ mod tests {
         assert_eq!(session.bearer().await.unwrap(), "fresh");
         // Someone else already replaced the stale token: no network needed.
         assert_eq!(session.refresh("older").await.unwrap(), "fresh");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cookie_header_needs_a_youtube_sign_in() {
+        let header = "SID=s; SAPISID=plain; __Secure-3PAPISID=third";
+        for text in [
+            header.to_owned(),
+            format!("  Cookie: {header}\n"),
+            format!("Host: music.youtube.com\r\ncookie: {header}\r\nAccept: */*"),
+        ] {
+            let cookie = BrowserCookie::parse(&text, "").unwrap();
+            assert_eq!(cookie.header(), header);
+            assert_eq!(cookie.sapisid(), Some("third"));
+        }
+        let only_plain = BrowserCookie::parse("SAPISID=plain", "Firefox").unwrap();
+        assert_eq!(only_plain.sapisid(), Some("plain"));
+        for text in [
+            "",
+            "SID=s; HSID=h",
+            "SAPISID=",
+            "SAPISID=a\u{7f}",
+            "ü: SAPISID=a",
+        ] {
+            assert_eq!(BrowserCookie::parse(text, ""), None, "{text:?}");
+        }
+        let debug = format!("{only_plain:?}");
+        assert!(!debug.contains("plain"), "{debug}");
+    }
+
+    #[test]
+    fn the_sapisidhash_signs_time_cookie_and_origin() {
+        let cookie = BrowserCookie::parse("__Secure-3PAPISID=abc/DEF", "").unwrap();
+        // printf '%s' '1700000000 abc/DEF https://music.youtube.com' | sha1sum
+        assert_eq!(
+            cookie.authorization(1_700_000_000),
+            "SAPISIDHASH 1700000000_e01d02cf367d3d97a8bb84d4164d4f89ec596c0a"
+        );
+    }
+
+    #[test]
+    fn a_browser_session_is_kept_privately_until_forgotten() {
+        let dir = crate::storage::test_dir("browser-session");
+        let path = dir.join("browser.json");
+        let session = BrowserSession::new(path.clone());
+        session.load().unwrap();
+        assert_eq!(session.link(), BrowserLink::Missing);
+
+        let cookie = BrowserCookie::parse("SAPISID=one", "Brave").unwrap();
+        assert!(matches!(
+            session.connect(cookie.clone(), || false),
+            Err(Error::SignedOut)
+        ));
+        assert!(!path.exists());
+        session.connect(cookie.clone(), || true).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let again = BrowserSession::new(path.clone());
+        again.load().unwrap();
+        assert_eq!(again.cookie(), Some(cookie.clone()));
+        let connected = BrowserLink::Connected {
+            source: "Brave".into(),
+        };
+        assert_eq!(again.link(), connected);
+
+        // A refusal of an earlier cookie says nothing about this one.
+        again.refused(&BrowserCookie::parse("SAPISID=old", "").unwrap());
+        assert_eq!(again.link(), connected);
+        again.refused(&cookie);
+        assert_eq!(again.link(), BrowserLink::Expired);
+
+        again.forget().unwrap();
+        assert_eq!(again.link(), BrowserLink::Missing);
+        assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

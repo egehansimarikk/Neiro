@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton, OutlineButton, TextField } from "@material";
-import { AppState, PlayerState, UpdateState, UpdateCheck, AppIcons } from "../state.slint";
+import { AppState, PlayerState, AuthState, BrowserState, BrowserStatus, UpdateState, UpdateCheck, AppIcons } from "../state.slint";
 import { SectionHeader } from "../components/shelf.slint";
 import { LevelSlider } from "../components/eq_slider.slint";
 import { EqPanel } from "../components/eq_panel.slint";
@@ -221,6 +221,43 @@ export component AudioSettingsView {
                             items: [{ text: @tr("System") }, { text: "English" }, { text: "Türkçe" }];
                             current_index <=> AppState.language;
                             index_changed(i) => { AppState.language-changed(i); }
+                        }
+                    }
+                }
+            }
+
+            SettingsCard {
+                MaterialText {
+                    text: @tr("Playlist editing");
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
+                SettingRow {
+                    icon: AppIcons.playlist-add;
+                    title: @tr("Connect Browser Session (for editing playlists)");
+                    subtitle: !AuthState.signed-in ? @tr("Sign in first")
+                        : BrowserState.status == BrowserStatus.expired ? @tr("The session has expired. Connect it again.")
+                        : BrowserState.status == BrowserStatus.missing ? @tr("Needed to create playlists and to add songs to them")
+                        : BrowserState.source == "" ? @tr("Connected with a pasted cookie")
+                        : @tr("Connected from {}", BrowserState.source);
+
+                    if BrowserState.status != BrowserStatus.missing: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TextButton {
+                            text: @tr("Disconnect");
+                            clicked => { BrowserState.disconnect(); }
+                        }
+                    }
+
+                    if BrowserState.status != BrowserStatus.connected: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TonalButton {
+                            text: @tr("Connect");
+                            enabled: AuthState.signed-in;
+                            clicked => { BrowserState.open(); }
                         }
                     }
                 }

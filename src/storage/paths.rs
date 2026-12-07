@@ -18,32 +18,64 @@ pub struct AppPaths {
     pub cache_dir: PathBuf,
 }
 
+/// The user's own base directories: what Neiro's are under, and where other programs (the web
+/// browsers) keep theirs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDirs {
+    pub home: PathBuf,
+    /// `$XDG_CONFIG_HOME`, else `~/.config`.
+    pub config: PathBuf,
+}
+
+impl UserDirs {
+    /// Resolve from the process environment.
+    pub fn from_env() -> Result<Self, Error> {
+        let env = |key: &str| std::env::var_os(key);
+        let home = home(env).ok_or(Error::NoHome)?;
+        let config = base(env, "XDG_CONFIG_HOME", ".config")?;
+        Ok(Self { home, config })
+    }
+}
+
+fn home(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// Per the XDG spec, relative or empty `XDG_*_HOME` values are invalid and ignored in favour of
+/// the `$HOME` defaults.
+fn base(
+    env: impl Fn(&str) -> Option<OsString>,
+    var: &str,
+    fallback: &str,
+) -> Result<PathBuf, Error> {
+    match env(var).map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(dir) => Ok(dir),
+        None => home(env).map(|h| h.join(fallback)).ok_or(Error::NoHome),
+    }
+}
+
 impl AppPaths {
     /// Resolve from the process environment.
     pub fn from_env() -> Result<Self, Error> {
         Self::resolve(|key| std::env::var_os(key))
     }
 
-    /// Resolve with an injectable environment lookup. Per the XDG spec, relative or empty
-    /// `XDG_*_HOME` values are invalid and ignored in favour of the `$HOME` defaults.
+    /// Resolve with an injectable environment lookup.
     pub fn resolve(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, Error> {
-        let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-        let base = |var: &str, fallback: &str| -> Result<PathBuf, Error> {
-            match env(var).map(PathBuf::from).filter(|p| p.is_absolute()) {
-                Some(dir) => Ok(dir),
-                None => home.as_ref().map(|h| h.join(fallback)).ok_or(Error::NoHome),
-            }
-        };
-
         Ok(Self {
-            config_dir: base("XDG_CONFIG_HOME", ".config")?.join(APP_DIR),
-            cache_dir: base("XDG_CACHE_HOME", ".cache")?.join(APP_DIR),
+            config_dir: base(&env, "XDG_CONFIG_HOME", ".config")?.join(APP_DIR),
+            cache_dir: base(&env, "XDG_CACHE_HOME", ".cache")?.join(APP_DIR),
         })
     }
 
     /// The OAuth token file (mode 0600).
     pub fn oauth_file(&self) -> PathBuf {
         self.config_dir.join("oauth.json")
+    }
+
+    /// The browser session used to change playlists, if one was connected (mode 0600).
+    pub fn browser_file(&self) -> PathBuf {
+        self.config_dir.join("browser.json")
     }
 
     /// The signed-in account's name and picture address, kept until sign-out (mode 0600).

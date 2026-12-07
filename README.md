@@ -63,8 +63,14 @@ relies on private APIs that can change or stop working without notice.
   in an embedded QuickJS runtime), which is how Premium accounts can get 256 kbps. Otherwise, or if
   that fails, they come from the anonymous `VISIONOS` client (128 kbps).
 - Sign-in uses the **OAuth2 Device Flow** (`google.com/device`) for your library, playlists, likes,
-  name and picture. There is no embedded WebView, no browser cookies, and Neiro never sees your
-  Google password.
+  name and picture. There is no embedded WebView, and Neiro never sees your Google password.
+- **Creating and changing playlists needs one extra, optional step**, because Google refuses these
+  to the device sign-in: connect a browser session under **EQ & Audio → Playlist editing**, by
+  importing it from Firefox (also LibreWolf, Waterfox) or Chrome, Chromium or Brave, or by pasting
+  the `Cookie` header of a music.youtube.com request. The browser's first account has to be the one
+  signed in to Neiro. The cookies are used for playlist changes only, kept in `browser.json` (mode
+  `0600`) and deleted when you sign out or disconnect. They give access to your account, so treat
+  that file like a password.
 - Signed in, Home and Explore are your own: quick picks and mixes built from your liked songs, your
   playlists, related artists and songs, and the music among your TV recommendations. The public
   feeds are only shown signed out.
@@ -84,7 +90,7 @@ relies on private APIs that can change or stop working without notice.
 
 | Path | Contents |
 |---|---|
-| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`, mode `0600`) |
+| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`) and, if connected, the browser session (`browser.json`), both mode `0600` |
 | `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, account name, player script, downloaded updates |
 
 ## Architecture

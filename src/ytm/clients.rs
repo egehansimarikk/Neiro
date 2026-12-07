@@ -14,14 +14,13 @@ pub struct Profile {
     pub user_agent: &'static str,
     /// Further `context.client` fields.
     pub fields: &'static [(&'static str, &'static str)],
-    /// `context.client.androidSdkVersion`, the one field that is a number.
-    pub android_sdk: Option<u32>,
 }
 
 const MUSIC: &str = "https://music.youtube.com";
 const YOUTUBE: &str = "https://www.youtube.com";
 
-/// The YouTube Music web app: all anonymous browsing.
+/// The YouTube Music web app: all anonymous browsing, and, with a browser session's cookies,
+/// making and changing playlists.
 pub const WEB_REMIX: Profile = Profile {
     name: "WEB_REMIX",
     version: "1.20260707.12.00",
@@ -29,7 +28,6 @@ pub const WEB_REMIX: Profile = Profile {
     origin: MUSIC,
     user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
     fields: &[],
-    android_sdk: None,
 };
 
 /// The YouTube Music Android app: the only client that returns time-synced lyrics.
@@ -40,35 +38,6 @@ pub const ANDROID_MUSIC: Profile = Profile {
     origin: MUSIC,
     user_agent: "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 11) gzip",
     fields: &[],
-    android_sdk: None,
-};
-
-/// The YouTube Android app, signed in: making and changing playlists. The TV client is refused
-/// these ("Precondition check failed") and so was `ANDROID_MUSIC` ("Request contains an invalid
-/// argument"), both seen live 2026-12-07. [`IOS_EDIT`] is the second try.
-pub const ANDROID_EDIT: Profile = Profile {
-    name: "ANDROID",
-    version: "19.44.38",
-    id: 3,
-    origin: YOUTUBE,
-    user_agent: "com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip",
-    fields: &[],
-    android_sdk: Some(34),
-};
-
-/// The YouTube iOS app, signed in: playlist changes that [`ANDROID_EDIT`] is refused.
-pub const IOS_EDIT: Profile = Profile {
-    name: "IOS",
-    version: "19.45.4",
-    id: 5,
-    origin: YOUTUBE,
-    user_agent: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X)",
-    fields: &[
-        ("deviceMake", "Apple"),
-        ("deviceModel", "iPhone16,2"),
-        ("osVersion", "18.1.0"),
-    ],
-    android_sdk: None,
 };
 
 /// Stream URLs.
@@ -84,7 +53,6 @@ pub const VISIONOS: Profile = Profile {
         ("osName", "visionOS"),
         ("osVersion", "26.5.23O471"),
     ],
-    android_sdk: None,
 };
 
 /// YouTube on TV, signed in: library, playlists, likes, account name, Home and Explore.
@@ -95,7 +63,6 @@ pub const TV: Profile = Profile {
     origin: YOUTUBE,
     user_agent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
     fields: &[],
-    android_sdk: None,
 };
 
 /// YouTube on TV, signed in: stream URLs, tried first (ciphered; see `solver`).
@@ -106,7 +73,6 @@ pub const TV_STREAMS: Profile = Profile {
     origin: YOUTUBE,
     user_agent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
     fields: &[],
-    android_sdk: None,
 };
 
 /// The player script the TV stream client is answered for, relative to `/s/player/<id>/`: the
@@ -117,7 +83,8 @@ pub const TV_PLAYER_PATH: &str = "player_ias_tcl.vflset/en_US/base.js";
 pub const TV_PLAYER_VARIANT: &str = "tcl";
 
 /// OAuth 2.0 device flow (RFC 8628) with the public "YouTube on TV" client. Its tokens go to the
-/// TV clients above, and only for playlist changes to `ANDROID_EDIT` and `IOS_EDIT`.
+/// TV clients above and nowhere else. Google refuses them for changing playlists, to the TV
+/// client and to the mobile ones alike (HTTP 400 "Precondition check failed").
 pub mod oauth {
     pub const CLIENT_ID: &str =
         "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com";

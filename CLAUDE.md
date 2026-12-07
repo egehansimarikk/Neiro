@@ -15,6 +15,7 @@ do not quietly work around it.
 | Config + database | `$XDG_CONFIG_HOME/neiro` (fallback `~/.config/neiro`) |
 | Audio + artwork cache, cached player JS | `$XDG_CACHE_HOME/neiro` (fallback `~/.cache/neiro`) |
 | OAuth tokens (M3) | `$XDG_CONFIG_HOME/neiro/oauth.json`, mode `0600` |
+| Browser session (playlist changes, optional) | `$XDG_CONFIG_HOME/neiro/browser.json`, mode `0600`, deleted on sign-out |
 | Account name + picture address | `$XDG_CACHE_HOME/neiro/account.json`, mode `0600`, deleted on sign-out |
 | Downloaded updates (M4) | `$XDG_CACHE_HOME/neiro/updates/` |
 | Source + releases | `github.com/egehansimarikk/Neiro` |
@@ -66,6 +67,7 @@ src/
                    (playlist memberships, "Add to playlists" and "New playlist" dialogs), account.rs (sign-in, likes), identity.rs (account name/avatar),
                    models.rs (tracks, Slint models),
                    covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
+                   browser.rs (connecting a browser session for playlist changes),
                    system.rs (MPRIS state and commands, cache size), desktop.rs (tray, close to
                    tray, mini player), visualizer.rs (spectrum timer), profiles.rs (AutoEQ import),
                    update.rs (update check and dialog)
@@ -85,13 +87,17 @@ src/
                    test_synth.rs generated tones for tests only
   ytm/             api.rs      YtMusic facade used by app/
                    clients.rs  every InnerTube client profile and the OAuth client (one place)
-                   innertube.rs transport, visitor id, bearer auth, retry on 401
-                   auth.rs     OAuth2 device flow, refresh, sign-out
+                   innertube.rs transport, visitor id, bearer auth, retry on 401; the cookie-bearing
+                               playlist writes
+                   auth.rs     OAuth2 device flow, refresh, sign-out; the browser session and its
+                               SAPISIDHASH header
                    model.rs, parse.rs (WEB_REMIX, account menu), tv.rs (TV tiles and shelves),
                    personal.rs (signed-in rows from the library, pure logic), json.rs
                    lyrics.rs   LRCLIB fallback and `.lrc` parser
                    stream.rs   stream URL resolver; solver.rs + solver_js/ sig / n solver (QuickJS)
   linux/           mpris.rs (MPRIS2), tray.rs (StatusNotifierItem), portal.rs (file chooser),
+                   browser/ (a web browser's YouTube cookies: profiles, sqlite.rs read-only
+                   database reader, chromium.rs decryption + keyring),
                    install.rs (install-type detection), update.rs (release check, download,
                    verify, install)
   storage/         paths.rs (XDG), private.rs (0600 JSON files), token.rs (OAuth file), db.rs (redb settings + writer thread),
@@ -100,7 +106,7 @@ ui/
   main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
   state.slint      shared structs + globals (AppState, PlayerState, EqState)
   components/      reusable widgets (nav rail, player bar, waveform seek, side drawer, EQ, shelves,
-                   login dialog, mini player, spectrum…)
+                   login and browser-session dialogs, mini player, spectrum…)
   views/           pages (home, explore, library, audio settings, album/playlist/artist detail)
                    and the Now Playing view
   icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
@@ -185,7 +191,7 @@ types from the domain modules.
 | Stream format | **M4A/AAC only**: itag 141 (256 kbps) if offered, else 140 (128 kbps), else 139, decoded by symphonia's own `isomp4` + `aac`. `opus-decoder` 0.1.1 **failed live CELT testing** (2026-12: panic "attempt to shift left with overflow" in `celt/vq.rs` on real YouTube frames, playback silent) and was removed. WebM/Opus streams are never picked, and Opus files do not play. No libopus / C. Do not reintroduce an Opus decoder without asking. | keeps the pure-Rust rule |
 | Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only. `/player` stream URLs (owner decision, 2026-12-07): **signed in, the TV client + signature / `n` solver first** (Premium accounts get itag 141), with a visitor id and the `tcl` player script (`TV_PLAYER_PATH`, eight-digit `signatureTimestamp`, as yt-dlp does), checked with a one-byte range request; **signed out, or if that fails, `VISIONOS`** (needs a `visitorData` id; direct AAC 140, no cipher). A video whose account URL fails while playing is retried with `VISIONOS`. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused. **The TV-first path has not been verified live** |
 | Cipher solver | `yt-dlp/ejs` 0.9.0 vendored in `ytm/solver_js/` (Unlicense; bundles astring MIT, meriyah ISC), run with the player's whole script in embedded QuickJS (`rquickjs`); player + preprocessed solver cached under `~/.cache/neiro/player/<id>/`. Upgrade by replacing both files. | regex extraction breaks with every player update |
-| Account (M3, owner decision) | The OAuth token is sent with the TV client (library, playlists, likes, streams, account name, Home and Explore), always with a visitor id. The one exception (owner decision, 2026-12-07) is the **playlist write endpoints** `playlist/create` and `browse/edit_playlist`: they carry the token as `ANDROID`, then as `IOS` if that is refused with a 4xx. No other request uses those two clients, and `WEB_REMIX` and `ANDROID_MUSIC` never get the token. A 4xx on these endpoints is logged at `warn` with YouTube's whole error body (secrets and `responseContext` removed). | live 2026-12-07: the TV client is refused playlist writes (HTTP 400 "Precondition check failed"), and so was `ANDROID_MUSIC` (HTTP 400 "Request contains an invalid argument"). **That `ANDROID` / `IOS` accept the TV client's token is not verified live** |
+| Account (M3, owner decision) | The OAuth token is sent with the TV client (library, playlists, likes, streams, account name, Home and Explore), always with a visitor id, **and to nothing else**. `WEB_REMIX` and `ANDROID_MUSIC` never get it. It cannot change playlists (see "Browser session"). | live 2026-12-07: with this token `playlist/create` and `browse/edit_playlist` answer HTTP 400 (`FAILED_PRECONDITION`) to `TVHTML5`, `ANDROID_MUSIC`, `ANDROID` and `IOS`. Do not try further clients with it |
 | Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; YouTube's AAC (44.1 kHz) is resampled by rubato |
 | Progressive playback | Streams start while downloading. For MP4, `HttpSource` keeps the length from symphonia's probe, which would otherwise jump to the end of the file before reading its header. | start within the first requests' bytes |
 | Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (EQ, preamp, volume, soft clip) runs **in the callback** so EQ/volume react instantly; coefficients come from the mixer through a sequence lock over atomics. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
@@ -201,10 +207,11 @@ types from the domain modules.
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
 | Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
 | Login (M3) | **OAuth2 Device Flow** for the account. **Not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
-| No browser cookies (owner decision, 2026-12-07) | The OAuth device flow is the **only** way to sign in. Neiro takes no cookies in any form: no import, no pasted headers, no reading a browser's files. | the user never handles cookies |
+| Browser session (owner decision, 2026-12-07; replaces the earlier "no browser cookies") | Optional, and **only for `playlist/create` and `browse/edit_playlist`**: they go to `WEB_REMIX` on `music.youtube.com` with the browser's `Cookie` header, `Authorization: SAPISIDHASH <ts>_<sha1("<ts> <sapisid> https://music.youtube.com")>` (`__Secure-3PAPISID`, else `SAPISID`), `Origin`, `X-Origin` and `X-Goog-AuthUser: 0`. `InnerTube::write_playlist` is the only code that sends cookies and takes a `PlaylistWrite`, not an endpoint name: keep it so. Signing in, reading, playback and likes stay as they were. See "Authentication". | Google refuses the OAuth token for playlist changes. **Not verified live** |
+| Browser cookie import | On the user's request only: Firefox / LibreWolf / Waterfox `cookies.sqlite`, or Chrome / Chromium / Brave `Cookies` (native, Flatpak and Snap places), of the most recently used signed-in profile; only unexpired, unpartitioned cookies a browser would send to `music.youtube.com`. Read with Neiro's own read-only SQLite reader (with the `-wal` file). Chromium: `v10` fixed password, `v11` the Secret Service, then KWallet, over D-Bus; `v12` (portal key) is not supported. Test fixtures in `linux/browser/testdata/` hold invented data. | no SQLite C library. **Not verified against a real browser profile or keyring** |
 | Personal Home / Explore (owner decision, 2026-12-07) | Signed in, the public `WEB_REMIX` Home / Explore is **never** shown, not even when the account's feed is empty or fails (error + retry, or an empty message). Home: quick picks and mixes from the `next` radios of liked songs, the newest likes and the playlists (`VLLM`, `FEplaylist_aggregation`), the newest like's `related` rows, then the TV rows (music from `FEwhat_to_watch`, and `FEtopics_music`). Explore: `related` rows of further likes, then `FEtopics_music`. The radio and related requests are anonymous (they carry liked video ids, no token) and nothing of these feeds is cached on disk. `FEmusic_home` gets HTTP 400 from the TV client: do not ask it. | the TV client's own recommendations are mostly not music. **The related rows and the TV music filter are not verified live** |
-| Playlist memberships | Which playlists hold which songs (status badges, dialog ticks) is read with the account after the library loads and **kept in memory only**. Only the account's own `PL…` playlists count (not mixes, albums, automatic lists or playlists saved from others). "Own" is what `playlist/get_add_to_playlist` (TV client, asked about one liked video) offers; if it fails or names none, every `PL…` playlist counts. Edits go to `browse/edit_playlist` (see Account), one request per playlist. | the library is never cached; no ownership mark is known in the library's tiles. **`get_add_to_playlist` and the `ANDROID` / `IOS` writes are not verified live** |
-| Playlist creation (owner request, 2026-12-07) | `playlist/create` with `title`, `privacyStatus` and, only if not empty, `description` (see Account for the client); private unless chosen otherwise. A second client is tried only after a 4xx answer, so that no playlist is made twice. From "Add to playlists" only a title is asked, and the song is put in at once with `browse/edit_playlist`. A new playlist is listed from memory until YouTube's library lists it. | YouTube may not list a new playlist right away. **Not verified live** |
+| Playlist memberships | Which playlists hold which songs (status badges, dialog ticks) is read with the account after the library loads and **kept in memory only**. Only the account's own `PL…` playlists count (not mixes, albums, automatic lists or playlists saved from others). "Own" is what `playlist/get_add_to_playlist` (TV client, asked about one liked video) offers; if it fails or names none, every `PL…` playlist counts. Edits go to `browse/edit_playlist` (see Browser session), one request per playlist; without a session the dialog shows the ticks read-only and offers to connect one. | the library is never cached; no ownership mark is known in the library's tiles. **`get_add_to_playlist` is not verified live** |
+| Playlist creation (owner request, 2026-12-07) | `playlist/create` with `title`, `privacyStatus` and, only if not empty, `description` (see Browser session); private unless chosen otherwise. A write is never repeated, so that no playlist is made twice. From "Add to playlists" only a title is asked, and the song is put in at once with `browse/edit_playlist`. A new playlist is listed from memory until YouTube's library lists it. | YouTube may not list a new playlist right away. **Not verified live** |
 | Track list order | YouTube gives no "date added": the sort menu offers the listed order and its reverse, named "Recently added" / "Oldest first" only for the liked songs (listed newest first). Playing queues what the filtered, sorted list shows. | other playlists append at the end by default, so those names would be wrong there |
 | Lyrics fallback (owner request, 2026-12-07) | When `ANDROID_MUSIC` has no synced lyrics, `GET lrclib.net/api/get` with `artist_name`, `track_name`, `duration` (then once more with the first artist and the title without "(Official Video)"). Synced beats plain; YouTube's plain beats LRCLIB's. YouTube songs only. `User-Agent: neiro/<version>`, no account data; answers are cached like other lyrics. | timed lyrics for songs YouTube has none for. **Not verified live** (`NEIRO_LIVE_LRCLIB="artist\|title\|secs" cargo test asks_lrclib -- --ignored --nocapture`). LRCLIB's docs ask for a project link in the `User-Agent`; none is sent |
 | Visualizer | The callback pushes mono samples (after the EQ, **before** the volume) into an `rtrb` ring only while an atomic says someone watches; a new ring per output. The UI timer runs `realfft` (2048 points, 28 log bands) only while the bars are visible. | bars do not shrink with the volume; no cost when hidden |
@@ -215,7 +222,8 @@ types from the domain modules.
 ## Authentication (M3)
 
 - **Never** embed WebKitGTK, CEF, a WebView or any browser to log in to Google. Neiro never sees
-  the user's Google password.
+  the user's Google password. The device flow below is the **only way to sign in**; the browser
+  session further down is an optional extra for changing playlists.
 - **OAuth2 Device Flow** (RFC 8628) in `src/ytm/auth.rs`:
   1. `POST https://oauth2.googleapis.com/device/code` with the YouTube TV / "TVs and Limited Input
      devices" OAuth `client_id` and scope `https://www.googleapis.com/auth/youtube`
@@ -227,8 +235,8 @@ types from the domain modules.
   3. Store `access_token`, `refresh_token`, expiry and scope in `AppPaths`' OAuth token file
      (`$XDG_CONFIG_HOME/neiro/oauth.json`), created with mode `0600` and written atomically
      (temp file + rename). Never log tokens, codes or the client secret (not even at `debug`).
-  4. Attach `Authorization: Bearer <access_token>` to InnerTube requests of the TV client, and to the
-     playlist write endpoints (see "Account" under Decisions). Refresh with
+  4. Attach `Authorization: Bearer <access_token>` to InnerTube requests of the TV client only.
+     Refresh with
      `grant_type=refresh_token` shortly before expiry or on a 401, then retry once. If the refresh
      token is revoked (`invalid_grant`), delete the token file and return to the logged-out state.
   5. Logout deletes the token file (optionally revoking via `https://oauth2.googleapis.com/revoke`).
@@ -237,10 +245,21 @@ types from the domain modules.
   and Cancel. The button copies the code to the clipboard (in Slint: a read-only `TextInput`'s
   `select-all()` + `copy()`, no extra crate) and runs `xdg-open <verification_url>` off the UI
   thread. All strings `@tr` + Turkish, as usual.
+- **Browser session** (`BrowserCookie` / `BrowserSession` in `ytm/auth.rs`, playlist changes only):
+  imported from a browser (`linux/browser/`) or pasted as a `Cookie` header; it needs
+  `__Secure-3PAPISID` or `SAPISID`. Offered under EQ & Audio → Playlist editing and inside both
+  playlist dialogs, only while signed in. Deleted on sign-out, on a new sign-in, on a start that finds
+  no sign-in, and by "Disconnect". Never log cookies or the `SAPISIDHASH` (refusals are logged with them blanked);
+  never send them anywhere else, and never cache or copy the browser's database. A 401 marks it
+  expired until it is connected again. **Known limits:** it is the browser's *first* account
+  (`X-Goog-AuthUser: 0`, no brand-channel `X-Goog-PageId`), and nothing checks that it is the same
+  account as the OAuth one (checking would send the cookies to another endpoint); Google may rotate
+  or revoke the cookies at any time.
 - Keep the OAuth client ID/secret and the InnerTube clients that the bearer token is sent with in
   one place (`ytm/clients.rs`). The YouTube-on-TV credentials are used with the TV client (see
   "Account" under Decisions). **Known risk:** Google may reject them or the TV client at any time.
-  If so, stop and ask the owner; do not fall back to cookies or a WebView without asking.
+  If so, stop and ask the owner; do not fall back to cookies (beyond the playlist writes above) or a
+  WebView without asking.
 
 ## Packaging & self-updater (M4)
 
@@ -330,7 +349,7 @@ M4: `mpris-server` 0.11.0 (`tokio`; brings zbus 6), `futures-util` 0.3 (signal s
 features); `tokio` also has `fs`, `io-util`. CI-only tools (not crate deps): `cargo-deb`,
 `cargo-generate-rpm`.
 After M4: `ksni` 0.3.8 (Unlicense, `tokio`; brings zbus 5 beside MPRIS's zbus 6), `realfft` 3.5
-(already used by `rubato`).
+(already used by `rubato`); for the browser session `sha1` 0.11, `aes` 0.9, `cbc` 0.2, `pbkdf2` 0.13.
 Add a dependency only in the milestone that uses it. Prefer pure-Rust crates; ask before adding
 anything that links a C library not listed here.
 

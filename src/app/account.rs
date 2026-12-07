@@ -62,6 +62,7 @@ impl Controller {
 
     pub(super) fn on_restored(&mut self, signed_in: bool) {
         self.set_auth(|auth| auth.set_signed_in(signed_in));
+        self.show_browser_link();
         if signed_in {
             // Needed for the hearts everywhere, not only for the Library page.
             self.load_library();
@@ -149,6 +150,9 @@ impl Controller {
                     auth.set_dialog_open(false);
                 });
                 self.yt.signed_in();
+                // This may be another account than the one a browser was connected for (a
+                // sign-in revoked on the way does not pass through `on_signed_out`).
+                self.disconnect_browser();
                 self.prepare_streams();
                 self.load_library();
                 self.load_account();
@@ -220,6 +224,8 @@ impl Controller {
         self.liked.clear();
         self.clear_library();
         self.clear_playlists();
+        // The browser session went with the account.
+        self.close_browser_dialog();
         self.apply_status();
         self.refresh_player();
         // Nothing of the account stays on screen.

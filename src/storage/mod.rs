@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 pub use cache::{Cache, Kind as CacheKind};
 pub use db::{Store, Writer};
-pub use paths::AppPaths;
+pub use paths::{AppPaths, UserDirs};
 pub use private::PrivateFile;
 pub use token::{OAuthToken, TokenStore};
 

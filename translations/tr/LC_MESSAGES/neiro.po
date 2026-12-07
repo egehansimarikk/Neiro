@@ -593,3 +593,72 @@ msgstr "Çalma listesi oluşturulamadı: {}"
 
 msgid "Couldn't create “{}”: {}"
 msgstr "“{}” oluşturulamadı: {}"
+
+msgid "Your browser session has expired. Connect it again to create and change playlists."
+msgstr "Tarayıcı oturumunuzun süresi doldu. Çalma listesi oluşturmak ve düzenlemek için yeniden bağlayın."
+
+msgid "YouTube only lets a browser session create and change playlists. Connect yours to do that here."
+msgstr "YouTube, çalma listelerinin yalnızca bir tarayıcı oturumuyla oluşturulup düzenlenmesine izin veriyor. Bunu buradan yapmak için oturumunuzu bağlayın."
+
+msgid "Connect browser session"
+msgstr "Tarayıcı oturumu bağla"
+
+msgid "YouTube only lets a web browser session create and change playlists. Neiro copies your browser's YouTube cookies and uses them for that and nothing else."
+msgstr "YouTube, çalma listelerinin yalnızca bir web tarayıcısı oturumuyla oluşturulup düzenlenmesine izin veriyor. Neiro, tarayıcınızın YouTube çerezlerini kopyalar ve yalnızca bunun için kullanır."
+
+msgid "These cookies give access to your account. They stay on this computer and are deleted when you sign out. The browser's first account must be the one signed in to Neiro."
+msgstr "Bu çerezler hesabınıza erişim sağlar. Bu bilgisayarda kalır ve oturumu kapattığınızda silinir. Tarayıcıdaki ilk hesap, Neiro’da oturum açılan hesap olmalıdır."
+
+msgid "Import from Firefox"
+msgstr "Firefox’tan içe aktar"
+
+msgid "Import from Chrome or Brave"
+msgstr "Chrome veya Brave’den içe aktar"
+
+msgid "Or paste the Cookie header of a request to music.youtube.com:"
+msgstr "Ya da music.youtube.com’a giden bir isteğin Cookie başlığını yapıştırın:"
+
+msgid "Connect"
+msgstr "Bağla"
+
+msgid "Connecting…"
+msgstr "Bağlanıyor…"
+
+msgid "That browser was not found on this computer."
+msgstr "Bu tarayıcı bu bilgisayarda bulunamadı."
+
+msgid "That browser is not signed in to YouTube. Sign in at music.youtube.com and try again."
+msgstr "Bu tarayıcıda YouTube oturumu açık değil. music.youtube.com’da oturum açıp yeniden deneyin."
+
+msgid "Couldn't decrypt the cookies: the system keyring did not give the password. Paste the Cookie header instead."
+msgstr "Çerezlerin şifresi çözülemedi: sistem anahtarlığı parolayı vermedi. Bunun yerine Cookie başlığını yapıştırın."
+
+msgid "That is not a signed-in YouTube cookie: it has no SAPISID or __Secure-3PAPISID."
+msgstr "Bu, oturum açılmış bir YouTube çerezi değil: SAPISID veya __Secure-3PAPISID içermiyor."
+
+msgid "Couldn't connect: {}"
+msgstr "Bağlanılamadı: {}"
+
+msgid "Playlist editing"
+msgstr "Çalma listesi düzenleme"
+
+msgid "Connect Browser Session (for editing playlists)"
+msgstr "Tarayıcı Oturumu Bağla (Liste Düzenleme İçin)"
+
+msgid "Sign in first"
+msgstr "Önce oturum açın"
+
+msgid "The session has expired. Connect it again."
+msgstr "Oturumun süresi doldu. Yeniden bağlayın."
+
+msgid "Needed to create playlists and to add songs to them"
+msgstr "Çalma listesi oluşturmak ve listelere şarkı eklemek için gerekli"
+
+msgid "Connected with a pasted cookie"
+msgstr "Yapıştırılan çerezle bağlı"
+
+msgid "Connected from {}"
+msgstr "Bağlı tarayıcı: {}"
+
+msgid "Disconnect"
+msgstr "Bağlantıyı kes"

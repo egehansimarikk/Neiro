@@ -1,5 +1,6 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, TextField, LinearProgressIndicator, Elevation } from "@material";
-import { PlaylistState } from "../state.slint";
+import { PlaylistState, BrowserState, BrowserStatus } from "../state.slint";
+import { BrowserPrompt } from "browser_prompt.slint";
 import { Chip } from "chip.slint";
 
 // Material 3 dialog: name a new playlist, drawn over the whole window. A click outside does not
@@ -13,7 +14,15 @@ export component NewPlaylistDialog inherits Rectangle {
     property <int> privacy: 0;
     property <string> name;
     property <string> description;
-    property <bool> ready: root.name != "" && !PlaylistState.creating;
+    property <bool> can-edit: BrowserState.status == BrowserStatus.connected;
+    property <bool> ready: root.name != "" && !PlaylistState.creating && root.can-edit;
+    // Take the keyboard back when the dialog on top of this one closes.
+    property <bool> covered: BrowserState.dialog-open;
+    changed covered => {
+        if !root.covered {
+            keys.focus();
+        }
+    }
 
     function create() {
         if root.ready {
@@ -26,7 +35,7 @@ export component NewPlaylistDialog inherits Rectangle {
         scroll-event => { accept }
     }
 
-    FocusScope {
+    keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Escape {
                 PlaylistState.cancel-new();
@@ -88,6 +97,8 @@ export component NewPlaylistDialog inherits Rectangle {
                         }
                     }
                 }
+
+                if !root.can-edit: BrowserPrompt { }
 
                 if PlaylistState.creating: LinearProgressIndicator {
                     indeterminate: true;

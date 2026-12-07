@@ -1,0 +1,31 @@
+import { MaterialPalette, MaterialTypography, MaterialText, OutlineButton } from "@material";
+import { BrowserState, BrowserStatus } from "../state.slint";
+
+// In the playlist dialogs, while there is no browser session to change playlists with.
+export component BrowserPrompt inherits Rectangle {
+    border-radius: 16px;
+    background: MaterialPalette.surface_container;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+
+        MaterialText {
+            text: BrowserState.status == BrowserStatus.expired
+                ? @tr("Your browser session has expired. Connect it again to create and change playlists.")
+                : @tr("YouTube only lets a browser session create and change playlists. Connect yours to do that here.");
+            style: MaterialTypography.body_medium;
+            color: MaterialPalette.on_surface;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            alignment: start;
+
+            OutlineButton {
+                text: @tr("Connect browser session");
+                clicked => { BrowserState.open(); }
+            }
+        }
+    }
+}

@@ -412,6 +412,10 @@ impl Controller {
         });
     }
 
+    pub(super) fn clear_create_error(&self) {
+        self.set_playlist_ui(|ui| ui.set_create_error(Default::default()));
+    }
+
     pub(super) fn close_new_playlist(&mut self) {
         self.playlists.naming = false;
         self.set_playlist_ui(|ui| ui.set_new_open(false));
@@ -483,6 +487,8 @@ impl Controller {
         if !self.yt.session().is_signed_in() {
             return;
         }
+        // The browser session may have been found to be expired.
+        self.show_browser_link();
         // Whether the dialog that asked is still there.
         let waiting = match &creating.video_id {
             Some(video_id) => self
@@ -595,6 +601,7 @@ impl Controller {
             Ok(()) => self.edit_playlist_page(id, video_id, add),
             Err(err) => {
                 tracing::warn!(%err, "could not change a playlist");
+                self.show_browser_link();
                 self.playlists.known.set(id, video_id, !add);
                 self.apply_status();
                 let title = self

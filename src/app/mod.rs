@@ -4,6 +4,7 @@
 //! Network work runs on the I/O runtime and answers with a [`Msg`], handled on the next tick.
 
 mod account;
+mod browser;
 mod content;
 mod covers;
 mod desktop;
@@ -44,8 +45,9 @@ use crate::{
     },
     storage::{AppPaths, Cache, Store, Writer},
     ui::{
-        AppState, AppWindow, AuthState, EqState, LoadState, NoticeKind, Page, PlayerState,
-        PlaylistState, SearchFilter, UpdateState, artwork::Artwork, theme::ThemeEngine,
+        AppState, AppWindow, AuthState, BrowserState, EqState, LoadState, NoticeKind, Page,
+        PlayerState, PlaylistState, SearchFilter, UpdateState, artwork::Artwork,
+        theme::ThemeEngine,
     },
     ytm::{
         self, Library, Locale, YtMusic,
@@ -56,6 +58,7 @@ use crate::{
 
 use self::{
     account::{SignIn, SignInFailure},
+    browser::BrowserFlow,
     content::{Content, FeedKind},
     covers::Covers,
     desktop::Desktop,
@@ -149,6 +152,12 @@ enum Msg {
         result: Result<(), SignInFailure>,
     },
     SignedOut,
+    /// A browser session was asked for.
+    BrowserConnected {
+        generation: u64,
+        result: Result<(), browser::Failure>,
+    },
+    BrowserDisconnected,
     /// Name and picture of whoever is signed in.
     Account {
         generation: u64,
@@ -180,6 +189,8 @@ struct Controller {
     player: Playback,
     content: Content,
     sign_in: SignIn,
+    /// Connecting a browser session, for changing playlists.
+    browser: BrowserFlow,
     identity: Identity,
     /// Video ids of the account's liked songs.
     liked: HashSet<String>,
@@ -361,6 +372,7 @@ impl Controller {
             player: Playback::new(engine, saved.volume, seed),
             content: Content::default(),
             sign_in: SignIn::default(),
+            browser: BrowserFlow::default(),
             identity: Identity::default(),
             liked: HashSet::new(),
             playlists: Playlists::default(),
@@ -488,6 +500,10 @@ impl Controller {
             Msg::DeviceCode { generation, code } => self.on_device_code(generation, &code),
             Msg::SignInDone { generation, result } => self.on_sign_in_done(generation, result),
             Msg::SignedOut => self.on_signed_out(),
+            Msg::BrowserConnected { generation, result } => {
+                self.on_browser_connected(generation, result);
+            }
+            Msg::BrowserDisconnected => self.show_browser_link(),
             Msg::Account {
                 generation,
                 account,
@@ -624,6 +640,7 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     let auth = window.global::<AuthState>();
     let update = window.global::<UpdateState>();
     let playlists = window.global::<PlaylistState>();
+    let browser = window.global::<BrowserState>();
 
     macro_rules! on {
         ($global:expr, $method:ident, |$c:ident $(, $arg:ident : $ty:ty)*| $body:block) => {{
@@ -696,6 +713,17 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(playlists, on_create_for_song, |c, title: SharedString| {
         c.create_playlist_for_song(&title)
     });
+
+    // Browser session
+    on!(browser, on_open, |c| { c.open_browser_dialog() });
+    on!(browser, on_cancel, |c| { c.close_browser_dialog() });
+    on!(browser, on_read_browser, |c, family: i32| {
+        c.read_browser(family)
+    });
+    on!(browser, on_use_cookie, |c, cookie: SharedString| {
+        c.use_cookie(cookie.into())
+    });
+    on!(browser, on_disconnect, |c| { c.disconnect_browser() });
 
     // Updates
     on!(update, on_check_now, |c| {

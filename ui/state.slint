@@ -80,7 +80,10 @@ export enum SignInState { requesting, waiting, failed }
 
 export enum SignInError { denied, expired, other }
 
+// The browser session that playlists are changed with, and why one could not be connected.
+export enum BrowserStatus { missing, connected, expired }
 
+export enum BrowserError { none, no-profile, not-signed-in, keyring, not-a-cookie, other }
 
 export enum UpdateStage { available, downloading, installing, done, failed }
 
@@ -335,6 +338,22 @@ export global PlaylistState {
     callback cancel-new();
     callback create(title: string, description: string, privacy: int); // 0 private, 1 unlisted, 2 public
     callback create-for-song(title: string); // private, with the dialog's song
+}
+
+// A web browser's YouTube session: Google refuses the OAuth sign-in for changing playlists.
+export global BrowserState {
+    in property <BrowserStatus> status;
+    in property <string> source; // the browser's name; empty for a pasted cookie
+    in property <bool> dialog-open;
+    in property <bool> busy;
+    in property <BrowserError> error;
+    in property <string> error-detail;
+
+    callback open();
+    callback cancel();
+    callback read-browser(family: int); // 0 Firefox, 1 Chrome and its relatives
+    callback use-cookie(cookie: string);
+    callback disconnect();
 }
 
 // The self-updater.

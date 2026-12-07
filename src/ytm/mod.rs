@@ -4,7 +4,8 @@
 //! * `WEB_REMIX` for search, pages, radio, plain lyrics, the signed-out Home and Explore, and
 //!   the radios and related rows of the signed-in ones: always anonymous;
 //! * `ANDROID_MUSIC` for time-synced lyrics;
-//! * `ANDROID` (then `IOS` if refused) with the account, for making and changing playlists;
+//! * `WEB_REMIX` with a connected browser session's cookies, only for making and changing
+//!   playlists (Google refuses the OAuth token for that);
 //! * `TVHTML5` for everything else that needs the OAuth account (library, likes, name, the signed-in
 //!   Home and Explore) and first for stream URLs when signed in (Premium quality), with the [`solver`]
 //!   for its ciphered URLs;
@@ -28,6 +29,7 @@ pub mod stream;
 mod tv;
 
 pub use api::{Library, YtMusic};
+pub use auth::BrowserLink;
 pub use innertube::Locale;
 
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +53,12 @@ pub enum Error {
     Unplayable(String),
     #[error("YouTube did not change the playlist")]
     EditRefused,
+    #[error("no browser session is connected")]
+    NoBrowserSession,
+    #[error("YouTube refused the browser session; connect it again")]
+    BrowserExpired,
+    #[error("there is no YouTube sign-in in that cookie")]
+    BrowserCookie,
     #[error("signature solver: {0}")]
     Solver(String),
     #[error(transparent)]

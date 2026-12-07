@@ -1,6 +1,7 @@
-//! Linux desktop integration: MPRIS2, the system tray, the file-chooser portal, install-type
-//! detection and the self-updater.
+//! Linux desktop integration: MPRIS2, the system tray, the file-chooser portal, reading a web
+//! browser's YouTube session, install-type detection and the self-updater.
 
+pub mod browser;
 pub mod install;
 pub mod mpris;
 pub mod portal;

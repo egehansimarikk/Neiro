@@ -1,27 +1,49 @@
-//! The InnerTube transport: request context per client, visitor id, bearer auth.
+//! The InnerTube transport: request context per client, visitor id, bearer auth, and the
+//! browser's cookies for playlist changes.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use reqwest::{
+    StatusCode,
+    header::{AUTHORIZATION, COOKIE, HeaderValue},
+};
 use serde_json::{Map, Value, json};
 
 use super::{
     Error,
-    auth::Session,
+    auth::{BrowserCookie, Session, now},
     clients::{Profile, WEB_REMIX},
     json::str_at,
 };
 
-/// Endpoints whose refusals are logged in full.
-const PLAYLIST_WRITES: [&str; 2] = ["playlist/create", "browse/edit_playlist"];
+/// Shorter cookie values are settings, not secrets, and blanking them would garble a log.
+const SECRET_LENGTH: usize = 8;
+
+/// The requests that change the account's playlists: the only ones a browser's cookies are ever
+/// sent with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaylistWrite {
+    Create,
+    Edit,
+}
+
+impl PlaylistWrite {
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::Create => "playlist/create",
+            Self::Edit => "browse/edit_playlist",
+        }
+    }
+}
 
 /// An error answer that is safe to log: without `responseContext` (visitor id, tracking) and with
 /// any echo of the request's secrets blanked out.
-fn sanitized(mut body: Value, secrets: &[Option<&str>]) -> String {
+fn sanitized(mut body: Value, secrets: &[&str]) -> String {
     if let Some(object) = body.as_object_mut() {
         object.remove("responseContext");
     }
     let mut text = body.to_string();
-    for secret in secrets.iter().flatten().filter(|s| !s.is_empty()) {
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
         text = text.replace(secret, "[redacted]");
     }
     text
@@ -43,8 +65,7 @@ impl Default for Locale {
     }
 }
 
-/// Whom a request is made as. The bearer token is only for the TV clients and, for playlist
-/// changes, `ANDROID_EDIT` and `IOS_EDIT`.
+/// Whom a request is made as. The bearer token is only for the TV clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
     Anonymous,
@@ -124,9 +145,6 @@ impl InnerTube {
         client.insert("gl".into(), locale.gl.into());
         for (key, value) in profile.fields {
             client.insert((*key).into(), (*value).into());
-        }
-        if let Some(sdk) = profile.android_sdk {
-            client.insert("androidSdkVersion".into(), sdk.into());
         }
         if let Some(visitor) = visitor {
             client.insert("visitorData".into(), visitor.into());
@@ -222,34 +240,9 @@ impl InnerTube {
         token: Option<&str>,
         visitor: Option<&str>,
     ) -> Result<Value, Error> {
-        let response = self
-            .request(profile, endpoint, body, query, token, visitor)
-            .send()
-            .await?;
-        let status = response.status();
-        let bytes = response.bytes().await?;
-        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        if !status.is_success() {
-            // Which field YouTube objects to is only in the details, not in the message.
-            if status.is_client_error() && PLAYLIST_WRITES.contains(&endpoint) {
-                tracing::warn!(
-                    client = profile.name,
-                    endpoint,
-                    status = status.as_u16(),
-                    body = %sanitized(value.clone(), &[token, visitor]),
-                    "playlist change refused"
-                );
-            }
-            return Err(Error::Status {
-                status: status.as_u16(),
-                message: str_at(&value, "/error/message")
-                    .unwrap_or("no details")
-                    .to_owned(),
-            });
-        }
-        if value.is_null() {
-            return Err(Error::Parse("the response is not JSON"));
-        }
+        let request = self.request(profile, endpoint, body, query, token, visitor);
+        let (status, value) = exchange(request).await?;
+        let value = accepted(status, value)?;
         // Only an anonymous answer's id is adopted, or later requests would carry the account's.
         if token.is_none()
             && self.visitor().is_none()
@@ -259,15 +252,96 @@ impl InnerTube {
         }
         Ok(value)
     }
+
+    /// A `WEB_REMIX` request as the web app in a signed-in browser makes it.
+    fn browser_request(
+        &self,
+        write: PlaylistWrite,
+        body: &str,
+        visitor: Option<&str>,
+        cookie: &BrowserCookie,
+        authorization: &str,
+    ) -> Result<reqwest::RequestBuilder, Error> {
+        let sensitive = |text: &str| {
+            let mut value = HeaderValue::from_str(text).map_err(|_| Error::BrowserCookie)?;
+            value.set_sensitive(true);
+            Ok::<_, Error>(value)
+        };
+        Ok(self
+            .request(&WEB_REMIX, write.endpoint(), body, &[], None, visitor)
+            .header(COOKIE, sensitive(cookie.header())?)
+            .header(AUTHORIZATION, sensitive(authorization)?)
+            .header("X-Origin", WEB_REMIX.origin)
+            // The first account signed in to that browser.
+            .header("X-Goog-AuthUser", "0"))
+    }
+
+    /// Change a playlist with a browser's session. `body` is merged with the context.
+    pub async fn write_playlist(
+        &self,
+        write: PlaylistWrite,
+        mut body: Map<String, Value>,
+        cookie: &BrowserCookie,
+    ) -> Result<Value, Error> {
+        if let Err(err) = self.ensure_visitor().await {
+            tracing::debug!(%err, "no visitor id");
+        }
+        let visitor = self.visitor();
+        body.insert("context".into(), self.context(&WEB_REMIX, visitor.clone()));
+        let body = Value::Object(body).to_string();
+        let authorization = cookie.authorization(now());
+        let request =
+            self.browser_request(write, &body, visitor.as_deref(), cookie, &authorization)?;
+        let (status, value) = exchange(request).await?;
+        // Which field YouTube objects to is only in the details, not in the message.
+        if status.is_client_error() {
+            let secrets: Vec<&str> = cookie
+                .values()
+                .filter(|v| v.len() >= SECRET_LENGTH)
+                .chain([authorization.as_str()])
+                .chain(visitor.as_deref())
+                .collect();
+            tracing::warn!(
+                endpoint = write.endpoint(),
+                status = status.as_u16(),
+                body = %sanitized(value.clone(), &secrets),
+                "playlist change refused"
+            );
+        }
+        accepted(status, value)
+    }
+}
+
+/// Send a request and read its answer; one that is not JSON is `Null`.
+async fn exchange(request: reqwest::RequestBuilder) -> Result<(StatusCode, Value), Error> {
+    let response = request.send().await?;
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+fn accepted(status: StatusCode, value: Value) -> Result<Value, Error> {
+    if !status.is_success() {
+        return Err(Error::Status {
+            status: status.as_u16(),
+            message: str_at(&value, "/error/message")
+                .unwrap_or("no details")
+                .to_owned(),
+        });
+    }
+    if value.is_null() {
+        return Err(Error::Parse("the response is not JSON"));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        storage::TokenStore,
-        ytm::clients::{ANDROID_EDIT, IOS_EDIT, TV_STREAMS},
-    };
+    use crate::{storage::TokenStore, ytm::clients::TV_STREAMS};
 
     fn transport() -> InnerTube {
         let http = reqwest::Client::new();
@@ -277,36 +351,40 @@ mod tests {
     }
 
     #[test]
-    fn playlists_are_changed_as_the_mobile_apps_with_the_account() {
+    fn playlists_are_changed_as_the_web_app_with_the_browsers_session() {
         let it = transport();
-        let android = it.context(&ANDROID_EDIT, Some("visitor".into()));
-        assert_eq!(android["client"]["clientName"], "ANDROID");
-        assert_eq!(android["client"]["clientVersion"], "19.44.38");
-        assert_eq!(android["client"]["androidSdkVersion"], 34);
-        let ios = it.context(&IOS_EDIT, Some("visitor".into()));
-        assert_eq!(ios["client"]["clientName"], "IOS");
-        assert_eq!(ios["client"]["clientVersion"], "19.45.4");
-        assert_eq!(ios["client"]["deviceMake"], "Apple");
-        assert_eq!(ios["client"]["deviceModel"], "iPhone16,2");
-        assert_eq!(ios["client"]["osVersion"], "18.1.0");
-        assert!(ios["client"].get("androidSdkVersion").is_none());
-
-        for profile in [&ANDROID_EDIT, &IOS_EDIT] {
+        let cookie = BrowserCookie::parse("SID=sid; __Secure-3PAPISID=papisid", "").unwrap();
+        for (write, path) in [
+            (PlaylistWrite::Create, "/youtubei/v1/playlist/create"),
+            (PlaylistWrite::Edit, "/youtubei/v1/browse/edit_playlist"),
+        ] {
             let request = it
-                .request(
-                    profile,
-                    "playlist/create",
-                    "{}",
-                    &[],
-                    Some("token"),
-                    Some("visitor"),
-                )
+                .browser_request(write, "{}", Some("visitor"), &cookie, "SAPISIDHASH 1_ab")
+                .unwrap()
                 .build()
                 .unwrap();
-            assert_eq!(request.headers()["user-agent"], profile.user_agent);
-            assert_eq!(request.headers()["x-goog-visitor-id"], "visitor");
-            assert_eq!(request.headers()["authorization"], "Bearer token");
-            assert_eq!(request.url().host_str(), Some("www.youtube.com"));
+            assert_eq!(request.url().host_str(), Some("music.youtube.com"));
+            assert_eq!(request.url().path(), path);
+            let headers = request.headers();
+            assert_eq!(headers["cookie"], cookie.header());
+            assert!(headers["cookie"].is_sensitive());
+            assert_eq!(headers["authorization"], "SAPISIDHASH 1_ab");
+            assert_eq!(headers["origin"], "https://music.youtube.com");
+            assert_eq!(headers["x-goog-authuser"], "0");
+            assert_eq!(headers["x-youtube-client-name"], "67");
+        }
+    }
+
+    #[test]
+    fn no_other_request_carries_a_cookie() {
+        let it = transport();
+        for token in [None, Some("token")] {
+            let request = it
+                .request(&WEB_REMIX, "browse", "{}", &[], token, None)
+                .build()
+                .unwrap();
+            assert!(request.headers().get("cookie").is_none());
+            assert!(request.headers().get("x-goog-authuser").is_none());
         }
     }
 
@@ -319,12 +397,12 @@ mod tests {
             },
             "responseContext": { "visitorData": "another" },
         });
-        let logged = sanitized(body, &[Some("tok-1"), Some("vis-1")]);
+        let logged = sanitized(body, &["tok-1", "vis-1"]);
         assert!(logged.contains("invalid argument") && logged.contains(r#""field":"title""#));
         for secret in ["tok-1", "vis-1", "another"] {
             assert!(!logged.contains(secret), "{logged}");
         }
-        assert_eq!(sanitized(Value::Null, &[None, Some("")]), "null");
+        assert_eq!(sanitized(Value::Null, &[""]), "null");
     }
 
     #[test]

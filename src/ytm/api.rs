@@ -13,9 +13,9 @@ use serde_json::{Map, Value};
 
 use super::{
     Error,
-    auth::Session,
-    clients::{ANDROID_EDIT, ANDROID_MUSIC, IOS_EDIT, TV, WEB_REMIX},
-    innertube::{Auth, InnerTube, Locale},
+    auth::{BrowserCookie, BrowserLink, BrowserSession, Session},
+    clients::{ANDROID_MUSIC, TV, WEB_REMIX},
+    innertube::{Auth, InnerTube, Locale, PlaylistWrite},
     json::str_at,
     lyrics,
     model::{
@@ -76,6 +76,8 @@ pub struct YtMusic {
     http: reqwest::Client,
     innertube: InnerTube,
     session: Arc<Session>,
+    /// Cookies for changing playlists, if the user connected a browser.
+    browser: BrowserSession,
     solver: Solver,
     streams: Cache,
     account_file: PrivateFile,
@@ -178,36 +180,6 @@ async fn own_or_public(
     public.await
 }
 
-/// The second request only if YouTube refused the first with a client error, so that it cannot
-/// have changed anything: after a lost connection or a server error it might have, and asking
-/// again could make a second playlist. When both are refused, the first reason is given.
-async fn unless_refused<T>(
-    first: impl Future<Output = Result<T, Error>>,
-    second: impl Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
-    let refused = |err: &Error| {
-        matches!(
-            err,
-            Error::Status {
-                status: 400..=499,
-                ..
-            }
-        )
-    };
-    let reason = match first.await {
-        Err(err) if refused(&err) => err,
-        answer => return answer,
-    };
-    tracing::warn!(err = %reason, "refused as ANDROID, trying IOS");
-    match second.await {
-        Err(err) if refused(&err) => {
-            tracing::warn!(%err, "refused as IOS too");
-            Err(reason)
-        }
-        answer => answer,
-    }
-}
-
 /// What a signed-in feed could not get. The rows that did arrive are shown; with none at all,
 /// the first failure is the answer.
 #[derive(Default)]
@@ -268,6 +240,7 @@ impl YtMusic {
         Ok(Self {
             innertube: InnerTube::new(http.clone(), Arc::clone(&session), locale),
             session,
+            browser: BrowserSession::new(paths.browser_file()),
             solver: Solver::new(http.clone(), paths.player_cache_dir()),
             http,
             streams: Cache::default(),
@@ -718,19 +691,60 @@ impl YtMusic {
         Ok(songs.into_iter().map(|s| s.video_id).collect())
     }
 
-    /// A request that changes the account's playlists. The TV client is refused these.
+    /// A request that changes the account's playlists: made with the connected browser's
+    /// session, because Google refuses these to the OAuth token.
     async fn playlist_write(
         &self,
-        endpoint: &str,
+        write: PlaylistWrite,
         request: Map<String, Value>,
     ) -> Result<Value, Error> {
-        unless_refused(
-            self.innertube
-                .call(&ANDROID_EDIT, endpoint, request.clone(), Auth::Account),
-            self.innertube
-                .call(&IOS_EDIT, endpoint, request, Auth::Account),
-        )
+        if !self.session.is_signed_in() {
+            return Err(Error::SignedOut);
+        }
+        let cookie = self.browser.cookie().ok_or(Error::NoBrowserSession)?;
+        match self.innertube.write_playlist(write, request, &cookie).await {
+            Err(Error::Status { status: 401, .. }) => {
+                self.browser.refused(&cookie);
+                Err(Error::BrowserExpired)
+            }
+            answer => answer,
+        }
+    }
+
+    // ── Browser session ─────────────────────────────────────────────────────
+
+    pub fn browser_link(&self) -> BrowserLink {
+        self.browser.link()
+    }
+
+    /// Keep a browser's `Cookie` header for changing playlists; `source` names the browser, and
+    /// is empty for a pasted one. Nothing is sent anywhere yet.
+    pub async fn connect_browser(
+        self: &Arc<Self>,
+        header: &str,
+        source: &str,
+    ) -> Result<(), Error> {
+        let cookie = BrowserCookie::parse(header, source).ok_or(Error::BrowserCookie)?;
+        let this = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            this.browser.connect(cookie, || this.session.is_signed_in())
+        })
         .await
+        .map_err(|e| Error::OAuth(e.to_string()))?
+    }
+
+    /// Blocking.
+    fn forget_browser(&self) {
+        if let Err(err) = self.browser.forget() {
+            tracing::warn!(%err, "could not delete the browser session");
+        }
+    }
+
+    pub async fn disconnect_browser(self: &Arc<Self>) {
+        let this = Arc::clone(self);
+        if let Err(err) = tokio::task::spawn_blocking(move || this.forget_browser()).await {
+            tracing::warn!(%err, "could not disconnect the browser");
+        }
     }
 
     /// The account's own playlists, as tile ids: those YouTube offers to add a video to. The
@@ -761,7 +775,7 @@ impl YtMusic {
         privacy: Privacy,
     ) -> Result<String, Error> {
         let request = playlist_creation(title, description, privacy);
-        let response = self.playlist_write("playlist/create", request).await?;
+        let response = self.playlist_write(PlaylistWrite::Create, request).await?;
         dump("playlist-create", &response);
         created_playlist(&response).ok_or(Error::Parse("no id for the new playlist"))
     }
@@ -774,7 +788,7 @@ impl YtMusic {
         add: bool,
     ) -> Result<(), Error> {
         let request = playlist_edit(playlist_id, video_id, add);
-        let response = self.playlist_write("browse/edit_playlist", request).await?;
+        let response = self.playlist_write(PlaylistWrite::Edit, request).await?;
         if str_at(&response, "/status") != Some("STATUS_SUCCEEDED") {
             return Err(Error::EditRefused);
         }
@@ -959,9 +973,13 @@ impl YtMusic {
         let read = tokio::task::spawn_blocking(move || {
             if !signed_in {
                 this.forget_account();
+                this.forget_browser();
             } else {
                 let saved = this.account_file.load().ok().flatten();
                 *this.remembered() = saved.unwrap_or_default();
+                if let Err(err) = this.browser.load() {
+                    tracing::warn!(%err, "could not read the browser session");
+                }
             }
         });
         if let Err(err) = read.await {
@@ -988,12 +1006,16 @@ impl YtMusic {
         self.streams.clear();
     }
 
-    /// Delete everything that identifies the user: token, name.
+    /// Delete everything that identifies the user: token, name, browser session.
     pub async fn sign_out(self: &Arc<Self>) -> Result<(), Error> {
         let result = self.session.sign_out().await;
         self.streams.clear();
         let this = Arc::clone(self);
-        if let Err(err) = tokio::task::spawn_blocking(move || this.forget_account()).await {
+        let forget = move || {
+            this.forget_account();
+            this.forget_browser();
+        };
+        if let Err(err) = tokio::task::spawn_blocking(forget).await {
             tracing::warn!(%err, "could not forget the account");
         }
         result
@@ -1126,27 +1148,6 @@ mod tests {
                 "removedVideoId": "vid00000001",
             }])
         );
-    }
-
-    #[tokio::test]
-    async fn a_second_client_is_tried_only_when_the_first_is_refused() {
-        let status = |status| Error::Status {
-            status,
-            message: "no".into(),
-        };
-        let unasked = || async { panic!("it may have been done already") };
-
-        assert_eq!(unless_refused(async { Ok(1) }, unasked()).await.unwrap(), 1);
-        let server = async { Err(status(500)) };
-        assert!(unless_refused(server, unasked()).await.is_err());
-
-        let refused = async { Err(status(400)) };
-        let second = unless_refused(refused, async { Ok(2) }).await;
-        assert_eq!(second.unwrap(), 2);
-
-        let refused = async { Err(status(400)) };
-        let both: Result<u8, _> = unless_refused(refused, async { Err(status(403)) }).await;
-        assert!(matches!(both, Err(Error::Status { status: 400, .. })));
     }
 
     #[test]

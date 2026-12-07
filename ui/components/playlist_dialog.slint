@@ -1,5 +1,6 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, TextField, LinearProgressIndicator, Elevation, ScrollView, CheckBoxTile, CheckState } from "@material";
-import { PlaylistState, LoadState, AppIcons } from "../state.slint";
+import { PlaylistState, BrowserState, BrowserStatus, LoadState, AppIcons } from "../state.slint";
+import { BrowserPrompt } from "browser_prompt.slint";
 
 // Material 3 dialog: tick the playlists a song belongs to, drawn over the whole window.
 export component PlaylistDialog inherits Rectangle {
@@ -17,6 +18,16 @@ export component PlaylistDialog inherits Rectangle {
     }
 
     changed created => { root.stop-naming(); }
+
+    // Without a browser session the ticks can be seen but not changed.
+    property <bool> can-edit: BrowserState.status == BrowserStatus.connected;
+    // Take the keyboard back when the dialog on top of this one closes.
+    property <bool> covered: BrowserState.dialog-open;
+    changed covered => {
+        if !root.covered {
+            keys.focus();
+        }
+    }
 
     // Swallow clicks and scrolling aimed at the window behind; a click outside closes.
     TouchArea {
@@ -96,7 +107,7 @@ export component PlaylistDialog inherits Rectangle {
                         supporting_text: choice.state == LoadState.loading ? @tr("Checking…")
                             : choice.state == LoadState.failed ? @tr("Couldn't check this playlist")
                             : "";
-                        enabled: choice.state == LoadState.ready;
+                        enabled: choice.state == LoadState.ready && root.can-edit;
                         check_state: choice.checked ? CheckState.checked : CheckState.unchecked;
                         checked_state_changed(state) => {
                             PlaylistState.toggle(i, state == CheckState.checked);
@@ -104,7 +115,9 @@ export component PlaylistDialog inherits Rectangle {
                     }
                 }
 
-                if PlaylistState.state == LoadState.ready && !root.naming: HorizontalLayout {
+                if PlaylistState.state == LoadState.ready && !root.can-edit: BrowserPrompt { }
+
+                if PlaylistState.state == LoadState.ready && root.can-edit && !root.naming: HorizontalLayout {
                     alignment: start;
 
                     TextButton {
@@ -114,7 +127,7 @@ export component PlaylistDialog inherits Rectangle {
                     }
                 }
 
-                if PlaylistState.state == LoadState.ready && root.naming: form := VerticalLayout {
+                if PlaylistState.state == LoadState.ready && root.can-edit && root.naming: form := VerticalLayout {
                     spacing: 8px;
 
                     property <string> title;
@@ -185,7 +198,7 @@ export component PlaylistDialog inherits Rectangle {
 
                     if PlaylistState.state != LoadState.failed: FilledButton {
                         text: @tr("Save");
-                        enabled: PlaylistState.changed;
+                        enabled: PlaylistState.changed && root.can-edit;
                         clicked => { PlaylistState.save(); }
                     }
                 }

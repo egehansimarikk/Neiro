@@ -1,0 +1,153 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, OutlineButton, TextButton, TextField, LinearProgressIndicator, Elevation } from "@material";
+import { BrowserState, BrowserError } from "../state.slint";
+
+// Material 3 dialog: give Neiro a browser's YouTube session, for changing playlists. Drawn over
+// the whole window, the playlist dialogs included.
+export component BrowserDialog inherits Rectangle {
+    background: MaterialPalette.scrim.with-alpha(0.55);
+    accessible-role: groupbox;
+    accessible-label: @tr("Connect browser session");
+
+    property <string> cookie;
+
+    function connect() {
+        if root.cookie != "" && !BrowserState.busy {
+            BrowserState.use-cookie(root.cookie);
+        }
+    }
+
+    // Swallow clicks and scrolling aimed at the window behind.
+    TouchArea {
+        scroll-event => { accept }
+    }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                BrowserState.cancel();
+            }
+            accept
+        }
+
+        Elevation {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: card.min-height;
+            border_radius: MaterialStyleMetrics.border_radius_28;
+            background: MaterialPalette.surface_container_high;
+
+            TouchArea { }
+
+            card := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                MaterialText {
+                    text: @tr("Connect browser session");
+                    style: MaterialTypography.headline_small;
+                    color: MaterialPalette.on_surface;
+                }
+
+                MaterialText {
+                    text: @tr("YouTube only lets a web browser session create and change playlists. Neiro copies your browser's YouTube cookies and uses them for that and nothing else.");
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+
+                MaterialText {
+                    text: @tr("These cookies give access to your account. They stay on this computer and are deleted when you sign out. The browser's first account must be the one signed in to Neiro.");
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+
+                    OutlineButton {
+                        text: @tr("Import from Firefox");
+                        enabled: !BrowserState.busy;
+                        clicked => { BrowserState.read-browser(0); }
+                    }
+
+                    OutlineButton {
+                        text: @tr("Import from Chrome or Brave");
+                        enabled: !BrowserState.busy;
+                        clicked => { BrowserState.read-browser(1); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 8px;
+
+                    MaterialText {
+                        text: @tr("Or paste the Cookie header of a request to music.youtube.com:");
+                        style: MaterialTypography.body_small;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        TextField {
+                            horizontal-stretch: 1;
+                            label: "Cookie";
+                            input-type: InputType.password;
+                            text <=> root.cookie;
+                            enabled: !BrowserState.busy;
+                            accepted => { root.connect(); }
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    BrowserState.cancel();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+
+                            TextButton {
+                                text: @tr("Connect");
+                                enabled: root.cookie != "" && !BrowserState.busy;
+                                clicked => { root.connect(); }
+                            }
+                        }
+                    }
+                }
+
+                if BrowserState.busy: LinearProgressIndicator {
+                    indeterminate: true;
+                    accessible-label: @tr("Connecting…");
+                }
+
+                if BrowserState.error != BrowserError.none: MaterialText {
+                    text: BrowserState.error == BrowserError.no-profile ? @tr("That browser was not found on this computer.")
+                        : BrowserState.error == BrowserError.not-signed-in ? @tr("That browser is not signed in to YouTube. Sign in at music.youtube.com and try again.")
+                        : BrowserState.error == BrowserError.keyring ? @tr("Couldn't decrypt the cookies: the system keyring did not give the password. Paste the Cookie header instead.")
+                        : BrowserState.error == BrowserError.not-a-cookie ? @tr("That is not a signed-in YouTube cookie: it has no SAPISID or __Secure-3PAPISID.")
+                        : @tr("Couldn't connect: {}", BrowserState.error-detail);
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.error;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    TextButton {
+                        text: @tr("Cancel");
+                        clicked => { BrowserState.cancel(); }
+                    }
+                }
+            }
+        }
+    }
+}
