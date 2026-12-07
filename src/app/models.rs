@@ -236,6 +236,7 @@ impl Controller {
                 ShelfData {
                     title: shelf.title.as_str().into(),
                     strapline: shelf.strapline.as_str().into(),
+                    personal: shelf.personal,
                     songs: self.tracks_model(&songs),
                     cards: self.cards_model(cards),
                 }

@@ -326,3 +326,40 @@ fn parses_saved_responses() {
     let plain = plain_lyrics(&load("lyrics_plain")).expect("plain");
     println!("plain: {} lines, {:?}", plain.lines.len(), plain.source);
 }
+
+#[test]
+fn reads_the_account_from_either_menu() {
+    let menu = json!({"actions": [{"openPopupAction": {"popup": {"multiPageMenuRenderer": {
+        "header": {"activeAccountHeaderRenderer": {
+            "accountName": {"runs": [{"text": "Deniz Örnek"}]},
+            "accountPhoto": {"thumbnails": [
+                {"url": "//yt3.example/small"}, {"url": "//yt3.example/large"}
+            ]}
+        }}
+    }}}}]});
+    let account = account(&menu).unwrap();
+    assert_eq!(account.name, "Deniz Örnek");
+    assert_eq!(account.avatar.as_deref(), Some("https://yt3.example/large"));
+
+    let list = json!({"contents": [{"accountSectionListRenderer": {"contents": [
+        {"accountItemSectionRenderer": {"contents": [
+            {"accountItem": {"accountName": {"simpleText": "Other"}, "isSelected": false}},
+            {"accountItem": {"accountName": {"simpleText": "Chosen"}, "isSelected": true}}
+        ]}}
+    ]}}]});
+    let chosen = super::account(&list).unwrap();
+    assert_eq!((chosen.name.as_str(), chosen.avatar), ("Chosen", None));
+    assert!(super::account(&json!({})).is_none());
+}
+
+#[test]
+fn notices_a_signed_out_answer() {
+    let answer = |value: &str| {
+        json!({"responseContext": {"serviceTrackingParams": [
+            {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": value}]}
+        ]}})
+    };
+    assert_eq!(logged_in(&answer("1")), Some(true));
+    assert_eq!(logged_in(&answer("0")), Some(false));
+    assert_eq!(logged_in(&json!({})), None);
+}

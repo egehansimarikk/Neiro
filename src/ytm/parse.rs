@@ -8,7 +8,8 @@ use serde_json::Value;
 use super::{
     json::{at, find, str_at, text, text_at, walk},
     model::{
-        Card, CardKind, Continuation, Feed, Item, LyricLine, Lyrics, Page, Radio, Shelf, Song,
+        Account, Card, CardKind, Continuation, Feed, Item, LyricLine, Lyrics, Page, Radio, Shelf,
+        Song,
     },
 };
 
@@ -322,6 +323,7 @@ fn shelf(key: &str, value: &Value) -> Option<Shelf> {
         title,
         strapline,
         items,
+        personal: false,
     })
 }
 
@@ -528,6 +530,48 @@ pub fn radio(root: &Value) -> Radio {
         songs,
         continuation: continuation(panel),
     }
+}
+
+// ── Account ─────────────────────────────────────────────────────────────────
+
+fn account_from(value: &Value) -> Option<Account> {
+    let name = text_at(value, "/accountName");
+    (!name.is_empty()).then(|| Account {
+        name,
+        avatar: thumbnail(value.get("accountPhoto")),
+    })
+}
+
+/// The signed-in account in an `account/account_menu` response (`WEB_REMIX` or TV), or the
+/// selected one of TV's `account/accounts_list`.
+pub fn account(root: &Value) -> Option<Account> {
+    let mut found = None;
+    walk(root, &mut |key, v| {
+        let candidate = match key {
+            "activeAccountHeaderRenderer" => true,
+            "accountItem" | "accountItemRenderer" => {
+                v.get("isSelected").and_then(Value::as_bool) == Some(true)
+            }
+            _ => return false,
+        };
+        if candidate && found.is_none() {
+            found = account_from(v);
+        }
+        true
+    });
+    found
+}
+
+/// Whether YouTube answered as a signed-in user, when the response says.
+pub fn logged_in(root: &Value) -> Option<bool> {
+    let services = at(root, "/responseContext/serviceTrackingParams")?.as_array()?;
+    services
+        .iter()
+        .filter_map(|s| s.get("params")?.as_array())
+        .flatten()
+        .find(|p| str_at(p, "/key") == Some("logged_in"))
+        .and_then(|p| str_at(p, "/value"))
+        .map(|v| v == "1")
 }
 
 // ── Lyrics ──────────────────────────────────────────────────────────────────

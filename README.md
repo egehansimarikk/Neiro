@@ -49,11 +49,16 @@ relies on private APIs that can change or stop working without notice.
 
 - Direct InnerTube API: Home, Explore, Search with filters (songs, albums, artists, playlists),
   album, artist and playlist pages, radio and synced lyrics.
-- Stream URLs come from the `VISIONOS` client. For signed-in users, a TV-client fallback solves
-  YouTube's signature challenge in an embedded QuickJS runtime.
-- Sign-in uses the **OAuth2 Device Flow** (`google.com/device`) for your library, playlists and
-  likes. There is no embedded WebView, and Neiro never sees your Google password.
-- Home, search and lyrics are always requested anonymously, so **Home is not personalised**.
+- Signed in, stream URLs are asked for with the TV client first (its signature challenge is solved
+  in an embedded QuickJS runtime), which is how Premium accounts can get 256 kbps. Otherwise, or if
+  that fails, they come from the anonymous `VISIONOS` client (128 kbps).
+- Sign-in uses the **OAuth2 Device Flow** (`google.com/device`) for your library, playlists, likes,
+  name and picture, and adds your TV recommendations to Home and Explore. There is no embedded
+  WebView, and Neiro never sees your Google password.
+- Optional: import your browser's YouTube cookies (Settings) to get the same Home and Explore as on
+  music.youtube.com. These cookies give full access to your Google account; Neiro stores them
+  readable only by you and deletes them when you sign out.
+- Search and lyrics are always requested anonymously.
 
 ### Linux integration
 
@@ -64,8 +69,8 @@ relies on private APIs that can change or stop working without notice.
 
 | Path | Contents |
 |---|---|
-| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`, mode `0600`) |
-| `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, player script, downloaded updates |
+| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`) and imported cookies (`cookies.json`), both mode `0600` |
+| `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, account name, player script, downloaded updates |
 
 ## Architecture
 

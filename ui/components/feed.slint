@@ -7,6 +7,8 @@ import { TrackRow } from "track_row.slint";
 export component ShelfSection {
     in property <ShelfData> shelf;
 
+    // TV recommendation rows do not always carry a title.
+    property <string> title: root.shelf.title == "" && root.shelf.personal ? @tr("For you") : root.shelf.title;
     property <int> columns: root.width > 1100px ? 3 : root.width > 760px ? 2 : 1;
     property <int> shown: min(root.shelf.songs.length, 12);
     property <int> rows: ceil(root.shown / root.columns);
@@ -15,7 +17,7 @@ export component ShelfSection {
         spacing: 8px;
 
         if root.shelf.cards.length > 0: Shelf {
-            title: root.shelf.title;
+            title: root.title;
             overline: root.shelf.strapline;
             cards: root.shelf.cards;
             card-clicked(card) => { AppState.open-page(card.id); }
@@ -28,7 +30,7 @@ export component ShelfSection {
             // The title is already above the tiles when there are some.
             if root.shelf.cards.length == 0: SectionHeader {
                 overline: root.shelf.strapline;
-                title: root.shelf.title;
+                title: root.title;
             }
 
             grid := Rectangle {

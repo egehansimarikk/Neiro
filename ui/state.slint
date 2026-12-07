@@ -30,6 +30,7 @@ export struct ShelfData {
     strapline: string,
     songs: [TrackData],
     cards: [CardData],
+    personal: bool, // recommended for the signed-in account
 }
 
 // Header of an album, playlist or artist page.
@@ -64,6 +65,10 @@ export enum NoticeKind { none, playback, request, import-format, import-too-many
 export enum SignInState { requesting, waiting, failed }
 
 export enum SignInError { denied, expired, other }
+
+export enum CookieState { none, checking, active, expired }
+
+export enum CookieError { none, format, rejected, other }
 
 export enum UpdateStage { available, downloading, installing, done, failed }
 
@@ -275,8 +280,21 @@ export global AuthState {
     in property <string> verification-url;
     in property <string> remaining-text; // "29:41"
 
+    // Who is signed in; empty name when unknown. The picture is blank until it has loaded.
+    in property <string> account-name;
+    in property <string> account-initials;
+    in property <image> avatar;
+
+    // Browser cookies, for a personalised Home and Explore.
+    in property <CookieState> cookie-state;
+    in property <CookieError> cookie-error;
+    in property <string> cookie-error-detail;
+
     callback sign-in();
     callback cancel();
     callback open-browser();
     callback sign-out();
+    callback import-cookie-file(dialog-title: string);
+    callback import-cookie-text(text: string);
+    callback remove-cookies();
 }

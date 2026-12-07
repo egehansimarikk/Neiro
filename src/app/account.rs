@@ -9,7 +9,7 @@ use crate::{
     ytm::{self, auth::DeviceCode},
 };
 
-use super::{Controller, Msg};
+use super::{Controller, Msg, content::FeedKind};
 
 const XDG_OPEN: &str = "/usr/bin/xdg-open";
 
@@ -57,13 +57,7 @@ impl Controller {
     /// Read the saved sign-in at startup.
     pub(super) fn restore_session(&self) {
         let yt = Arc::clone(&self.yt);
-        self.spawn(async move {
-            let signed_in = yt.session().restore().await.unwrap_or_else(|err| {
-                tracing::warn!(%err, "could not read the saved sign-in");
-                false
-            });
-            Msg::Restored(signed_in)
-        });
+        self.spawn(async move { Msg::Restored(yt.restore().await) });
     }
 
     pub(super) fn on_restored(&mut self, signed_in: bool) {
@@ -72,6 +66,9 @@ impl Controller {
             // Needed for the hearts everywhere, not only for the Library page.
             self.load_library();
         }
+        self.sync_cookie_state();
+        self.load_account();
+        self.load_feed(FeedKind::Home);
     }
 
     pub(super) fn sign_in(&mut self) {
@@ -140,7 +137,10 @@ impl Controller {
                     auth.set_signed_in(true);
                     auth.set_dialog_open(false);
                 });
+                self.yt.signed_in();
                 self.load_library();
+                self.load_account();
+                self.reload_content();
             }
             Err(failure) => {
                 let (kind, detail) = match failure {
@@ -194,7 +194,7 @@ impl Controller {
     pub(super) fn sign_out(&mut self) {
         let yt = Arc::clone(&self.yt);
         self.spawn(async move {
-            if let Err(err) = yt.session().sign_out().await {
+            if let Err(err) = yt.sign_out().await {
                 tracing::warn!(%err, "sign-out failed");
             }
             Msg::SignedOut
@@ -207,6 +207,12 @@ impl Controller {
         self.clear_library();
         self.apply_likes();
         self.refresh_player();
+        // Nothing of the account stays on screen.
+        self.sync_cookie_state();
+        self.clear_account();
+        self.load_account();
+        self.clear_feeds();
+        self.reload_content();
     }
 
     pub(super) fn toggle_like(&mut self, id: &str) {

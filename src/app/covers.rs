@@ -139,6 +139,17 @@ impl Covers {
         Image::default()
     }
 
+    /// Drop a picture from memory and disk (the signed-out account's).
+    pub fn forget(&mut self, url: &str) {
+        self.cache.remove(url);
+        self.requested.remove(url);
+        if let Some(disk) = self.disk.clone() {
+            let url = url.to_owned();
+            self.runtime
+                .spawn_blocking(move || disk.remove(CacheKind::Covers, &url));
+        }
+    }
+
     /// Let failed downloads be tried again.
     pub fn forget_requests(&mut self) {
         self.requested.clear();

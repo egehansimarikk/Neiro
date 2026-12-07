@@ -1,15 +1,10 @@
-//! The OAuth token file: readable by the owner only, replaced atomically.
+//! The OAuth token file (a [`PrivateFile`]).
 
-use std::{
-    fs,
-    io::{self, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::Error;
+use super::{Error, PrivateFile};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthToken {
@@ -32,59 +27,33 @@ impl std::fmt::Debug for OAuthToken {
 
 #[derive(Debug, Clone)]
 pub struct TokenStore {
-    path: PathBuf,
+    file: PrivateFile,
 }
 
 impl TokenStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    fn error(&self) -> impl Fn(io::Error) -> Error + '_ {
-        |source| Error::TokenFile {
-            path: self.path.clone(),
-            source,
+        Self {
+            file: PrivateFile::new(path),
         }
     }
 
     /// `None` when signed out. An unreadable or damaged file also counts as signed out.
     pub fn load(&self) -> Result<Option<OAuthToken>, Error> {
-        let bytes = match fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(self.error()(e)),
-        };
-        Ok(serde_json::from_slice(&bytes).ok())
+        self.file.load()
     }
 
     pub fn save(&self, token: &OAuthToken) -> Result<(), Error> {
-        let fail = self.error();
-        let bytes = serde_json::to_vec(token).map_err(|e| fail(e.into()))?;
-        let temp = self.path.with_extension("json.new");
-        // A leftover temp file might have other permissions: start from nothing.
-        let _ = fs::remove_file(&temp);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(&fail)?;
-        file.write_all(&bytes).map_err(&fail)?;
-        file.sync_all().map_err(&fail)?;
-        fs::rename(&temp, &self.path).map_err(&fail)
+        self.file.save(token)
     }
 
     pub fn delete(&self) -> Result<(), Error> {
-        match fs::remove_file(&self.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(self.error()(e)),
-            _ => Ok(()),
-        }
+        self.file.delete()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::{fs, os::unix::fs::PermissionsExt as _};
 
     use super::*;
 

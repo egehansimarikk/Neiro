@@ -410,3 +410,48 @@ msgstr "{} sürümü çıktı"
 
 msgid "New releases are looked for once a day"
 msgstr "Yeni sürümler günde bir kez denetlenir"
+
+msgid "For you"
+msgstr "Sana özel"
+
+msgid "YouTube Music account"
+msgstr "YouTube Music hesabı"
+
+msgid "Import browser cookies (SAPISID)"
+msgstr "Tarayıcı çerezlerini içe aktar (SAPISID)"
+
+msgid "Checking with YouTube…"
+msgstr "YouTube ile denetleniyor…"
+
+msgid "Imported. Home and Explore are the ones you see on music.youtube.com."
+msgstr "İçe aktarıldı. Ana sayfa ve Keşfet, music.youtube.com’da gördüklerinizle aynı."
+
+msgid "YouTube no longer accepts these cookies. Import them again."
+msgstr "YouTube bu çerezleri artık kabul etmiyor. Yeniden içe aktarın."
+
+msgid "Optional, for your own Home and Explore. These cookies give full access to your Google account; they stay on this computer, readable only by you."
+msgstr "İsteğe bağlı, size özel Ana sayfa ve Keşfet için. Bu çerezler Google hesabınıza tam erişim verir; yalnızca sizin okuyabileceğiniz biçimde bu bilgisayarda kalır."
+
+msgid "Choose file"
+msgstr "Dosya seç"
+
+msgid "Choose a cookies.txt file"
+msgstr "Bir cookies.txt dosyası seçin"
+
+msgid "Remove"
+msgstr "Kaldır"
+
+msgid "Or paste the Cookie header here"
+msgstr "Ya da Cookie başlığını buraya yapıştırın"
+
+msgid "Import"
+msgstr "İçe aktar"
+
+msgid "No signed-in YouTube cookies were found there."
+msgstr "Orada oturum açılmış YouTube çerezi bulunamadı."
+
+msgid "YouTube says these cookies are not signed in."
+msgstr "YouTube’a göre bu çerezlerle oturum açılmamış."
+
+msgid "Couldn't import the cookies: {}"
+msgstr "Çerezler içe aktarılamadı: {}"

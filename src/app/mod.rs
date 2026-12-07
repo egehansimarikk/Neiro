@@ -6,6 +6,7 @@
 mod account;
 mod content;
 mod covers;
+mod identity;
 mod models;
 mod playback;
 mod profiles;
@@ -37,15 +38,15 @@ use crate::{
         mpris::{self, Mpris},
         update::{Outcome, Release},
     },
-    storage::{AppPaths, Cache, Store, TokenStore, Writer},
+    storage::{AppPaths, Cache, Store, Writer},
     ui::{
-        AppState, AppWindow, AuthState, EqState, NoticeKind, Page, PlayerState, SearchFilter,
-        UpdateState, artwork::Artwork, theme::ThemeEngine,
+        AppState, AppWindow, AuthState, EqState, LoadState, NoticeKind, Page, PlayerState,
+        SearchFilter, UpdateState, artwork::Artwork, theme::ThemeEngine,
     },
     ytm::{
         self, Library, Locale, YtMusic,
         auth::DeviceCode,
-        model::{Feed, Item, Lyrics, Radio},
+        model::{Account, Feed, Item, Lyrics, Radio},
     },
 };
 
@@ -53,6 +54,7 @@ use self::{
     account::{SignIn, SignInFailure},
     content::{Content, FeedKind},
     covers::Covers,
+    identity::{CookieFailure, Identity},
     models::{Bound, External, Tracks},
     playback::Playback,
     settings::Settings,
@@ -120,6 +122,14 @@ enum Msg {
         result: Result<(), SignInFailure>,
     },
     SignedOut,
+    /// Name and picture of whoever is signed in.
+    Account {
+        generation: u64,
+        account: Account,
+    },
+    /// `false`: nothing was chosen.
+    CookiesImported(Result<bool, CookieFailure>),
+    CookiesRemoved,
     /// Something the media controls asked for.
     Media(mpris::Command),
     ImportDone(Option<Profile>),
@@ -144,6 +154,7 @@ struct Controller {
     player: Playback,
     content: Content,
     sign_in: SignIn,
+    identity: Identity,
     /// Video ids of the account's liked songs.
     liked: HashSet<String>,
     theme: ThemeEngine,
@@ -194,13 +205,8 @@ pub fn run(open: Vec<Source>, paths: &AppPaths, exe: Option<PathBuf>) -> anyhow:
     let language = saved.language;
 
     let engine = Engine::start(runtime.handle().clone()).context("could not start audio")?;
-    let yt = YtMusic::new(
-        TokenStore::new(paths.oauth_file()),
-        paths.player_cache_dir(),
-        locale_for(language),
-        cache.clone(),
-    )
-    .context("could not set up YouTube Music")?;
+    let yt = YtMusic::new(paths, locale_for(language), cache.clone())
+        .context("could not set up YouTube Music")?;
 
     let window = AppWindow::new().context("failed to create the main window")?;
     // Needs the platform (created with the first window) and must happen before the window is shown.
@@ -290,6 +296,7 @@ impl Controller {
             player: Playback::new(engine, saved.volume, seed),
             content: Content::default(),
             sign_in: SignIn::default(),
+            identity: Identity::default(),
             liked: HashSet::new(),
             theme: ThemeEngine::new(window),
             dynamic_color: true,
@@ -328,8 +335,11 @@ impl Controller {
         eq.set_max_gain(MAX_GAIN_DB);
         self.refresh_eq(window);
 
+        // Home is asked for once the saved sign-in is known, so it is asked only once.
+        window
+            .global::<AppState>()
+            .set_home_state(LoadState::Loading);
         self.restore_session();
-        self.load_feed(FeedKind::Home);
 
         let files: Vec<usize> = open
             .into_iter()
@@ -374,7 +384,11 @@ impl Controller {
                 kind,
                 generation,
                 result,
-            } => self.on_feed(kind, generation, result),
+            } => {
+                self.on_feed(kind, generation, result);
+                // The personal feed is where expired cookies are noticed.
+                self.sync_cookie_state();
+            }
             Msg::Search { generation, result } => self.on_search(generation, result),
             Msg::Detail { id, result } => self.on_detail(&id, result),
             Msg::Collection {
@@ -396,6 +410,12 @@ impl Controller {
             Msg::DeviceCode { generation, code } => self.on_device_code(generation, &code),
             Msg::SignInDone { generation, result } => self.on_sign_in_done(generation, result),
             Msg::SignedOut => self.on_signed_out(),
+            Msg::Account {
+                generation,
+                account,
+            } => self.on_account(generation, &account),
+            Msg::CookiesImported(result) => self.on_cookies_imported(result),
+            Msg::CookiesRemoved => self.on_cookies_removed(),
             Msg::Media(command) => self.on_media_command(command),
             Msg::ImportDone(profile) => self.on_import_done(profile),
             Msg::CacheSize(bytes) => self.on_cache_size(bytes),
@@ -434,6 +454,7 @@ impl Controller {
         let image = self.covers.arrived(url, art);
         self.apply_cover(url, &image);
         self.apply_header_cover(url);
+        self.apply_avatar(url, &image);
         if self.current_art_url().as_deref() == Some(url) {
             if let Some(w) = self.window() {
                 let player = w.global::<PlayerState>();
@@ -582,6 +603,13 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(auth, on_cancel, |c| { c.cancel_sign_in() });
     on!(auth, on_open_browser, |c| { c.open_browser() });
     on!(auth, on_sign_out, |c| { c.sign_out() });
+    on!(auth, on_import_cookie_file, |c, title: SharedString| {
+        c.import_cookie_file(title.into())
+    });
+    on!(auth, on_import_cookie_text, |c, text: SharedString| {
+        c.import_cookie_text(text.into())
+    });
+    on!(auth, on_remove_cookies, |c| { c.remove_cookies() });
 
     // Transport
     on!(player, on_toggle_play, |c| { c.toggle_play() });

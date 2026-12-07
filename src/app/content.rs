@@ -413,7 +413,21 @@ impl Controller {
         }
     }
 
-    /// The language changed: everything with server-side titles is stale.
+    /// Take the feeds off the screen, so a signed-out account's do not linger if the next
+    /// request fails.
+    pub(super) fn clear_feeds(&mut self) {
+        self.content.home_loaded = false;
+        self.content.hero = None;
+        self.content.pages.clear();
+        self.set_app(|app| {
+            app.set_hero(CardData::default());
+            app.set_hero_overline("".into());
+            app.set_home_shelves(ModelRc::new(VecModel::default()));
+            app.set_explore_shelves(ModelRc::new(VecModel::default()));
+        });
+    }
+
+    /// The language or the account changed: everything with server-side titles is stale.
     pub(super) fn reload_content(&mut self) {
         self.content.feeds_generation += 1;
         self.content.pages.clear();
@@ -532,6 +546,7 @@ mod tests {
         let mut shelves = vec![Shelf {
             title: "Mixes".into(),
             strapline: String::new(),
+            personal: false,
             items: vec![
                 card("UCx", CardKind::Artist),
                 card("VLy", CardKind::Playlist),

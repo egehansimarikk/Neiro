@@ -90,6 +90,60 @@ component RailItem {
     }
 }
 
+// Who is signed in: round picture (initials until it loads, or if it cannot) and, expanded, name.
+component AccountBadge {
+    in property <bool> expanded;
+
+    height: 48px;
+    accessible-role: text;
+    accessible-label: AuthState.account-name;
+
+    HorizontalLayout {
+        padding-left: root.expanded ? 8px : 0px;
+        padding-right: root.expanded ? 8px : 0px;
+        spacing: 12px;
+        alignment: root.expanded ? stretch : center;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                clip: true;
+                background: MaterialPalette.primary_container;
+
+                MaterialText {
+                    width: 100%;
+                    height: 100%;
+                    text: AuthState.account-initials;
+                    style: MaterialTypography.title_small;
+                    color: MaterialPalette.on_primary_container;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if AuthState.avatar.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: AuthState.avatar;
+                    image-fit: cover;
+                }
+            }
+        }
+
+        if root.expanded: MaterialText {
+            horizontal-stretch: 1;
+            text: AuthState.account-name;
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.on_surface;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // Collapsible Material 3 navigation rail (collapsed 88px ↔ expanded 232px).
 export component NavRail inherits Rectangle {
     in-out property <bool> expanded;
@@ -158,6 +212,10 @@ export component NavRail inherits Rectangle {
         }
 
         Rectangle { vertical-stretch: 1; }
+
+        if AuthState.account-name != "": AccountBadge {
+            expanded: root.expanded;
+        }
 
         RailItem {
             icon: AppIcons.person;

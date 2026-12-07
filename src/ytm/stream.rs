@@ -1,12 +1,13 @@
 //! Video id → a playable audio URL.
 //!
-//! 1. `VISIONOS`, anonymous: direct URLs, no PO token, no player script.
-//! 2. Signed in, when that fails (e.g. "made for kids"): `TVHTML5` with the account, whose
+//! 1. Signed in: `TVHTML5` with the account, which is how Premium accounts get itag 141. Its
 //!    URLs are ciphered and go through the [`solver`](super::solver).
+//! 2. Signed out, or when that fails: `VISIONOS`, anonymous: direct URLs, no PO token, no player
+//!    script, at most itag 140.
 
 use std::{
-    collections::HashMap,
-    sync::{Mutex, PoisonError},
+    collections::{HashMap, HashSet},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -30,34 +31,85 @@ const EXPIRY_MARGIN_SECS: u64 = 600;
 /// Assumed lifetime when a URL does not say.
 const DEFAULT_LIFETIME_SECS: u64 = 3600;
 
+struct Resolved {
+    url: String,
+    expires: u64,
+    /// Fetched with the account.
+    account: bool,
+}
+
 #[derive(Default)]
-pub struct Cache(Mutex<HashMap<String, (String, u64)>>);
+struct Urls {
+    resolved: HashMap<String, Resolved>,
+    /// Videos whose account stream failed while playing.
+    anonymous_only: HashSet<String>,
+}
+
+#[derive(Default)]
+pub struct Cache(Mutex<Urls>);
 
 impl Cache {
+    fn urls(&self) -> MutexGuard<'_, Urls> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn get(&self, video_id: &str, now: u64) -> Option<String> {
-        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        map.get(video_id)
-            .filter(|(_, expires)| *expires > now + EXPIRY_MARGIN_SECS)
-            .map(|(url, _)| url.clone())
+        self.urls()
+            .resolved
+            .get(video_id)
+            .filter(|r| r.expires > now + EXPIRY_MARGIN_SECS)
+            .map(|r| r.url.clone())
     }
 
-    fn put(&self, video_id: &str, url: &str, now: u64) {
-        let expires = Url::parse(url)
-            .ok()
-            .and_then(|u| {
-                u.query_pairs()
-                    .find(|(k, _)| k == "expire")
-                    .and_then(|(_, v)| v.parse().ok())
-            })
+    fn put(&self, video_id: &str, url: &str, account: bool, now: u64) {
+        let expires = query(url, "expire")
+            .and_then(|v| v.parse().ok())
             .unwrap_or(now + DEFAULT_LIFETIME_SECS);
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        map.insert(video_id.to_owned(), (url.to_owned(), expires));
+        let resolved = Resolved {
+            url: url.to_owned(),
+            expires,
+            account,
+        };
+        self.urls().resolved.insert(video_id.to_owned(), resolved);
     }
 
-    pub fn forget(&self, video_id: &str) {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        map.remove(video_id);
+    /// Whether the URL handed out for this video was the account's.
+    pub fn is_account(&self, video_id: &str) -> bool {
+        self.urls()
+            .resolved
+            .get(video_id)
+            .is_some_and(|r| r.account)
     }
+
+    /// The URL did not play. An account's one is not tried again for this video.
+    pub fn forget(&self, video_id: &str) {
+        let mut urls = self.urls();
+        if urls.resolved.remove(video_id).is_some_and(|r| r.account) {
+            urls.anonymous_only.insert(video_id.to_owned());
+        }
+    }
+
+    /// Signing in or out changes what every video resolves to.
+    pub fn clear(&self) {
+        *self.urls() = Urls::default();
+    }
+
+    fn account_allowed(&self, video_id: &str) -> bool {
+        !self.urls().anonymous_only.contains(video_id)
+    }
+}
+
+/// A query parameter of `url`.
+fn query(url: &str, name: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    url.query_pairs()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+/// Whether a stream URL is the 256 kbps AAC that only Premium accounts get.
+pub fn is_premium(url: &str) -> bool {
+    query(url, "itag").as_deref() == Some("141")
 }
 
 fn now() -> u64 {
@@ -78,14 +130,15 @@ fn pick(response: &Value) -> Option<&Value> {
     formats
         .iter()
         .filter(|f| {
-            // Skip loudness-compressed variants and dubbed languages.
+            // Skip loudness-compressed variants, dubbed languages and protected copies.
             let drc = f.get("isDrc").and_then(Value::as_bool) == Some(true);
             let dubbed = f
                 .pointer("/audioTrack/audioIsDefault")
                 .and_then(Value::as_bool)
                 == Some(false);
             let usable = f.get("url").is_some() || f.get("signatureCipher").is_some();
-            !drc && !dubbed && usable
+            let protected = f.get("drmFamilies").is_some();
+            !drc && !dubbed && !protected && usable
         })
         .filter_map(|f| Some((rank(f)?, f)))
         .min_by_key(|(rank, _)| *rank)
@@ -169,7 +222,25 @@ async fn decipher(solver: &Solver, format: &Value) -> Result<String, Error> {
     Ok(url.into())
 }
 
+/// The account's stream if there is one to ask for and it works, else the anonymous one. The
+/// flag says which it is.
+async fn prefer(
+    account: Option<impl Future<Output = Result<String, Error>>>,
+    anonymous: impl Future<Output = Result<String, Error>>,
+) -> Result<(String, bool), Error> {
+    if let Some(account) = account {
+        match account.await {
+            Ok(url) => return Ok((url, true)),
+            Err(err) => {
+                tracing::warn!(%err, "no stream with the account; using the anonymous one");
+            }
+        }
+    }
+    Ok((anonymous.await?, false))
+}
+
 pub struct Streams<'a> {
+    pub http: &'a reqwest::Client,
     pub innertube: &'a InnerTube,
     pub solver: &'a Solver,
     pub cache: &'a Cache,
@@ -181,18 +252,16 @@ impl Streams<'_> {
         if let Some(url) = self.cache.get(video_id, now()) {
             return Ok(url);
         }
-        let url = match self.anonymous(video_id).await {
-            Ok(url) => url,
-            Err(err @ Error::Unplayable(_)) if self.signed_in => {
-                tracing::debug!(%err, video_id, "trying the signed-in TV client");
-                self.account(video_id).await.map_err(|fallback| {
-                    tracing::warn!(%fallback, video_id, "TV fallback failed");
-                    err
-                })?
-            }
-            Err(err) => return Err(err),
-        };
-        self.cache.put(video_id, &url, now());
+        let account = (self.signed_in && self.cache.account_allowed(video_id))
+            .then(|| self.account(video_id));
+        let (url, with_account) = prefer(account, self.anonymous(video_id)).await?;
+        tracing::info!(
+            video_id,
+            with_account,
+            itag = query(&url, "itag").as_deref().unwrap_or("?"),
+            "stream resolved"
+        );
+        self.cache.put(video_id, &url, with_account, now());
         Ok(url)
     }
 
@@ -235,7 +304,32 @@ impl Streams<'_> {
         playable(&response)?;
         let format =
             pick(&response).ok_or_else(|| Error::Unplayable("no audio stream offered".into()))?;
-        decipher(self.solver, format).await
+        let url = decipher(self.solver, format).await?;
+        self.check(&url).await?;
+        Ok(url)
+    }
+
+    /// A wrongly solved or gated URL answers 403: find out now, while there is still a fallback.
+    /// The middle byte, because some gated URLs serve the start and nothing else.
+    async fn check(&self, url: &str) -> Result<(), Error> {
+        let middle = query(url, "clen")
+            .and_then(|v| v.parse::<u64>().ok())
+            .map_or(0, |length| length / 2);
+        let status = self
+            .http
+            .get(url)
+            .header("Range", format!("bytes={middle}-{middle}"))
+            .send()
+            .await?
+            .status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(Error::Status {
+                status: status.as_u16(),
+                message: "the stream URL was refused".into(),
+            })
+        }
     }
 }
 
@@ -292,13 +386,57 @@ mod tests {
     #[test]
     fn caches_until_shortly_before_expiry() {
         let cache = Cache::default();
-        cache.put("a", "https://x.example/v?expire=10000", 0);
+        cache.put("a", "https://x.example/v?expire=10000", false, 0);
         assert!(cache.get("a", 9000).is_some());
         assert!(cache.get("a", 9500).is_none());
-        cache.put("b", "https://x.example/v", 0);
+        cache.put("b", "https://x.example/v", false, 0);
         assert!(cache.get("b", 0).is_some());
         cache.forget("b");
         assert!(cache.get("b", 0).is_none());
+        assert!(cache.account_allowed("b"));
+    }
+
+    #[test]
+    fn an_account_stream_that_failed_is_not_tried_again() {
+        let cache = Cache::default();
+        cache.put("a", "https://x.example/v?itag=141", true, 0);
+        assert!(cache.is_account("a"));
+        cache.forget("a");
+        assert!(!cache.account_allowed("a"));
+        assert!(cache.account_allowed("b"));
+        cache.clear();
+        assert!(cache.account_allowed("a"));
+        assert!(is_premium("https://x.example/v?itag=141&x=1"));
+        assert!(!is_premium("https://x.example/v?itag=140"));
+    }
+
+    #[tokio::test]
+    async fn the_account_is_asked_first_and_the_anonymous_stream_is_the_fallback() {
+        let url = |u: &'static str| async move { Ok(u.to_owned()) };
+        let unused = async { Err(Error::Parse("must not be asked")) };
+        assert_eq!(
+            prefer(Some(url("account")), unused).await.unwrap(),
+            ("account".into(), true)
+        );
+        let broken = async { Err(Error::Unplayable("no".into())) };
+        assert_eq!(
+            prefer(Some(broken), url("anonymous")).await.unwrap(),
+            ("anonymous".into(), false)
+        );
+        let signed_out = None::<std::future::Ready<Result<String, Error>>>;
+        assert_eq!(
+            prefer(signed_out, url("anonymous")).await.unwrap(),
+            ("anonymous".into(), false)
+        );
+    }
+
+    #[test]
+    fn skips_protected_formats() {
+        let mut protected = format(141, "audio/mp4");
+        protected["drmFamilies"] = json!(["WIDEVINE"]);
+        let response =
+            json!({"streamingData": {"adaptiveFormats": [protected, format(140, "audio/mp4")]}});
+        assert_eq!(pick(&response).unwrap()["itag"], 140);
     }
 
     #[tokio::test]

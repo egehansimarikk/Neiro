@@ -1,13 +1,18 @@
-//! The InnerTube transport: request context per client, visitor id, bearer auth.
+//! The InnerTube transport: request context per client, visitor id, bearer or cookie auth.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+use reqwest::header::{self, HeaderValue};
 use serde_json::{Map, Value, json};
 
 use super::{
     Error,
     auth::Session,
     clients::{Profile, WEB_REMIX},
+    cookies::Cookies,
     json::str_at,
 };
 
@@ -27,11 +32,13 @@ impl Default for Locale {
     }
 }
 
-/// Whether a request carries the account's bearer token.
+/// Whom a request is made as. The bearer token is only for the TV clients, cookies only for
+/// `WEB_REMIX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Auth {
+pub enum Auth<'a> {
     Anonymous,
     Account,
+    Cookies(&'a Cookies),
 }
 
 pub struct InnerTube {
@@ -89,7 +96,7 @@ impl InnerTube {
         self.set_visitor(None);
     }
 
-    fn context(&self, profile: &Profile) -> Value {
+    fn context(&self, profile: &Profile, visitor: Option<String>) -> Value {
         let locale = self
             .locale
             .lock()
@@ -104,7 +111,7 @@ impl InnerTube {
         for (key, value) in profile.fields {
             client.insert((*key).into(), (*value).into());
         }
-        if let Some(visitor) = self.visitor() {
+        if let Some(visitor) = visitor {
             client.insert("visitorData".into(), visitor.into());
         }
         json!({ "client": client })
@@ -116,7 +123,7 @@ impl InnerTube {
         profile: &Profile,
         endpoint: &str,
         body: Map<String, Value>,
-        auth: Auth,
+        auth: Auth<'_>,
     ) -> Result<Value, Error> {
         self.call_with_query(profile, endpoint, body, &[], auth)
             .await
@@ -128,23 +135,29 @@ impl InnerTube {
         endpoint: &str,
         mut body: Map<String, Value>,
         query: &[(&str, &str)],
-        auth: Auth,
+        auth: Auth<'_>,
     ) -> Result<Value, Error> {
-        body.insert("context".into(), self.context(profile));
+        // The anonymous session id must not travel with the cookies' session.
+        let cookies = match auth {
+            Auth::Cookies(cookies) => Some(cookies),
+            Auth::Anonymous | Auth::Account => None,
+        };
+        let visitor = self.visitor().filter(|_| cookies.is_none());
+        body.insert("context".into(), self.context(profile, visitor));
         let body = Value::Object(body).to_string();
 
         let mut token = match auth {
-            Auth::Anonymous => None,
+            Auth::Anonymous | Auth::Cookies(_) => None,
             Auth::Account => Some(self.session.bearer().await?),
         };
         let mut result = self
-            .send(profile, endpoint, &body, query, token.as_deref())
+            .send(profile, endpoint, &body, query, token.as_deref(), cookies)
             .await;
         // The token was revoked or expired early: refresh and try once more.
         if let (Err(Error::Status { status: 401, .. }), Some(stale)) = (&result, &token) {
             token = Some(self.session.refresh(stale).await?);
             result = self
-                .send(profile, endpoint, &body, query, token.as_deref())
+                .send(profile, endpoint, &body, query, token.as_deref(), cookies)
                 .await;
         }
         result
@@ -157,6 +170,7 @@ impl InnerTube {
         body: &str,
         query: &[(&str, &str)],
         token: Option<&str>,
+        cookies: Option<&Cookies>,
     ) -> Result<Value, Error> {
         let url = format!("{}/youtubei/v1/{endpoint}", profile.origin);
         let mut request = self
@@ -170,7 +184,25 @@ impl InnerTube {
             .header("X-YouTube-Client-Name", profile.id.to_string())
             .header("X-YouTube-Client-Version", profile.version)
             .body(body.to_owned());
-        if let Some(visitor) = self.visitor() {
+        if let Some(cookies) = cookies {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let secret = |value: String| {
+                let mut value = HeaderValue::from_str(&value).map_err(|_| Error::CookieFormat)?;
+                // Keeps it out of debug output.
+                value.set_sensitive(true);
+                Ok::<_, Error>(value)
+            };
+            request = request
+                .header(header::COOKIE, secret(cookies.header())?)
+                .header(
+                    header::AUTHORIZATION,
+                    secret(cookies.authorization(profile.origin, now))?,
+                )
+                .header("X-Origin", profile.origin)
+                .header("X-Goog-AuthUser", "0");
+        } else if let Some(visitor) = self.visitor() {
             request = request.header("X-Goog-Visitor-Id", visitor);
         }
         if let Some(token) = token {
@@ -191,7 +223,10 @@ impl InnerTube {
         if value.is_null() {
             return Err(Error::Parse("the response is not JSON"));
         }
-        if self.visitor().is_none()
+        // Only an anonymous answer's id is adopted, or later requests would carry the account's.
+        if token.is_none()
+            && cookies.is_none()
+            && self.visitor().is_none()
             && let Some(visitor) = str_at(&value, "/responseContext/visitorData")
         {
             self.set_visitor(Some(visitor.to_owned()));

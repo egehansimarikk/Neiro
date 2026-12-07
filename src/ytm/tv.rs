@@ -1,11 +1,12 @@
-//! `TVHTML5` responses (the account's library). The TV app draws "tiles"; some lists still use
-//! the older video / playlist renderers, so both are accepted wherever they appear.
+//! `TVHTML5` responses (the account's library and recommendations). The TV app draws "tiles";
+//! some lists still use the older video / playlist renderers, so both are accepted wherever they
+//! appear.
 
 use serde_json::Value;
 
 use super::{
     json::{at, find, str_at, text, text_at, walk},
-    model::{Card, CardKind, Continuation, Song},
+    model::{Card, CardKind, Continuation, Item, Shelf, Song},
     parse::duration,
 };
 
@@ -155,6 +156,114 @@ pub fn tiles(root: &Value) -> Tiles {
     out
 }
 
+/// Marks YouTube puts on music: official artists and audio-only releases.
+const MUSIC_BADGES: [&str; 3] = ["OFFICIAL_ARTIST", "VERIFIED_ARTIST", "AUDIO_BADGE"];
+
+/// Whether a tile of the general (not music-only) Home is music: a mix, an album, or something
+/// by an artist channel.
+fn is_music(tile: &Value) -> bool {
+    let playlist = [
+        "/contentId",
+        "/onSelectCommand/browseEndpoint/browseId",
+        "/onSelectCommand/watchEndpoint/playlistId",
+        "/onSelectCommand/watchPlaylistEndpoint/playlistId",
+    ]
+    .iter()
+    .filter_map(|pointer| str_at(tile, pointer))
+    .any(|id| {
+        let id = id.strip_prefix("VL").unwrap_or(id);
+        // Mix ids start with "RD", generated albums with "OLAK5uy_". Video ids are 11 long.
+        id.len() > 11 && (id.starts_with("RD") || id.starts_with("OLAK5uy_"))
+    });
+    if playlist {
+        return true;
+    }
+    let mut topic = false;
+    walk(tile, &mut |key, v| {
+        if key == "text" {
+            topic |= text(v).is_some_and(|t| t.ends_with(" - Topic"));
+        }
+        false
+    });
+    topic || {
+        let raw = tile.to_string();
+        MUSIC_BADGES.iter().any(|badge| raw.contains(badge))
+    }
+}
+
+/// A mix cannot be listed like a playlist, only played (`RD:`). The curated `RDCLAK…` lists can.
+fn as_mix(mut card: Card) -> Card {
+    if let Some(id) = card.id.strip_prefix("TV:VL")
+        && id.starts_with("RD")
+        && !id.starts_with("RDCLAK")
+    {
+        card.id = format!("RD:{id}");
+    }
+    card
+}
+
+fn shelf_items(shelf: &Value, music_only: bool) -> Vec<Item> {
+    let mut found = Tiles::default();
+    if music_only {
+        walk(shelf, &mut |key, v| {
+            if key == "tileRenderer" {
+                if is_music(v) {
+                    tile(v, &mut found);
+                }
+                true
+            } else {
+                false
+            }
+        });
+    } else {
+        found = tiles(shelf);
+    }
+    let cards = found.playlists.into_iter().map(as_mix).map(Item::Card);
+    found
+        .songs
+        .into_iter()
+        .map(Item::Song)
+        .chain(cards)
+        .collect()
+}
+
+/// The titled rows of a TV browse page, and how to get more rows. With `music_only`, anything
+/// that does not look like music is left out.
+pub fn shelves(root: &Value, music_only: bool) -> (Vec<Shelf>, Option<Continuation>) {
+    let mut out = Vec::new();
+    walk(root, &mut |key, v| {
+        if key != "shelfRenderer" {
+            return false;
+        }
+        let items = shelf_items(v, music_only);
+        if !items.is_empty() {
+            let title = [
+                "/headerRenderer/shelfHeaderRenderer/title",
+                "/headerRenderer/shelfHeaderRenderer/avatarLockup/avatarLockupRenderer/title",
+                "/title",
+            ]
+            .iter()
+            .map(|pointer| text_at(v, pointer))
+            .find(|title| !title.is_empty())
+            .unwrap_or_default();
+            out.push(Shelf {
+                title,
+                strapline: String::new(),
+                items,
+                personal: true,
+            });
+        }
+        true
+    });
+    // The rows' own continuations scroll sideways; only the page's list gives more rows.
+    let more = find(root, "sectionListRenderer")
+        .or_else(|| find(root, "sectionListContinuation"))
+        .and_then(|list| list.pointer("/continuations/0/nextContinuationData/continuation"))
+        .and_then(Value::as_str)
+        .map(|token| Continuation::Token(token.to_owned()));
+    (out, more)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -197,5 +306,70 @@ mod tests {
         let ids: Vec<&str> = tiles.playlists.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["TV:VLPLmine", "TV:VLPLother"]);
         assert_eq!(tiles.continuation, Some(Continuation::Token("NEXT".into())));
+    }
+
+    fn named(title: &str, content_id: &str, kind: &str, channel: &str) -> Value {
+        json!({"tileRenderer": {
+            "contentType": kind,
+            "contentId": content_id,
+            "metadata": {"tileMetadataRenderer": {
+                "title": {"simpleText": title},
+                "lines": [{"lineRenderer": {"items": [
+                    {"lineItemRenderer": {"text": {"simpleText": channel}}}
+                ]}}]
+            }}
+        }})
+    }
+
+    #[test]
+    fn reads_recommendation_rows_and_can_keep_only_music() {
+        let video = "TILE_CONTENT_TYPE_VIDEO";
+        let list = "TILE_CONTENT_TYPE_PLAYLIST";
+        let root = json!({"contents": {"sectionListRenderer": {
+            "contents": [
+                {"shelfRenderer": {
+                    "headerRenderer": {"shelfHeaderRenderer": {"title": {"simpleText": "For you"}}},
+                    "content": {"horizontalListRenderer": {
+                        "items": [
+                            named("A mix", "RDMMvid00000001", list, "Mix"),
+                            named("Curated", "RDCLAK5uy_abc", list, "YouTube Music"),
+                            named("A song", "vid00000001", video, "Nil Aras - Topic"),
+                            named("A talk show", "vid00000002", video, "Some Channel"),
+                        ],
+                        "continuations": [{"nextContinuationData": {"continuation": "SIDEWAYS"}}]
+                    }}
+                }},
+                {"shelfRenderer": {
+                    "title": {"runs": [{"text": "News"}]},
+                    "content": {"horizontalListRenderer": {"items": [
+                        named("Headlines", "vid00000003", video, "News Desk")
+                    ]}}
+                }}
+            ],
+            "continuations": [{"nextContinuationData": {"continuation": "DOWN"}}]
+        }}});
+
+        let (music, more) = shelves(&root, true);
+        assert_eq!(more, Some(Continuation::Token("DOWN".into())));
+        assert_eq!(music.len(), 1);
+        assert_eq!(music[0].title, "For you");
+        assert!(music[0].personal);
+        let ids: Vec<&str> = music[0]
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Song(song) => song.video_id.as_str(),
+                Item::Card(card) => card.id.as_str(),
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            ["vid00000001", "RD:RDMMvid00000001", "TV:VLRDCLAK5uy_abc"]
+        );
+
+        let (all, _) = shelves(&root, false);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].items.len(), 4);
+        assert_eq!(all[1].title, "News");
     }
 }

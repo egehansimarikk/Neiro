@@ -19,7 +19,7 @@ pub struct Profile {
 const MUSIC: &str = "https://music.youtube.com";
 const YOUTUBE: &str = "https://www.youtube.com";
 
-/// The YouTube Music web app: all anonymous browsing.
+/// The YouTube Music web app: all browsing (anonymous, or with imported cookies).
 pub const WEB_REMIX: Profile = Profile {
     name: "WEB_REMIX",
     version: "1.20260707.12.00",
@@ -54,7 +54,7 @@ pub const VISIONOS: Profile = Profile {
     ],
 };
 
-/// YouTube on TV, signed in: library, playlists, likes.
+/// YouTube on TV, signed in: library, playlists, likes, account name, personal shelves.
 pub const TV: Profile = Profile {
     name: "TVHTML5",
     version: "7.20260707.07.00",
@@ -64,7 +64,7 @@ pub const TV: Profile = Profile {
     fields: &[],
 };
 
-/// YouTube on TV, signed in: fallback stream URLs (ciphered; see `solver`).
+/// YouTube on TV, signed in: stream URLs, tried first (ciphered; see `solver`).
 pub const TV_STREAMS: Profile = Profile {
     name: "TVHTML5",
     version: "5.20260707",

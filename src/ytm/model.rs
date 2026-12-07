@@ -51,6 +51,17 @@ pub struct Shelf {
     /// Small line above the title ("Start radio from a song").
     pub strapline: String,
     pub items: Vec<Item>,
+    /// Recommended for the signed-in account.
+    #[serde(default)]
+    pub personal: bool,
+}
+
+/// Who is signed in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub name: String,
+    /// Profile picture address.
+    pub avatar: Option<String>,
 }
 
 /// How to ask for the next part of a list.

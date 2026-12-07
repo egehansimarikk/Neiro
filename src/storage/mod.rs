@@ -1,8 +1,9 @@
-//! Persistence: XDG directories, the OAuth token file, the settings database and the LRU cache.
+//! Persistence: XDG directories, private files (sign-in), the settings database and the LRU cache.
 
 pub mod cache;
 mod db;
 pub mod paths;
+mod private;
 mod token;
 
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 pub use cache::{Cache, Kind as CacheKind};
 pub use db::{Store, Writer};
 pub use paths::AppPaths;
+pub use private::PrivateFile;
 pub use token::{OAuthToken, TokenStore};
 
 #[derive(Debug, thiserror::Error)]
@@ -22,8 +24,8 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-    #[error("OAuth token file {path}")]
-    TokenFile {
+    #[error("private file {path}")]
+    PrivateFile {
         path: PathBuf,
         #[source]
         source: std::io::Error,
