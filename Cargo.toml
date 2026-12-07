@@ -30,6 +30,8 @@ crossbeam = "0.8.5"
 biquad = "0.6.0"
 rubato = "5.1.0"
 audioadapter-buffers = "5.2"
+# The visualizer's spectrum (also what rubato resamples with).
+realfft = "3.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "form", "query", "gzip"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "net", "time", "sync", "process", "fs", "io-util"] }
 
@@ -48,6 +50,8 @@ semver = "1.0"
 sha2 = "0.11"
 flate2 = "1.1"
 tar = { version = "0.4", default-features = false }
+# System tray: StatusNotifierItem over D-Bus (pure Rust, Unlicense).
+ksni = "0.3.8"
 
 thiserror = "2.0"
 anyhow = "1.0"

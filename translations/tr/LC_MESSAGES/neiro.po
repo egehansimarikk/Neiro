@@ -509,3 +509,51 @@ msgstr "Kaydet"
 
 msgid "Couldn't update “{}”: {}"
 msgstr "“{}” güncellenemedi: {}"
+
+msgid "Show Neiro"
+msgstr "Neiro’yu göster"
+
+msgid "Hide Neiro"
+msgstr "Neiro’yu gizle"
+
+msgid "Quit"
+msgstr "Çık"
+
+msgid "Now playing"
+msgstr "Şimdi çalıyor"
+
+msgid "Mini player"
+msgstr "Mini oynatıcı"
+
+msgid "Full window"
+msgstr "Tam pencere"
+
+msgid "Spectrum visualizer"
+msgstr "Spektrum görselleştirici"
+
+msgid "Moving frequency bars in the player bar and the Now playing view"
+msgstr "Oynatıcı çubuğunda ve Şimdi çalıyor görünümünde hareketli frekans çubukları"
+
+msgid "Desktop & System Tray"
+msgstr "Masaüstü ve Sistem Tepsisi"
+
+msgid "Enable System Tray Icon"
+msgstr "Sistem Tepsisi Simgesini Etkinleştir"
+
+msgid "No system tray was found. On GNOME, install the AppIndicator extension."
+msgstr "Sistem tepsisi bulunamadı. GNOME’da AppIndicator eklentisini kur."
+
+msgid "Playback controls next to the clock"
+msgstr "Saatin yanında oynatma denetimleri"
+
+msgid "Close Window to Tray"
+msgstr "Pencere Kapatıldığında Sistem Tepsisine Küçült"
+
+msgid "Closing the window hides it and the music keeps playing"
+msgstr "Pencereyi kapatmak onu gizler, müzik çalmaya devam eder"
+
+msgid "Start Minimized to Tray"
+msgstr "Sistem Tepsisinde Küçültülmüş Başlat"
+
+msgid "Only the tray icon appears when Neiro starts"
+msgstr "Neiro açılırken yalnızca tepsi simgesi görünür"

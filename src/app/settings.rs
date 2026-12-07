@@ -35,6 +35,12 @@ pub(super) struct Settings {
     pub theme_mode: i32,
     pub dynamic_color: bool,
     pub rail_expanded: bool,
+    /// Spectrum bars in the player bar and the Now Playing view.
+    pub visualizer: bool,
+    pub tray: bool,
+    /// Closing the window hides it, while the tray icon is there.
+    pub close_to_tray: bool,
+    pub start_minimized: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +57,10 @@ impl Default for Settings {
             theme_mode: 2,
             dynamic_color: true,
             rail_expanded: true,
+            visualizer: true,
+            tray: false,
+            close_to_tray: false,
+            start_minimized: false,
         }
     }
 }
@@ -92,6 +102,10 @@ impl Controller {
         app.set_theme_mode(settings.theme_mode);
         app.set_dynamic_color(settings.dynamic_color);
         app.set_rail_expanded(settings.rail_expanded);
+        app.set_visualizer(settings.visualizer);
+        app.set_tray_enabled(settings.tray);
+        app.set_close_to_tray(settings.close_to_tray);
+        app.set_start_minimized(settings.start_minimized);
         self.dynamic_color = settings.dynamic_color;
 
         self.player.volume = settings.volume;
@@ -124,6 +138,10 @@ impl Controller {
             theme_mode: app.get_theme_mode(),
             dynamic_color: app.get_dynamic_color(),
             rail_expanded: app.get_rail_expanded(),
+            visualizer: app.get_visualizer(),
+            tray: app.get_tray_enabled(),
+            close_to_tray: app.get_close_to_tray(),
+            start_minimized: app.get_start_minimized(),
         }
     }
 
@@ -157,6 +175,9 @@ mod tests {
         assert_eq!(settings.language, 2);
         assert_eq!(settings.eq.preset, Some(Preset::BassBoost));
         assert!(settings.rail_expanded && settings.eq.enabled);
+        // Settings from before the tray: the visualizer is on, the tray stays out of the way.
+        assert!(settings.visualizer);
+        assert!(!settings.tray && !settings.close_to_tray && !settings.start_minimized);
     }
 
     #[test]

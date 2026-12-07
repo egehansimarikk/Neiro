@@ -1,9 +1,10 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, Icon, Elevation, HorizontalDivider } from "@material";
 import { AppState, PlayerState, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
+import { Spectrum } from "spectrum.slint";
 import { WaveformSeek } from "waveform_seek.slint";
 import { LevelSlider } from "eq_slider.slint";
-import { TipIconButton, TipFilledIconButton } from "tooltip.slint";
+import { TipIconButton, TipFilledIconButton, TooltipArea } from "tooltip.slint";
 
 // Output device chooser shown above the speaker button.
 component DeviceMenu inherits PopupWindow {
@@ -155,9 +156,27 @@ export component PlayerBar inherits Rectangle {
                         radius: 8px;
                     }
 
-                    TouchArea {
+                    TooltipArea {
+                        tooltip: @tr("Now playing");
                         mouse-cursor: pointer;
-                        clicked => { root.open-tab(0); }
+                        accessible-role: button;
+                        accessible-label: @tr("Now playing");
+                        accessible-action-default => { AppState.now-playing-open = true; }
+                        clicked => {
+                            self.dismiss();
+                            AppState.now-playing-open = true;
+                        }
+
+                        if self.has-hover: Rectangle {
+                            border-radius: 8px;
+                            background: MaterialPalette.surface.with-alpha(0.65);
+
+                            Icon {
+                                width: 28px;
+                                source: AppIcons.fullscreen;
+                                colorize: MaterialPalette.on_surface;
+                            }
+                        }
                     }
                 }
             }
@@ -198,8 +217,12 @@ export component PlayerBar inherits Rectangle {
             spacing: 2px;
 
             HorizontalLayout {
-                alignment: center;
                 spacing: 8px;
+
+                // Two equal spacers keep the buttons centred; the visualizer sits in one.
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
 
                 VerticalLayout {
                     alignment: center;
@@ -249,6 +272,17 @@ export component PlayerBar inherits Rectangle {
                         clicked => { PlayerState.cycle-repeat(); }
                     }
                 }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+
+                    if AppState.visualizer: Spectrum {
+                        x: 12px;
+                        y: (parent.height - self.height) / 2;
+                        width: clamp(parent.width - 12px, 0px, 140px);
+                        height: 28px;
+                    }
+                }
             }
 
             HorizontalLayout {
@@ -287,7 +321,7 @@ export component PlayerBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             spacing: 4px;
-            min-width: 280px;
+            min-width: 300px;
             max-width: 360px;
             horizontal-stretch: 1;
 
@@ -357,9 +391,25 @@ export component PlayerBar inherits Rectangle {
 
             HorizontalLayout {
                 alignment: end;
-                padding-right: 8px;
-                TelemetryChip {
-                    visible: PlayerState.has-track;
+                spacing: 2px;
+
+                VerticalLayout {
+                    alignment: center;
+                    TelemetryChip {
+                        visible: PlayerState.has-track;
+                    }
+                }
+
+                TipIconButton {
+                    icon: AppIcons.mini-player;
+                    tooltip: @tr("Mini player");
+                    clicked => { AppState.set-mini(true); }
+                }
+
+                TipIconButton {
+                    icon: AppIcons.fullscreen;
+                    tooltip: @tr("Now playing");
+                    clicked => { AppState.now-playing-open = true; }
                 }
             }
         }

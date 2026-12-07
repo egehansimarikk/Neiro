@@ -1,8 +1,9 @@
 //! cpal output (PipeWire host when available, ALSA otherwise) and the real-time callback.
 //!
 //! The callback obeys CLAUDE.md constraint 3: it reads the `rtrb` consumer, atomics and the
-//! sequence-locked coefficients, runs [`Dsp`] on stack data and writes the device buffer. No
-//! allocation, no locks, no logging, no I/O.
+//! sequence-locked coefficients, runs [`Dsp`] on stack data, writes the device buffer and, while
+//! the visualizer watches, pushes into the tap's `rtrb` ring. No allocation, no locks, no logging,
+//! no I/O.
 
 use std::sync::{
     Arc,
@@ -15,12 +16,15 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use super::{
     Error,
     dsp::{AtomicF32, Dsp, DspParams},
+    spectrum::Tap,
 };
 
 /// Output rate used when the device supports it.
 const PREFERRED_RATE: u32 = 48_000;
 /// Sample ring between mixer and callback, in seconds of audio.
 const RING_SECS: f32 = 0.5;
+/// Mono samples the visualizer's ring holds (170 ms at 48 kHz); a full ring drops new ones.
+const TAP_SAMPLES: usize = 8192;
 
 /// State shared by the engine handle (UI thread), the mixer thread and the callback.
 pub struct Shared {
@@ -36,6 +40,8 @@ pub struct Shared {
     /// A track is supposed to be playing (an empty ring then counts as an underrun).
     pub active: AtomicBool,
     pub stream_failed: AtomicBool,
+    /// Someone is reading the tap: copy the output into it.
+    pub tapping: AtomicBool,
     pub params: DspParams,
 }
 
@@ -50,6 +56,7 @@ impl Shared {
             underruns: AtomicU64::new(0),
             active: AtomicBool::new(false),
             stream_failed: AtomicBool::new(false),
+            tapping: AtomicBool::new(false),
             params: DspParams::new(),
         }
     }
@@ -86,13 +93,13 @@ pub fn list_devices(host: &cpal::Host) -> Vec<DeviceInfo> {
         .collect()
 }
 
-/// Open `device_id` (or the default device) and start the callback. Returns the output and the
-/// producer side of a fresh sample ring.
+/// Open `device_id` (or the default device) and start the callback. Returns the output, the
+/// producer side of a fresh sample ring and the reading side of a fresh visualizer tap.
 pub fn open(
     host: &cpal::Host,
     device_id: Option<&str>,
     shared: &Arc<Shared>,
-) -> Result<(Output, Producer<f32>), Error> {
+) -> Result<(Output, Producer<f32>, Tap), Error> {
     let err = |e: &dyn std::fmt::Display| Error::Output(e.to_string());
     let device = match device_id {
         Some(id) => host
@@ -138,9 +145,11 @@ pub fn open(
     // wrap point never splits a frame.
     let capacity = ((rate as f32 * RING_SECS) as usize).max(1024) * 2;
     let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+    let (tap, tapped) = RingBuffer::<f32>::new(TAP_SAMPLES);
 
     let mut state = Callback {
         consumer,
+        tap,
         dsp: Dsp::new(rate),
         read_pos: shared.read_pos.load(Ordering::Acquire),
         starving: true,
@@ -168,12 +177,17 @@ pub fn open(
             host: host.id().name(),
         },
         producer,
+        Tap {
+            samples: tapped,
+            rate,
+        },
     ))
 }
 
 /// What the callback keeps between calls. Created before the stream starts; never reallocated.
 struct Callback {
     consumer: Consumer<f32>,
+    tap: Producer<f32>,
     dsp: Dsp,
     read_pos: u64,
     /// The ring ran dry and has not delivered since. Waiting after a seek or load counts as
@@ -185,6 +199,7 @@ struct Callback {
 fn render(data: &mut [f32], channels: usize, cb: &mut Callback, shared: &Shared) {
     let Callback {
         consumer,
+        tap,
         dsp,
         read_pos,
         starving,
@@ -206,6 +221,7 @@ fn render(data: &mut [f32], channels: usize, cb: &mut Callback, shared: &Shared)
     let frames = data.len() / channels;
     let paused = shared.paused.load(Ordering::Relaxed);
     let target = if paused { 0.0 } else { shared.volume.load() };
+    let tapping = shared.tapping.load(Ordering::Relaxed);
     let mut written = 0;
     if *read_pos >= until && !(paused && dsp.gain() < 1e-4) {
         let available = (consumer.slots() / 2).min(frames);
@@ -213,6 +229,10 @@ fn render(data: &mut [f32], channels: usize, cb: &mut Callback, shared: &Shared)
             let (a, b) = chunk.as_slices();
             for &[l, r] in a.as_chunks::<2>().0.iter().chain(b.as_chunks::<2>().0) {
                 let (l, r) = dsp.frame(l, r, target);
+                if tapping {
+                    // Wait-free; a full ring means the reader is behind and loses this one.
+                    let _ = tap.push(dsp.tapped());
+                }
                 let out = &mut data[written * channels..(written + 1) * channels];
                 if channels == 1 {
                     out[0] = 0.5 * (l + r);
@@ -257,6 +277,7 @@ mod tests {
     fn callback(consumer: Consumer<f32>) -> Callback {
         Callback {
             consumer,
+            tap: RingBuffer::new(8).0,
             dsp: Dsp::new(48_000),
             read_pos: 0,
             starving: false,
@@ -295,6 +316,27 @@ mod tests {
             render(&mut out, 3, &mut cb, &shared);
         }
         assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_tap_gets_mono_samples_only_while_watched() {
+        let shared = Shared::new();
+        shared.volume.store(0.0);
+        let (mut p, c) = RingBuffer::<f32>::new(64);
+        let (tap, mut tapped) = RingBuffer::<f32>::new(3);
+        let mut cb = Callback { tap, ..callback(c) };
+        let mut out = [0.0f32; 8];
+        push(&mut p, &[(0.5, 0.25); 4]);
+        render(&mut out, 2, &mut cb, &shared);
+        assert_eq!(tapped.slots(), 0);
+
+        shared.tapping.store(true, Ordering::Relaxed);
+        push(&mut p, &[(0.5, 0.25); 4]);
+        render(&mut out, 2, &mut cb, &shared);
+        // Before the volume (which is 0 here); what does not fit is dropped.
+        assert_eq!(tapped.slots(), 3);
+        assert!((tapped.pop().unwrap() - 0.375).abs() < 1e-6);
+        assert_eq!(out, [0.0; 8]);
     }
 
     #[test]

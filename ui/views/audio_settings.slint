@@ -198,6 +198,20 @@ export component AudioSettingsView {
                 }
 
                 SettingRow {
+                    icon: AppIcons.graphic-eq;
+                    title: @tr("Spectrum visualizer");
+                    subtitle: @tr("Moving frequency bars in the player bar and the Now playing view");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Switch {
+                            checked <=> AppState.visualizer;
+                        }
+                    }
+                }
+
+                SettingRow {
                     icon: AppIcons.translate;
                     title: @tr("Language");
 
@@ -207,6 +221,60 @@ export component AudioSettingsView {
                             items: [{ text: @tr("System") }, { text: "English" }, { text: "Türkçe" }];
                             current_index <=> AppState.language;
                             index_changed(i) => { AppState.language-changed(i); }
+                        }
+                    }
+                }
+            }
+
+            SettingsCard {
+                MaterialText {
+                    text: @tr("Desktop & System Tray");
+                    style: MaterialTypography.title_large;
+                    color: MaterialPalette.on_surface;
+                }
+
+                SettingRow {
+                    icon: AppIcons.window;
+                    title: @tr("Enable System Tray Icon");
+                    subtitle: AppState.tray-missing
+                        ? @tr("No system tray was found. On GNOME, install the AppIndicator extension.")
+                        : @tr("Playback controls next to the clock");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Switch {
+                            checked <=> AppState.tray-enabled;
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.close;
+                    title: @tr("Close Window to Tray");
+                    subtitle: @tr("Closing the window hides it and the music keeps playing");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Switch {
+                            enabled: AppState.tray-enabled;
+                            checked <=> AppState.close-to-tray;
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.mini-player;
+                    title: @tr("Start Minimized to Tray");
+                    subtitle: @tr("Only the tray icon appears when Neiro starts");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Switch {
+                            enabled: AppState.tray-enabled;
+                            checked <=> AppState.start-minimized;
                         }
                     }
                 }

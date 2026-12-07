@@ -1,0 +1,328 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, CircularProgressIndicator } from "@material";
+import { AppState, PlayerState, AppIcons, LyricsState, NoticeKind } from "../state.slint";
+import { Cover } from "../components/cover.slint";
+import { Notice } from "../components/notice.slint";
+import { Spectrum } from "../components/spectrum.slint";
+import { WaveformSeek } from "../components/waveform_seek.slint";
+import { TipIconButton, TipFilledIconButton } from "../components/tooltip.slint";
+
+// Large lyrics that follow the song: the active line stays in the middle, a click seeks.
+component KaraokeLyrics {
+    property <int> current: PlayerState.lyric-index;
+    property <bool> synced: PlayerState.lyrics-state == LyricsState.synced;
+
+    if PlayerState.lyrics-state == LyricsState.none: MaterialText {
+        width: 100%;
+        height: 100%;
+        text: @tr("No lyrics for this track.");
+        style: MaterialTypography.title_large;
+        color: MaterialPalette.on_surface_variant;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if PlayerState.lyrics-state == LyricsState.loading: CircularProgressIndicator {
+        indeterminate: true;
+        accessible-label: @tr("Loading…");
+    }
+
+    if PlayerState.lyrics-state == LyricsState.plain: Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: plain.preferred-height;
+
+        plain := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            padding-top: 24px;
+            padding-bottom: 24px;
+            spacing: 10px;
+
+            for line in PlayerState.lyrics: MaterialText {
+                text: line.text == "" ? " " : line.text;
+                style: MaterialTypography.headline_small;
+                color: MaterialPalette.on_surface;
+                wrap: word-wrap;
+            }
+
+            MaterialText {
+                text: PlayerState.lyrics-source;
+                style: MaterialTypography.body_medium;
+                color: MaterialPalette.on_surface_variant;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if root.synced: scroll := Flickable {
+        // The middle of the active line, in the lines' own coordinates.
+        property <length> middle;
+
+        function follow(at: length) {
+            self.middle = at;
+            self.content-y = -clamp(at - self.height / 2, 0, max(0px, self.content-height - self.height));
+        }
+
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: lines.preferred-height;
+        animate content-y { duration: MaterialAnimations.emphasized_duration; easing: MaterialAnimations.emphasized_easing; }
+        changed height => { self.follow(self.middle); }
+
+        lines := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            // Room for the first and last line to reach the middle.
+            padding-top: scroll.height / 2;
+            padding-bottom: scroll.height / 2;
+            spacing: 4px;
+
+            for line[i] in PlayerState.lyrics: Rectangle {
+                property <bool> active: i == root.current;
+                property <length> middle: self.y + self.height / 2;
+
+                function report() {
+                    if self.active {
+                        scroll.follow(self.middle);
+                    }
+                }
+
+                init => { self.report(); }
+                changed active => { self.report(); }
+                changed middle => { self.report(); }
+
+                StateLayerArea {
+                    width: 100%;
+                    height: 100%;
+                    border_radius: 16px;
+                    color: MaterialPalette.on_surface;
+                    accessible-role: button;
+                    accessible-label: line.text;
+                    accessible-action-default => { PlayerState.seek(line.time); }
+                    clicked => { PlayerState.seek(line.time); }
+                }
+
+                VerticalLayout {
+                    padding: 12px;
+
+                    // One size and weight for every line, so highlighting moves nothing.
+                    MaterialText {
+                        text: line.text;
+                        wrap: word-wrap;
+                        style: MaterialTypography.headline_medium;
+                        font-weight: 700;
+                        color: active ? MaterialPalette.primary
+                            : MaterialPalette.on_surface.with-alpha(i < root.current ? 0.3 : 0.55);
+                        animate color { duration: MaterialAnimations.emphasized_duration; }
+                    }
+                }
+            }
+
+            MaterialText {
+                text: PlayerState.lyrics-source;
+                style: MaterialTypography.body_medium;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Artwork, controls and lyrics over a blurred, dimmed copy of the artwork. Fills the window.
+export component NowPlayingView inherits Rectangle {
+    property <length> cover-side: max(160px, min(root.width * 0.36, root.height - 380px));
+
+    background: MaterialPalette.surface;
+    clip: true;
+
+    // Keeps clicks from what is behind.
+    TouchArea { }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: PlayerState.backdrop;
+        image-fit: cover;
+    }
+
+    Rectangle {
+        background: MaterialPalette.surface.with-alpha(0.72);
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 4px;
+
+            TipIconButton {
+                icon: AppIcons.expand-more;
+                tooltip: @tr("Close");
+                clicked => { AppState.now-playing-open = false; }
+            }
+
+            MaterialText {
+                horizontal-stretch: 1;
+                text: @tr("Now playing");
+                style: MaterialTypography.title_medium;
+                color: MaterialPalette.on_surface_variant;
+                vertical-alignment: center;
+            }
+
+            TipIconButton {
+                icon: AppIcons.mini-player;
+                tooltip: @tr("Mini player");
+                clicked => { AppState.set-mini(true); }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 48px;
+
+            VerticalLayout {
+                width: max(root.cover-side, 340px);
+                horizontal-stretch: 0;
+                alignment: center;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Cover {
+                        width: root.cover-side;
+                        height: root.cover-side;
+                        radius: 24px;
+                        source: PlayerState.current.cover;
+                        drop-shadow-blur: 48px;
+                        drop-shadow-offset-y: 16px;
+                        drop-shadow-color: MaterialPalette.shadow.with-alpha(0.45);
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+
+                    MaterialText {
+                        text: PlayerState.has-track ? PlayerState.current.title : @tr("Nothing playing");
+                        style: MaterialTypography.headline_small;
+                        font-weight: 700;
+                        color: MaterialPalette.on_surface;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+
+                    MaterialText {
+                        text: PlayerState.current.artist;
+                        style: MaterialTypography.title_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if AppState.visualizer: Spectrum {
+                    height: 48px;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    MaterialText {
+                        width: 40px;
+                        text: PlayerState.position-text;
+                        style: MaterialTypography.label_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+
+                    WaveformSeek {
+                        height: 28px;
+                        horizontal-stretch: 1;
+                        peaks: PlayerState.waveform;
+                        position: PlayerState.position;
+                        duration: PlayerState.duration;
+                        enabled: PlayerState.has-track;
+                        seek(s) => { PlayerState.seek(s); }
+                    }
+
+                    MaterialText {
+                        width: 40px;
+                        text: PlayerState.duration-text;
+                        style: MaterialTypography.label_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        TipIconButton {
+                            icon: AppIcons.shuffle;
+                            checked: PlayerState.shuffle;
+                            tooltip: PlayerState.shuffle ? @tr("Shuffle on") : @tr("Shuffle off");
+                            clicked => { PlayerState.toggle-shuffle(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        TipIconButton {
+                            icon: AppIcons.skip-previous;
+                            tooltip: @tr("Previous");
+                            enabled: PlayerState.has-track;
+                            clicked => { PlayerState.previous(); }
+                        }
+                    }
+
+                    TipFilledIconButton {
+                        width: 56px;
+                        height: 56px;
+                        icon: PlayerState.playing ? AppIcons.pause : AppIcons.play;
+                        tooltip: PlayerState.playing ? @tr("Pause") : @tr("Play");
+                        enabled: PlayerState.has-track;
+                        clicked => { PlayerState.toggle-play(); }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        TipIconButton {
+                            icon: AppIcons.skip-next;
+                            tooltip: @tr("Next");
+                            enabled: PlayerState.has-track;
+                            clicked => { PlayerState.next(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        TipIconButton {
+                            icon: PlayerState.repeat-mode == 2 ? AppIcons.repeat-one : AppIcons.repeat;
+                            checked: PlayerState.repeat-mode != 0;
+                            tooltip: PlayerState.repeat-mode == 0 ? @tr("Repeat off") : PlayerState.repeat-mode == 1 ? @tr("Repeat all") : @tr("Repeat one");
+                            clicked => { PlayerState.cycle-repeat(); }
+                        }
+                    }
+                }
+            }
+
+            KaraokeLyrics {
+                horizontal-stretch: 1;
+                min-width: 0px;
+            }
+        }
+    }
+
+    if AppState.notice != NoticeKind.none: Notice { }
+}

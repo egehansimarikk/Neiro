@@ -1,6 +1,6 @@
-import { MaterialWindow, MaterialPalette, MaterialAnimations, MaterialText, MaterialTypography, Elevation } from "@material";
+import { MaterialWindow, MaterialPalette } from "@material";
 import { Palette } from "std-widgets.slint";
-import { AppState, PlayerState, EqState, AuthState, UpdateState, PlaylistState, Page, NoticeKind } from "state.slint";
+import { AppState, PlayerState, EqState, AuthState, UpdateState, PlaylistState, TrayText, Page, NoticeKind } from "state.slint";
 import { NavRail } from "components/nav_rail.slint";
 import { PlayerBar } from "components/player_bar.slint";
 import { SideDrawer } from "components/side_drawer.slint";
@@ -13,9 +13,12 @@ import { LoginDialog } from "components/login_dialog.slint";
 import { UpdateDialog } from "components/update_dialog.slint";
 import { PlaylistDialog } from "components/playlist_dialog.slint";
 import { TooltipHost } from "components/tooltip.slint";
+import { Notice } from "components/notice.slint";
+import { MiniPlayer } from "components/mini_player.slint";
+import { NowPlayingView } from "views/now_playing.slint";
 
 // Re-exported so Rust can read/write them.
-export { AppState, PlayerState, EqState, AuthState, UpdateState, PlaylistState }
+export { AppState, PlayerState, EqState, AuthState, UpdateState, PlaylistState, TrayText }
 export { TrackData, PlaylistChoice, CardData, CardKind, ShelfKind, ShelfData, PageData, LyricLine, EqBand, Page, SearchFilter, LoadState, LyricsState, NoticeKind, SignInState, SignInError, UpdateStage, UpdateError, UpdateCheck } from "state.slint";
 export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
 
@@ -25,14 +28,26 @@ export component AppWindow inherits MaterialWindow {
     icon: @image-url("../packaging/io.github.egehansimarikk.neiro.svg");
     preferred-width: 1360px;
     preferred-height: 860px;
-    min-width: 960px;
-    min-height: 620px;
+    // The extra pixel makes the limits "change" after the window was hidden (and, on Wayland,
+    // destroyed), so that they are set on the new one.
+    min-width: (AppState.mini ? 420px : 960px) - mod(AppState.window-epoch, 2) * 1px;
+    min-height: AppState.mini ? 120px : 620px;
+    max-width: AppState.mini ? 420px : 100000px;
+    max-height: AppState.mini ? 120px : 100000px;
+    // A hint: Wayland has no protocol for it, so there the window menu has to do.
+    always-on-top: AppState.mini;
 
     property <int> theme-mode: AppState.theme-mode;
     property <Page> page: AppState.page;
     property <bool> dialog-open: AuthState.dialog-open;
     property <bool> update-open: UpdateState.dialog-open;
     property <bool> playlists-open: PlaylistState.dialog-open;
+    property <bool> mini: AppState.mini;
+    property <bool> now-playing: AppState.now-playing-open;
+
+    // Space must reach the player, not a text field that is out of sight.
+    changed mini => { keys.focus(); }
+    changed now-playing => { keys.focus(); }
 
     changed page => { AppState.page-shown(root.page); }
     // Give the keyboard back to the window when the dialog closes.
@@ -81,10 +96,25 @@ export component AppWindow inherits MaterialWindow {
                     PlayerState.previous();
                     return accept;
                 }
+                if event.text == Key.Escape && AppState.mini {
+                    AppState.set-mini(false);
+                    return accept;
+                }
+                if event.text == Key.Escape && AppState.now-playing-open {
+                    AppState.now-playing-open = false;
+                    return accept;
+                }
                 reject
             }
 
+            // Kept while out of sight (and at its own size), so it comes back as it was left.
             VerticalLayout {
+                x: 0;
+                y: 0;
+                width: max(parent.width, 960px);
+                height: max(parent.height, 620px);
+                visible: !AppState.mini && !AppState.now-playing-open;
+
                 HorizontalLayout {
                     vertical-stretch: 1;
 
@@ -118,36 +148,7 @@ export component AppWindow inherits MaterialWindow {
                             height: 100%;
                         }
 
-                        if AppState.notice != NoticeKind.none: Elevation {
-                            level: 3;
-                            x: (parent.width - self.width) / 2;
-                            y: parent.height - self.height - 16px;
-                            width: min(parent.width - 48px, 560px);
-                            height: notice.min-height;
-                            border_radius: 8px;
-                            background: MaterialPalette.inverse_surface;
-
-                            notice := VerticalLayout {
-                                padding: 14px;
-
-                                MaterialText {
-                                    text: AppState.notice == NoticeKind.playback
-                                        ? @tr("Couldn't play “{}”: {}", AppState.notice-title, AppState.notice-detail)
-                                        : AppState.notice == NoticeKind.import-format ? @tr("That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt.")
-                                        : AppState.notice == NoticeKind.import-too-many ? @tr("That EQ has more than 10 filters.")
-                                        : AppState.notice == NoticeKind.import-failed ? @tr("Couldn't import the EQ profile: {}", AppState.notice-detail)
-                                        : AppState.notice == NoticeKind.update-latest ? @tr("You are on the latest version.")
-                                        : AppState.notice == NoticeKind.update-managed ? @tr("Updates are managed by your package manager")
-                                        : AppState.notice == NoticeKind.update-unavailable ? @tr("Updates are unavailable for this copy of Neiro")
-                                        : AppState.notice == NoticeKind.update-check-failed ? @tr("Couldn't check for updates: {}", AppState.notice-detail)
-                                        : AppState.notice == NoticeKind.playlist-failed ? @tr("Couldn't update “{}”: {}", AppState.notice-title, AppState.notice-detail)
-                                        : @tr("Something went wrong: {}", AppState.notice-detail);
-                                    style: MaterialTypography.body_medium;
-                                    color: MaterialPalette.inverse_on_surface;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
+                        if AppState.notice != NoticeKind.none: Notice { }
                     }
 
                     SideDrawer { }
@@ -155,20 +156,30 @@ export component AppWindow inherits MaterialWindow {
 
                 PlayerBar { }
             }
+
+            if AppState.now-playing-open && !AppState.mini: NowPlayingView {
+                width: 100%;
+                height: 100%;
+            }
+
+            if AppState.mini: MiniPlayer {
+                width: 100%;
+                height: 100%;
+            }
         }
     }
 
-    if PlaylistState.dialog-open: PlaylistDialog {
+    if PlaylistState.dialog-open && !AppState.mini: PlaylistDialog {
         width: 100%;
         height: 100%;
     }
 
-    if UpdateState.dialog-open: UpdateDialog {
+    if UpdateState.dialog-open && !AppState.mini: UpdateDialog {
         width: 100%;
         height: 100%;
     }
 
-    if AuthState.dialog-open: LoginDialog {
+    if AuthState.dialog-open && !AppState.mini: LoginDialog {
         width: 100%;
         height: 100%;
     }

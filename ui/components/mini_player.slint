@@ -1,0 +1,115 @@
+import { MaterialPalette, MaterialTypography, MaterialText } from "@material";
+import { AppState, PlayerState, AppIcons } from "../state.slint";
+import { Cover } from "cover.slint";
+import { TipIconButton, TipFilledIconButton } from "tooltip.slint";
+
+// A thin progress bar that seeks where it is clicked.
+component Progress inherits TouchArea {
+    property <float> done: PlayerState.duration > 0 ? clamp(PlayerState.position / PlayerState.duration, 0, 1) : 0;
+
+    height: 10px;
+    enabled: PlayerState.has-track && PlayerState.duration > 0;
+    mouse-cursor: self.enabled ? pointer : default;
+    accessible-role: slider;
+    accessible-label: @tr("Seek");
+    accessible-value: PlayerState.position-text;
+    accessible-action-increment => { PlayerState.seek(min(PlayerState.duration, PlayerState.position + 5)); }
+    accessible-action-decrement => { PlayerState.seek(max(0, PlayerState.position - 5)); }
+    clicked => { PlayerState.seek(clamp(self.mouse-x / self.width, 0, 1) * PlayerState.duration); }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: MaterialPalette.surface_container_highest;
+
+        Rectangle {
+            x: 0;
+            width: parent.width * root.done;
+            border-radius: 2px;
+            background: MaterialPalette.primary;
+        }
+    }
+}
+
+// The whole window in mini player mode (about 420×120).
+export component MiniPlayer inherits Rectangle {
+    background: MaterialPalette.surface_container;
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Cover {
+                width: 96px;
+                height: 96px;
+                radius: 12px;
+                source: PlayerState.current.cover;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: space-between;
+
+            VerticalLayout {
+                MaterialText {
+                    text: PlayerState.has-track ? PlayerState.current.title : @tr("Nothing playing");
+                    style: MaterialTypography.title_small;
+                    color: MaterialPalette.on_surface;
+                    overflow: elide;
+                }
+
+                MaterialText {
+                    text: PlayerState.current.artist;
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+
+                TipIconButton {
+                    icon: AppIcons.skip-previous;
+                    tooltip: @tr("Previous");
+                    enabled: PlayerState.has-track;
+                    clicked => { PlayerState.previous(); }
+                }
+
+                TipFilledIconButton {
+                    width: 40px;
+                    height: 40px;
+                    icon: PlayerState.playing ? AppIcons.pause : AppIcons.play;
+                    tooltip: PlayerState.playing ? @tr("Pause") : @tr("Play");
+                    enabled: PlayerState.has-track;
+                    clicked => { PlayerState.toggle-play(); }
+                }
+
+                TipIconButton {
+                    icon: AppIcons.skip-next;
+                    tooltip: @tr("Next");
+                    enabled: PlayerState.has-track;
+                    clicked => { PlayerState.next(); }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                TipIconButton {
+                    icon: AppIcons.full-window;
+                    tooltip: @tr("Full window");
+                    clicked => { AppState.set-mini(false); }
+                }
+            }
+
+            Progress { }
+        }
+    }
+}

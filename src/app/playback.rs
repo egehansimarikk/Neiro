@@ -222,6 +222,7 @@ impl Controller {
             self.track_row(index, art)
         });
         p.set_current(data.unwrap_or_default());
+        p.set_backdrop(self.current_backdrop());
         let duration = self.duration_now();
         p.set_duration(duration as f32);
         p.set_duration_text(ui::format_time(duration).into());
@@ -377,6 +378,18 @@ impl Controller {
         }
     }
 
+    /// The blurred artwork behind the Now Playing view; blank until a picture is there.
+    pub(super) fn current_backdrop(&self) -> slint::Image {
+        let thumbnail = self.current_song().and_then(|s| s.thumbnail.as_deref());
+        thumbnail
+            .and_then(|url| {
+                [LARGE, ROW]
+                    .into_iter()
+                    .find_map(|size| self.covers.backdrop(&model::sized_thumbnail(url, size)))
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn current_art_url(&self) -> Option<String> {
         let thumbnail = self.current_song()?.thumbnail.as_deref()?;
         Some(model::sized_thumbnail(thumbnail, LARGE))
@@ -385,10 +398,13 @@ impl Controller {
     // ── Lyrics and radio ────────────────────────────────────────────────────
 
     fn request_lyrics(&mut self) {
-        let video_id = self
-            .current_song()
-            .map(|s| s.video_id.clone())
-            .unwrap_or_default();
+        let mut song = self.current_song().cloned().unwrap_or_default();
+        // A list without lengths: the opened stream may know it by now.
+        if song.duration_secs.is_none() {
+            let known = self.current_info().and_then(|i| i.duration_secs);
+            song.duration_secs = known.map(|d| d.round() as u32);
+        }
+        let video_id = song.video_id.clone();
         if video_id == self.player.lyrics_for {
             return;
         }
@@ -398,7 +414,7 @@ impl Controller {
         if !video_id.is_empty() {
             let yt = Arc::clone(&self.yt);
             self.spawn(async move {
-                let result = yt.lyrics(&video_id).await.unwrap_or_else(|err| {
+                let result = yt.lyrics(&song).await.unwrap_or_else(|err| {
                     tracing::debug!(%err, "no lyrics");
                     None
                 });

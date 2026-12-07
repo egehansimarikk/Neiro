@@ -36,7 +36,8 @@ pub(super) struct Covers {
     tx: Sender<Msg>,
     permits: Arc<Semaphore>,
     disk: Option<Cache>,
-    cache: HashMap<String, (Artwork, Image)>,
+    /// The pixels, the picture and its blurred backdrop.
+    cache: HashMap<String, (Artwork, Image, Image)>,
     /// In flight, or failed (not retried until the cache is cleared).
     requested: HashSet<String>,
 }
@@ -121,7 +122,7 @@ impl Covers {
 
     /// The picture at `url` if we have it; otherwise a blank one, and a download is started.
     pub fn image(&mut self, url: &str) -> Image {
-        if let Some((_, image)) = self.cache.get(url) {
+        if let Some((_, image, _)) = self.cache.get(url) {
             return image.clone();
         }
         if url.starts_with("https://") && self.requested.insert(url.to_owned()) {
@@ -156,7 +157,11 @@ impl Covers {
     }
 
     pub fn artwork(&self, url: &str) -> Option<&Artwork> {
-        self.cache.get(url).map(|(art, _)| art)
+        self.cache.get(url).map(|(art, ..)| art)
+    }
+
+    pub fn backdrop(&self, url: &str) -> Option<Image> {
+        self.cache.get(url).map(|(_, _, backdrop)| backdrop.clone())
     }
 
     /// Store a finished download. UI thread only (it creates the Slint image).
@@ -166,7 +171,9 @@ impl Covers {
             self.requested.clear();
         }
         let image = art.to_image();
-        self.cache.insert(url.to_owned(), (art, image.clone()));
+        let backdrop = art.to_backdrop();
+        self.cache
+            .insert(url.to_owned(), (art, image.clone(), backdrop));
         image
     }
 }

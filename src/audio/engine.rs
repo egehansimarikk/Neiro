@@ -21,6 +21,7 @@ use super::{
     dsp::{CoeffSet, volume_curve},
     eq::EqSettings,
     output::{self, Output, Shared},
+    spectrum::Tap,
     timeline::{Now, Segment, Timeline},
     track::{Pulled, Track},
 };
@@ -93,6 +94,8 @@ enum Command {
 pub struct Engine {
     tx: Sender<Command>,
     events: Receiver<EngineEvent>,
+    /// A new visualizer tap for every output that is opened.
+    taps: Receiver<Tap>,
     shared: Arc<Shared>,
     timeline: Timeline,
     rate: u32,
@@ -103,13 +106,14 @@ impl Engine {
     pub fn start(runtime: tokio::runtime::Handle) -> Result<Self, Error> {
         let (tx, rx) = channel::unbounded();
         let (ev_tx, events) = channel::unbounded();
+        let (tap_tx, taps) = channel::unbounded();
         let shared = Arc::new(Shared::new());
         let client = reqwest::Client::builder()
             .user_agent(concat!("neiro/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| Error::Http(e.to_string()))?;
-        let mixer = Mixer::new(rx, ev_tx, Arc::clone(&shared), runtime, client);
+        let mixer = Mixer::new(rx, ev_tx, tap_tx, Arc::clone(&shared), runtime, client);
         let thread = thread::Builder::new()
             .name("neiro-mixer".into())
             .spawn(move || mixer.run())
@@ -117,6 +121,7 @@ impl Engine {
         Ok(Self {
             tx,
             events,
+            taps,
             shared,
             timeline: Timeline::default(),
             rate: 48_000,
@@ -181,6 +186,16 @@ impl Engine {
         self.send(Command::RefreshDevices);
     }
 
+    /// The visualizer tap of an output opened since the last call.
+    pub fn take_tap(&self) -> Option<Tap> {
+        self.taps.try_iter().last()
+    }
+
+    /// Whether the output should copy what it plays into the tap.
+    pub fn set_tapping(&self, tapping: bool) {
+        self.shared.tapping.store(tapping, Ordering::Relaxed);
+    }
+
     /// Drain pending events. Timeline events are applied internally; the rest are returned.
     pub fn poll(&mut self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
@@ -234,6 +249,7 @@ struct Fade {
 struct Mixer {
     rx: Receiver<Command>,
     events: Sender<EngineEvent>,
+    taps: Sender<Tap>,
     shared: Arc<Shared>,
     runtime: tokio::runtime::Handle,
     client: reqwest::Client,
@@ -262,6 +278,7 @@ impl Mixer {
     fn new(
         rx: Receiver<Command>,
         events: Sender<EngineEvent>,
+        taps: Sender<Tap>,
         shared: Arc<Shared>,
         runtime: tokio::runtime::Handle,
         client: reqwest::Client,
@@ -269,6 +286,7 @@ impl Mixer {
         Self {
             rx,
             events,
+            taps,
             shared,
             runtime,
             client,
@@ -452,7 +470,9 @@ impl Mixer {
             },
         );
         match opened {
-            Ok((out, producer)) => {
+            Ok((out, producer, tap)) => {
+                // The handle is gone only while shutting down.
+                let _ = self.taps.send(tap);
                 let rate_changed = out.rate != self.rate;
                 self.rate = out.rate;
                 tracing::info!(device = %out.device, host = out.host, rate = out.rate, channels = out.channels, "audio output open");
@@ -703,6 +723,7 @@ mod tests {
             let mut mixer = Mixer::new(
                 rx,
                 ev_tx,
+                channel::unbounded().0,
                 Arc::new(Shared::new()),
                 runtime.handle().clone(),
                 reqwest::Client::new(),

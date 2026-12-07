@@ -1,9 +1,10 @@
-//! Linux desktop integration: MPRIS2, the file-chooser portal, install-type detection and the
-//! self-updater.
+//! Linux desktop integration: MPRIS2, the system tray, the file-chooser portal, install-type
+//! detection and the self-updater.
 
 pub mod install;
 pub mod mpris;
 pub mod portal;
+pub mod tray;
 pub mod update;
 
 use std::path::PathBuf;

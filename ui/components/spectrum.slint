@@ -1,0 +1,20 @@
+import { MaterialPalette } from "@material";
+import { PlayerState } from "../state.slint";
+
+// The visualizer's bars, rising from the bottom edge, low frequencies on the left.
+export component Spectrum {
+    in property <color> bar-color: MaterialPalette.primary;
+    // Where there is not room for every band, every second, third… one is drawn.
+    property <int> step: max(1, ceil(PlayerState.spectrum.length * 4px / max(1px, self.width)));
+    property <length> slot: self.width / max(1, ceil(PlayerState.spectrum.length / self.step));
+
+    for level[i] in PlayerState.spectrum: Rectangle {
+        visible: mod(i, root.step) == 0;
+        x: floor(i / root.step) * root.slot + root.slot * 0.15;
+        width: root.slot * 0.7;
+        height: max(2px, clamp(level, 0, 1) * root.height);
+        y: root.height - self.height;
+        border-radius: min(self.width / 2, 4px);
+        background: root.bar-color;
+    }
+}

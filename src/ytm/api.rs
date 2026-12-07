@@ -17,6 +17,7 @@ use super::{
     clients::{ANDROID_MUSIC, TV, WEB_REMIX},
     innertube::{Auth, InnerTube, Locale},
     json::str_at,
+    lyrics,
     model::{
         Account, Card, Continuation, Feed, Item, Lyrics, Page, Radio, SearchFilter, Shelf, Song,
     },
@@ -596,13 +597,24 @@ impl YtMusic {
         Ok(parse::radio(&response))
     }
 
-    /// Synced lyrics if there are any, else plain ones, else `None`.
-    pub async fn lyrics(&self, video_id: &str) -> Result<Option<Lyrics>, Error> {
-        let name = format!("lyrics/{video_id}");
+    /// Synced lyrics if there are any, else plain ones, else `None`. YouTube Music is asked
+    /// first, and LRCLIB when its lyrics are not synced.
+    pub async fn lyrics(&self, song: &Song) -> Result<Option<Lyrics>, Error> {
+        let video_id = &song.video_id;
         // "No lyrics" is asked again next time: they may be added.
         let found = |lyrics: &Option<Lyrics>| lyrics.is_some();
-        self.cached(&name, LYRICS_TTL, found, self.fetch_lyrics(video_id))
-            .await
+        let name = format!("lyrics/{video_id}");
+        let youtube = self
+            .cached(&name, LYRICS_TTL, found, self.fetch_lyrics(video_id))
+            .await;
+        if matches!(&youtube, Ok(Some(own)) if own.is_synced()) {
+            return youtube;
+        }
+        let name = format!("lrclib/{video_id}");
+        let other = self
+            .cached(&name, LYRICS_TTL, found, lyrics::lrclib(&self.http, song))
+            .await;
+        lyrics::prefer(youtube, other)
     }
 
     async fn fetch_lyrics(&self, video_id: &str) -> Result<Option<Lyrics>, Error> {

@@ -6,6 +6,7 @@
 mod account;
 mod content;
 mod covers;
+mod desktop;
 mod identity;
 mod listing;
 mod models;
@@ -15,6 +16,7 @@ mod profiles;
 mod settings;
 mod system;
 mod update;
+mod visualizer;
 
 use std::{
     cell::RefCell,
@@ -37,6 +39,7 @@ use crate::{
     },
     linux::{
         mpris::{self, Mpris},
+        tray::{self, Tray},
         update::Outcome,
     },
     storage::{AppPaths, Cache, Store, Writer},
@@ -55,12 +58,14 @@ use self::{
     account::{SignIn, SignInFailure},
     content::{Content, FeedKind},
     covers::Covers,
+    desktop::Desktop,
     identity::Identity,
     models::{Bound, External, Tracks},
     playback::Playback,
     playlists::Playlists,
     settings::Settings,
     update::{Checked, UpdateFailure, UpdateFlow},
+    visualizer::Visualizer,
 };
 
 pub use self::update::Trigger;
@@ -147,6 +152,7 @@ enum Msg {
     /// `false`: nothing was chosen.
     /// Something the media controls asked for.
     Media(mpris::Command),
+    Tray(tray::Event),
     ImportDone(Option<Profile>),
     CacheSize(u64),
     /// Show a notice.
@@ -181,6 +187,9 @@ struct Controller {
     writer: Option<Writer<Settings>>,
     cache: Option<Cache>,
     mpris: Mpris,
+    /// The tray icon and the window's modes.
+    desktop: Desktop,
+    visualizer: Visualizer,
     /// Imported EQ profiles.
     profiles: Vec<Profile>,
     importing: bool,
@@ -226,6 +235,8 @@ pub fn run(
         .unwrap_or_default();
     saved.sanitize();
     let language = saved.language;
+    // Asking for an update by hand is asking to see the answer.
+    let start_hidden = saved.tray && saved.start_minimized && check != Trigger::CommandLine;
 
     let engine = Engine::start(runtime.handle().clone()).context("could not start audio")?;
     let yt = YtMusic::new(paths, locale_for(language), cache.clone())
@@ -253,6 +264,20 @@ pub fn run(
     )?));
 
     wire_callbacks(&window, &controller);
+    {
+        let controller = Rc::clone(&controller);
+        window.window().on_close_requested(move || {
+            use slint::CloseRequestResponse::{HideWindow, KeepWindowShown};
+            // Busy: ignore this request rather than quit on a guess.
+            let Ok(controller) = controller.try_borrow() else {
+                return KeepWindowShown;
+            };
+            if !controller.closes_to_tray() {
+                desktop::quit();
+            }
+            HideWindow
+        });
+    }
     apply_language(language);
     controller.borrow_mut().start(&window, open);
     controller.borrow_mut().start_update_check(check);
@@ -268,7 +293,14 @@ pub fn run(
         });
     }
 
-    window.run().context("the UI event loop failed")?;
+    if !start_hidden {
+        window.show().context("could not show the window")?;
+    }
+    // Not `window.run()`: hiding into the tray must not end the loop.
+    slint::run_event_loop_until_quit().context("the UI event loop failed")?;
+    if let Err(err) = window.hide() {
+        tracing::debug!(%err, "could not hide the window");
+    }
 
     let restart = {
         let mut c = controller.borrow_mut();
@@ -307,6 +339,11 @@ impl Controller {
             // The receiver only disappears when the app is closing.
             let _ = media.send(Msg::Media(command));
         });
+        let icon = tx.clone();
+        let tray = Tray::start(&runtime, move |event| {
+            // The receiver only disappears when the app is closing.
+            let _ = icon.send(Msg::Tray(event));
+        });
         Ok(Self {
             window: window.as_weak(),
             runtime,
@@ -328,6 +365,8 @@ impl Controller {
             writer,
             cache,
             mpris,
+            desktop: Desktop::new(tray),
+            visualizer: Visualizer::new(window),
             profiles: Vec::new(),
             importing: false,
             update,
@@ -393,6 +432,8 @@ impl Controller {
         self.tick_search();
         self.tick_sign_in();
         self.sync_mpris();
+        self.sync_desktop();
+        self.sync_visualizer();
         self.save_settings();
         if self.notice_until.is_some_and(|t| t <= Instant::now()) {
             self.notice_until = None;
@@ -446,6 +487,7 @@ impl Controller {
                 account,
             } => self.on_account(generation, &account),
             Msg::Media(command) => self.on_media_command(command),
+            Msg::Tray(event) => self.on_tray(event),
             Msg::ImportDone(profile) => self.on_import_done(profile),
             Msg::CacheSize(bytes) => self.on_cache_size(bytes),
             Msg::Failed(kind, detail) => {
@@ -489,6 +531,7 @@ impl Controller {
                 let mut current = player.get_current();
                 current.cover = image;
                 player.set_current(current);
+                player.set_backdrop(self.current_backdrop());
             }
             self.apply_artwork_theme();
         }
@@ -623,6 +666,7 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     });
 
     on!(app, on_clear_cache, |c| { c.clear_cache() });
+    on!(app, on_set_mini, |c, mini: bool| { c.set_mini(mini) });
 
     // Add to playlists
     on!(playlists, on_open, |c, id: SharedString| {

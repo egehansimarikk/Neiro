@@ -149,6 +149,8 @@ pub struct Dsp {
     filters: [[DirectForm2Transposed<f64>; BAND_COUNT]; 2],
     gain: f32,
     ramp: f32,
+    /// The last frame in mono, after the EQ and before the volume, for the visualizer.
+    tapped: f32,
 }
 
 impl Dsp {
@@ -160,6 +162,7 @@ impl Dsp {
             set,
             gain: 0.0,
             ramp: 1.0 - (-1.0 / (RAMP_SECS * sample_rate.max(1) as f32)).exp(),
+            tapped: 0.0,
         }
     }
 
@@ -202,6 +205,10 @@ impl Dsp {
         self.gain = gain;
     }
 
+    pub fn tapped(&self) -> f32 {
+        self.tapped
+    }
+
     /// Process one stereo frame towards `target_gain`.
     #[inline]
     pub fn frame(&mut self, l: f32, r: f32, target_gain: f32) -> (f32, f32) {
@@ -217,6 +224,7 @@ impl Dsp {
                 r = f.run(r);
             }
         }
+        self.tapped = (l + r) as f32 * 0.5;
         (
             soft_clip(l as f32 * self.gain),
             soft_clip(r as f32 * self.gain),

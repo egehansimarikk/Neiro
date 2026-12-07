@@ -24,6 +24,10 @@ relies on private APIs that can change or stop working without notice.
 - The whole palette is derived from the current album cover (HCT colour science from
   `material-colors`) and cross-fades when the track changes.
 - Dark (default), light and system modes. English and Turkish, switchable at runtime.
+- A **Now Playing** view over the whole window (click the album cover): blurred artwork behind,
+  large cover and controls, and lyrics that follow the song line by line; click a line to jump there.
+- A **mini player** (420×120), kept on top where the desktop allows it.
+- A spectrum visualizer in the player bar and the Now Playing view, which can be switched off.
 
 ### Audio engine
 
@@ -49,6 +53,8 @@ relies on private APIs that can change or stop working without notice.
 
 - Direct InnerTube API: Home, Explore, Search with filters (songs, albums, artists, playlists),
   album, artist and playlist pages, radio and synced lyrics.
+- When YouTube Music has no time-synced lyrics, [LRCLIB](https://lrclib.net) is asked for them with
+  the song's title, artists and length.
 - Liked songs and playlists can be filtered by title or artist and sorted. Signed in, songs you
   already have are marked in Home, Search and Explore, and a song can be added to or removed from
   several playlists at once.
@@ -67,6 +73,9 @@ relies on private APIs that can change or stop working without notice.
 ### Linux integration
 
 - **MPRIS2** (`org.mpris.MediaPlayer2.neiro`) for KDE/GNOME media widgets and media keys.
+- Optional **system tray** icon (StatusNotifierItem) with show/hide, playback controls and quit,
+  and options to close the window into it and to start there. GNOME needs the AppIndicator
+  extension. The settings are under **EQ & Audio → Desktop & System Tray**.
 - Settings stored with `redb`; size-bounded LRU caches for artwork, audio and metadata.
 - In-app updater from GitHub Releases for `.deb`, `.rpm`, `.pkg.tar.zst` and `.tar.gz` installs. It
   verifies the SHA-256 digest and asks for authorisation through Polkit (`pkexec`) when needed. It looks
@@ -97,7 +106,7 @@ relies on private APIs that can change or stop working without notice.
               ▼
  ┌──────────────────────────────────────────────────────────────────────────┐
  │  Real-time cpal callback: biquad EQ → preamp / volume → soft clip        │
- │  no locks, no allocation, no I/O                                         │
+ │  no locks, no allocation, no I/O; copies to the visualizer's rtrb ring   │
  └─────────────────────────────────────┬────────────────────────────────────┘
                                        ▼
                                PipeWire (or ALSA)

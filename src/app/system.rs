@@ -118,11 +118,7 @@ impl Controller {
                 self.player.muted = false;
                 self.apply_volume();
             }
-            Command::Quit => {
-                if let Err(err) = slint::quit_event_loop() {
-                    tracing::warn!(%err, "could not quit");
-                }
-            }
+            Command::Quit => super::desktop::quit(),
         }
     }
 

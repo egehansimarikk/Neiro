@@ -6,7 +6,10 @@
 //! Source ─► track thread ─► chunk ring ─► mixer thread ─► sample ring ─► cpal callback ─► device
 //!          (http / file,      (rtrb,       (gapless +       (rtrb,         (EQ, preamp,
 //!           symphonia,         per track)   crossfade,       f32 stereo)    volume, soft clip)
-//!           resample)                       coefficients)
+//!           resample)                       coefficients)                        │
+//!                                                                    tap ring (rtrb, mono)
+//!                                                                                ▼
+//!                                                                     spectrum (UI timer)
 //! ```
 //!
 //! * Each playing (or preloaded) track has its own thread, so a slow network read never stalls
@@ -24,6 +27,7 @@ pub mod eq;
 mod http;
 mod output;
 mod resample;
+pub mod spectrum;
 #[cfg(test)]
 mod test_synth;
 mod timeline;

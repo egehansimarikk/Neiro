@@ -66,7 +66,8 @@ src/
                    (playlist memberships, "Add to playlists" dialog), account.rs (sign-in, likes), identity.rs (account name/avatar),
                    models.rs (tracks, Slint models),
                    covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
-                   system.rs (MPRIS state and commands, cache size), profiles.rs (AutoEQ import),
+                   system.rs (MPRIS state and commands, cache size), desktop.rs (tray, close to
+                   tray, mini player), visualizer.rs (spectrum timer), profiles.rs (AutoEQ import),
                    update.rs (update check and dialog)
   ui/              Slint glue: generated bindings, theme engine, artwork sampling
   player/          playback queue (order, shuffle, repeat, peek-next) — pure logic, no I/O
@@ -76,6 +77,7 @@ src/
                    http.rs     reqwest range streamer (tokio) behind a blocking Read + Seek
                    resample.rs rubato FFT, fixed ratio, delay-compensated
                    dsp.rs      seqlock coefficient set, biquad chain, preamp, ramps, soft clip
+                   spectrum.rs the visualizer's tap reader and FFT bands
                    output.rs   cpal device list/open + the real-time callback
                    timeline.rs read position → (track, position) mapping for the UI
                    eq.rs       EQ model, presets, imported profiles
@@ -87,17 +89,20 @@ src/
                    auth.rs     OAuth2 device flow, refresh, sign-out
                    model.rs, parse.rs (WEB_REMIX, account menu), tv.rs (TV tiles and shelves),
                    personal.rs (signed-in rows from the library, pure logic), json.rs
+                   lyrics.rs   LRCLIB fallback and `.lrc` parser
                    stream.rs   stream URL resolver; solver.rs + solver_js/ sig / n solver (QuickJS)
-  linux/           mpris.rs (MPRIS2), portal.rs (file chooser), install.rs (install-type
-                   detection), update.rs (release check, download, verify, install)
+  linux/           mpris.rs (MPRIS2), tray.rs (StatusNotifierItem), portal.rs (file chooser),
+                   install.rs (install-type detection), update.rs (release check, download,
+                   verify, install)
   storage/         paths.rs (XDG), private.rs (0600 JSON files), token.rs (OAuth file), db.rs (redb settings + writer thread),
                    cache.rs (size-bounded LRU: covers, audio, metadata)
 ui/
   main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
   state.slint      shared structs + globals (AppState, PlayerState, EqState)
   components/      reusable widgets (nav rail, player bar, waveform seek, side drawer, EQ, shelves,
-                   login dialog…)
+                   login dialog, mini player, spectrum…)
   views/           pages (home, explore, library, audio settings, album/playlist/artist detail)
+                   and the Now Playing view
   icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
   vendor/material-1.1.0/   official Slint Material 3 library (MIT) — never edit; upgrade by replacing
 translations/tr/LC_MESSAGES/neiro.po   Turkish catalogue (bundled at compile time)
@@ -113,11 +118,11 @@ types from the domain modules.
 
 | Thread | Owns | May talk to |
 |---|---|---|
-| UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here) | others only via channels / `invoke_from_event_loop`; network answers arrive as `app::Msg`, drained by the 100 ms tick |
-| tokio runtime (M2+) | HTTP range streaming, InnerTube, cover downloads, MPRIS, OAuth polling/refresh, update check/download, child processes (`pkexec` waits for the user) | UI via `invoke_from_event_loop`; decoder via channels |
+| UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here), the visualizer's FFT (33 ms timer, microseconds a frame) | others only via channels / `invoke_from_event_loop`; network answers arrive as `app::Msg`, drained by the 100 ms tick |
+| tokio runtime (M2+) | HTTP range streaming, InnerTube, LRCLIB, cover downloads (and their blurred backdrops), MPRIS, system tray, OAuth polling/refresh, update check/download, child processes (`pkexec` waits for the user) | UI via `invoke_from_event_loop`; decoder via channels |
 | mixer thread `neiro-mixer` | cpal stream, sample-ring producer, gapless/crossfade mixing, DSP coefficient preparation, device (re)opening | UI via event channel; tracks via their chunk rings + `TrackCtl` atomics |
 | track threads `neiro-track` (one per current / preloaded track) | source open (may block on network), symphonia decode, resampling | fill their own chunk `rtrb`; events to the UI channel |
-| cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only (see constraint 3) |
+| cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only, and the producer of the visualizer's tap ring (see constraint 3) |
 | `neiro-solver` (one per solve, big stack) | the QuickJS runtime running the player script | result back to tokio |
 | short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
 | `neiro-store` | writing settings to the database | fed snapshots by the UI over a channel; joined on exit |
@@ -200,6 +205,10 @@ types from the domain modules.
 | Personal Home / Explore (owner decision, 2026-12-07) | Signed in, the public `WEB_REMIX` Home / Explore is **never** shown, not even when the account's feed is empty or fails (error + retry, or an empty message). Home: quick picks and mixes from the `next` radios of liked songs, the newest likes and the playlists (`VLLM`, `FEplaylist_aggregation`), the newest like's `related` rows, then the TV rows (music from `FEwhat_to_watch`, and `FEtopics_music`). Explore: `related` rows of further likes, then `FEtopics_music`. The radio and related requests are anonymous (they carry liked video ids, no token) and nothing of these feeds is cached on disk. `FEmusic_home` gets HTTP 400 from the TV client: do not ask it. | the TV client's own recommendations are mostly not music. **The related rows and the TV music filter are not verified live** |
 | Playlist memberships | Which playlists hold which songs (status badges, dialog ticks) is read with the account after the library loads and **kept in memory only**. Only `PL…` playlists count (not mixes, albums or automatic lists). Edits go to `browse/edit_playlist` on the TV client, one request per playlist. | the library is never cached. **`browse/edit_playlist` is not verified live**; saved playlists of other people may be listed too, and YouTube would refuse their edits |
 | Track list order | YouTube gives no "date added": the sort menu offers the listed order and its reverse, named "Recently added" / "Oldest first" only for the liked songs (listed newest first). Playing queues what the filtered, sorted list shows. | other playlists append at the end by default, so those names would be wrong there |
+| Lyrics fallback (owner request, 2026-12-07) | When `ANDROID_MUSIC` has no synced lyrics, `GET lrclib.net/api/get` with `artist_name`, `track_name`, `duration` (then once more with the first artist and the title without "(Official Video)"). Synced beats plain; YouTube's plain beats LRCLIB's. YouTube songs only. `User-Agent: neiro/<version>`, no account data; answers are cached like other lyrics. | timed lyrics for songs YouTube has none for. **Not verified live** (`NEIRO_LIVE_LRCLIB="artist\|title\|secs" cargo test asks_lrclib -- --ignored --nocapture`). LRCLIB's docs ask for a project link in the `User-Agent`; none is sent |
+| Visualizer | The callback pushes mono samples (after the EQ, **before** the volume) into an `rtrb` ring only while an atomic says someone watches; a new ring per output. The UI timer runs `realfft` (2048 points, 28 log bands) only while the bars are visible. | bars do not shrink with the volume; no cost when hidden |
+| Tray and window (owner request, 2026-12-07) | `ksni` (StatusNotifierItem), off by default. The event loop is `run_event_loop_until_quit`; closing quits unless "close to tray" is on **and** the icon is registered. A hidden window with no tray is shown again. Menu labels come from the `TrayText` Slint global. On Wayland, hiding destroys the window and the backend does not re-apply size limits, hence `AppState.window-epoch`. | never leave Neiro running with no way back |
+| Mini player | The same window, resized to 420×120 (a second window would need its own copy of every Slint global). `always-on-top` is set, but Wayland has no protocol for it: there it only works through the compositor's window menu. | |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 
 ## Authentication (M3)
@@ -318,6 +327,8 @@ M4: `mpris-server` 0.11.0 (`tokio`; brings zbus 6), `futures-util` 0.3 (signal s
 `semver` 1, `sha2` 0.11, `flate2` 1.1 (default pure-Rust `miniz_oxide` backend), `tar` 0.4 (no default
 features); `tokio` also has `fs`, `io-util`. CI-only tools (not crate deps): `cargo-deb`,
 `cargo-generate-rpm`.
+After M4: `ksni` 0.3.8 (Unlicense, `tokio`; brings zbus 5 beside MPRIS's zbus 6), `realfft` 3.5
+(already used by `rubato`).
 Add a dependency only in the milestone that uses it. Prefer pure-Rust crates; ask before adding
 anything that links a C library not listed here.
 

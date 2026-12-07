@@ -9,6 +9,8 @@
 //!   for its ciphered URLs;
 //! * `VISIONOS` for stream URLs otherwise (needs neither a PO token nor the player script).
 //!
+//! Outside YouTube, LRCLIB ([`lyrics`]) is asked for timed lyrics YouTube does not have.
+//!
 //! Which client is used for what is decided here and in [`clients`], nowhere else.
 
 pub mod api;
@@ -16,6 +18,7 @@ pub mod auth;
 mod clients;
 mod innertube;
 mod json;
+mod lyrics;
 pub mod model;
 mod parse;
 mod personal;
