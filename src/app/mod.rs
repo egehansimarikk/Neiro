@@ -54,7 +54,7 @@ use self::{
     account::{SignIn, SignInFailure},
     content::{Content, FeedKind},
     covers::Covers,
-    identity::{CookieFailure, Identity},
+    identity::Identity,
     models::{Bound, External, Tracks},
     playback::Playback,
     settings::Settings,
@@ -128,8 +128,6 @@ enum Msg {
         account: Account,
     },
     /// `false`: nothing was chosen.
-    CookiesImported(Result<bool, CookieFailure>),
-    CookiesRemoved,
     /// Something the media controls asked for.
     Media(mpris::Command),
     ImportDone(Option<Profile>),
@@ -384,11 +382,7 @@ impl Controller {
                 kind,
                 generation,
                 result,
-            } => {
-                self.on_feed(kind, generation, result);
-                // The personal feed is where expired cookies are noticed.
-                self.sync_cookie_state();
-            }
+            } => self.on_feed(kind, generation, result),
             Msg::Search { generation, result } => self.on_search(generation, result),
             Msg::Detail { id, result } => self.on_detail(&id, result),
             Msg::Collection {
@@ -414,8 +408,6 @@ impl Controller {
                 generation,
                 account,
             } => self.on_account(generation, &account),
-            Msg::CookiesImported(result) => self.on_cookies_imported(result),
-            Msg::CookiesRemoved => self.on_cookies_removed(),
             Msg::Media(command) => self.on_media_command(command),
             Msg::ImportDone(profile) => self.on_import_done(profile),
             Msg::CacheSize(bytes) => self.on_cache_size(bytes),
@@ -603,13 +595,6 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(auth, on_cancel, |c| { c.cancel_sign_in() });
     on!(auth, on_open_browser, |c| { c.open_browser() });
     on!(auth, on_sign_out, |c| { c.sign_out() });
-    on!(auth, on_import_cookie_file, |c, title: SharedString| {
-        c.import_cookie_file(title.into())
-    });
-    on!(auth, on_import_cookie_text, |c, text: SharedString| {
-        c.import_cookie_text(text.into())
-    });
-    on!(auth, on_remove_cookies, |c| { c.remove_cookies() });
 
     // Transport
     on!(player, on_toggle_play, |c| { c.toggle_play() });

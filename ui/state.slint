@@ -66,9 +66,7 @@ export enum SignInState { requesting, waiting, failed }
 
 export enum SignInError { denied, expired, other }
 
-export enum CookieState { none, checking, active, expired }
 
-export enum CookieError { none, format, rejected, other }
 
 export enum UpdateStage { available, downloading, installing, done, failed }
 
@@ -285,16 +283,8 @@ export global AuthState {
     in property <string> account-initials;
     in property <image> avatar;
 
-    // Browser cookies, for a personalised Home and Explore.
-    in property <CookieState> cookie-state;
-    in property <CookieError> cookie-error;
-    in property <string> cookie-error-detail;
-
     callback sign-in();
     callback cancel();
     callback open-browser();
     callback sign-out();
-    callback import-cookie-file(dialog-title: string);
-    callback import-cookie-text(text: string);
-    callback remove-cookies();
 }

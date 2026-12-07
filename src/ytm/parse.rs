@@ -562,18 +562,6 @@ pub fn account(root: &Value) -> Option<Account> {
     found
 }
 
-/// Whether YouTube answered as a signed-in user, when the response says.
-pub fn logged_in(root: &Value) -> Option<bool> {
-    let services = at(root, "/responseContext/serviceTrackingParams")?.as_array()?;
-    services
-        .iter()
-        .filter_map(|s| s.get("params")?.as_array())
-        .flatten()
-        .find(|p| str_at(p, "/key") == Some("logged_in"))
-        .and_then(|p| str_at(p, "/value"))
-        .map(|v| v == "1")
-}
-
 // ── Lyrics ──────────────────────────────────────────────────────────────────
 
 /// The browse id of the "Lyrics" tab in a `next` response.

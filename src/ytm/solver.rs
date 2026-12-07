@@ -5,7 +5,7 @@
 //! `solver_js/`) parses it, keeps its definitions and exposes the two transforms. It runs in
 //! an embedded QuickJS with no host functions, so the script cannot reach files or network.
 //!
-//! The prepared script is cached per player version under `~/.cache/neiro/player/<id>/`.
+//! The prepared script is cached per player version under `~/.cache/neiro/player/<id>/<variant>/`.
 
 use std::{
     collections::HashMap,
@@ -17,7 +17,11 @@ use rquickjs::{CatchResultExt as _, Context, Runtime};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::{Error, clients::TV_PLAYER_PATH, json::str_at};
+use super::{
+    Error,
+    clients::{TV_PLAYER_PATH, TV_PLAYER_VARIANT},
+    json::str_at,
+};
 
 const LIB_JS: &str = include_str!("solver_js/lib.min.js");
 const CORE_JS: &str = include_str!("solver_js/core.js");
@@ -55,6 +59,8 @@ pub struct Solver {
     http: reqwest::Client,
     cache_dir: PathBuf,
     current: Mutex<Option<(Instant, Player)>>,
+    /// One solve at a time, so a script is only prepared once.
+    solving: Mutex<()>,
 }
 
 /// The first 8-hex-digit id after `player/` (`iframe_api` escapes the slashes).
@@ -92,6 +98,7 @@ impl Solver {
             http,
             cache_dir,
             current: Mutex::new(None),
+            solving: Mutex::new(()),
         }
     }
 
@@ -110,7 +117,7 @@ impl Solver {
         }
         let api = self.download("https://www.youtube.com/iframe_api").await?;
         let id = player_id(&api).ok_or_else(|| Error::Solver("no player id".into()))?;
-        let dir = self.cache_dir.join(&id);
+        let dir = self.cache_dir.join(&id).join(TV_PLAYER_VARIANT);
 
         let sts_file = dir.join("sts");
         let cached_sts = blocking(move || Ok(std::fs::read_to_string(sts_file).ok()))
@@ -149,7 +156,20 @@ impl Solver {
         n: Vec<String>,
     ) -> Result<(Answers, Answers), Error> {
         let dir = player.dir.clone();
+        let _one = self.solving.lock().await;
         blocking(move || solve_in(&dir, &sig, &n)).await
+    }
+
+    /// Download and prepare the current player ahead of the first stream, which would otherwise
+    /// wait several seconds for it.
+    pub async fn prepare(&self) -> Result<(), Error> {
+        let player = self.player().await?;
+        let prepared = player.dir.join("solver.js");
+        if blocking(move || Ok(prepared.exists())).await? {
+            return Ok(());
+        }
+        self.solve(&player, Vec::new(), Vec::new()).await?;
+        Ok(())
     }
 }
 
@@ -260,6 +280,10 @@ mod tests {
             Some(20788)
         );
         assert_eq!(signature_timestamp("a={sts:19999}"), Some(19999));
+        assert_eq!(
+            signature_timestamp("a={signatureTimestamp:20788001,b:1}"),
+            Some(20_788_001)
+        );
         assert_eq!(signature_timestamp("sts:this.x"), None);
     }
 
@@ -284,7 +308,9 @@ mod tests {
         let sig: String = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
         let sig = sig.repeat(2);
         let n = "ZdHVmDmP2iZ4Yxn".to_owned();
-        // The first run prepares the script, the second uses the cache.
+        // Preparing ahead, with nothing to solve yet; both runs then use what it cached.
+        solve_in(&dir, &[], &[]).unwrap();
+        assert!(dir.join("solver.js").exists());
         let mut answers = Vec::new();
         for run in 0..2 {
             let started = Instant::now();

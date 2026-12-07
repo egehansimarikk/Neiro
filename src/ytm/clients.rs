@@ -19,7 +19,7 @@ pub struct Profile {
 const MUSIC: &str = "https://music.youtube.com";
 const YOUTUBE: &str = "https://www.youtube.com";
 
-/// The YouTube Music web app: all browsing (anonymous, or with imported cookies).
+/// The YouTube Music web app: all anonymous browsing.
 pub const WEB_REMIX: Profile = Profile {
     name: "WEB_REMIX",
     version: "1.20260707.12.00",
@@ -54,7 +54,7 @@ pub const VISIONOS: Profile = Profile {
     ],
 };
 
-/// YouTube on TV, signed in: library, playlists, likes, account name, personal shelves.
+/// YouTube on TV, signed in: library, playlists, likes, account name, Home and Explore.
 pub const TV: Profile = Profile {
     name: "TVHTML5",
     version: "7.20260707.07.00",
@@ -74,8 +74,12 @@ pub const TV_STREAMS: Profile = Profile {
     fields: &[],
 };
 
-/// The player script variant the TV clients use, relative to `/s/player/<id>/`.
-pub const TV_PLAYER_PATH: &str = "tv-player-ias.vflset/tv-player-ias.js";
+/// The player script the TV stream client is answered for, relative to `/s/player/<id>/`: the
+/// `tcl` variant, whose `signatureTimestamp` has eight digits (yt-dlp's `FORCE_STS_V8`). The stock
+/// TV script's five-digit one gets "The page needs to be reloaded".
+pub const TV_PLAYER_PATH: &str = "player_ias_tcl.vflset/en_US/base.js";
+/// Where its files are cached under `player/<id>/`; change it together with the path.
+pub const TV_PLAYER_VARIANT: &str = "tcl";
 
 /// OAuth 2.0 device flow (RFC 8628) with the public "YouTube on TV" client. Its tokens are
 /// only accepted by the TV clients above, never by `WEB_REMIX`.

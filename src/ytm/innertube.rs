@@ -1,18 +1,13 @@
-//! The InnerTube transport: request context per client, visitor id, bearer or cookie auth.
+//! The InnerTube transport: request context per client, visitor id, bearer auth.
 
-use std::{
-    sync::{Arc, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use reqwest::header::{self, HeaderValue};
 use serde_json::{Map, Value, json};
 
 use super::{
     Error,
     auth::Session,
     clients::{Profile, WEB_REMIX},
-    cookies::Cookies,
     json::str_at,
 };
 
@@ -32,20 +27,19 @@ impl Default for Locale {
     }
 }
 
-/// Whom a request is made as. The bearer token is only for the TV clients, cookies only for
-/// `WEB_REMIX`.
+/// Whom a request is made as. The bearer token is only for the TV clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Auth<'a> {
+pub enum Auth {
     Anonymous,
     Account,
-    Cookies(&'a Cookies),
 }
 
 pub struct InnerTube {
     http: reqwest::Client,
     session: Arc<Session>,
     locale: Mutex<Locale>,
-    /// YouTube's anonymous session id; stream requests are refused without one.
+    /// YouTube's session id (`visitorData`), obtained anonymously. Stream requests are refused
+    /// without one, and so are the account's.
     visitor: Mutex<Option<String>>,
 }
 
@@ -84,8 +78,11 @@ impl InnerTube {
     /// Make sure there is a visitor id, asking for one if needed.
     pub async fn ensure_visitor(&self) -> Result<(), Error> {
         if self.visitor().is_none() {
+            let mut body = Map::new();
+            body.insert("context".into(), self.context(&WEB_REMIX, None));
+            let body = Value::Object(body).to_string();
             // The response's `visitorData` is stored by `send`.
-            self.call(&WEB_REMIX, "visitor_id", Map::new(), Auth::Anonymous)
+            self.send(&WEB_REMIX, "visitor_id", &body, &[], None, None)
                 .await?;
         }
         Ok(())
@@ -123,7 +120,7 @@ impl InnerTube {
         profile: &Profile,
         endpoint: &str,
         body: Map<String, Value>,
-        auth: Auth<'_>,
+        auth: Auth,
     ) -> Result<Value, Error> {
         self.call_with_query(profile, endpoint, body, &[], auth)
             .await
@@ -135,43 +132,46 @@ impl InnerTube {
         endpoint: &str,
         mut body: Map<String, Value>,
         query: &[(&str, &str)],
-        auth: Auth<'_>,
+        auth: Auth,
     ) -> Result<Value, Error> {
-        // The anonymous session id must not travel with the cookies' session.
-        let cookies = match auth {
-            Auth::Cookies(cookies) => Some(cookies),
-            Auth::Anonymous | Auth::Account => None,
-        };
-        let visitor = self.visitor().filter(|_| cookies.is_none());
-        body.insert("context".into(), self.context(profile, visitor));
+        // The account's requests carry a visitor id too: without one the TV client's stream
+        // requests are refused. Failing to get one is no reason not to try.
+        if auth == Auth::Account
+            && let Err(err) = self.ensure_visitor().await
+        {
+            tracing::debug!(%err, "no visitor id");
+        }
+        let visitor = self.visitor();
+        body.insert("context".into(), self.context(profile, visitor.clone()));
         let body = Value::Object(body).to_string();
+        let visitor = visitor.as_deref();
 
         let mut token = match auth {
-            Auth::Anonymous | Auth::Cookies(_) => None,
+            Auth::Anonymous => None,
             Auth::Account => Some(self.session.bearer().await?),
         };
         let mut result = self
-            .send(profile, endpoint, &body, query, token.as_deref(), cookies)
+            .send(profile, endpoint, &body, query, token.as_deref(), visitor)
             .await;
         // The token was revoked or expired early: refresh and try once more.
         if let (Err(Error::Status { status: 401, .. }), Some(stale)) = (&result, &token) {
             token = Some(self.session.refresh(stale).await?);
             result = self
-                .send(profile, endpoint, &body, query, token.as_deref(), cookies)
+                .send(profile, endpoint, &body, query, token.as_deref(), visitor)
                 .await;
         }
         result
     }
 
-    async fn send(
+    fn request(
         &self,
         profile: &Profile,
         endpoint: &str,
         body: &str,
         query: &[(&str, &str)],
         token: Option<&str>,
-        cookies: Option<&Cookies>,
-    ) -> Result<Value, Error> {
+        visitor: Option<&str>,
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}/youtubei/v1/{endpoint}", profile.origin);
         let mut request = self
             .http
@@ -184,31 +184,28 @@ impl InnerTube {
             .header("X-YouTube-Client-Name", profile.id.to_string())
             .header("X-YouTube-Client-Version", profile.version)
             .body(body.to_owned());
-        if let Some(cookies) = cookies {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let secret = |value: String| {
-                let mut value = HeaderValue::from_str(&value).map_err(|_| Error::CookieFormat)?;
-                // Keeps it out of debug output.
-                value.set_sensitive(true);
-                Ok::<_, Error>(value)
-            };
-            request = request
-                .header(header::COOKIE, secret(cookies.header())?)
-                .header(
-                    header::AUTHORIZATION,
-                    secret(cookies.authorization(profile.origin, now))?,
-                )
-                .header("X-Origin", profile.origin)
-                .header("X-Goog-AuthUser", "0");
-        } else if let Some(visitor) = self.visitor() {
+        if let Some(visitor) = visitor {
             request = request.header("X-Goog-Visitor-Id", visitor);
         }
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
-        let response = request.send().await?;
+        request
+    }
+
+    async fn send(
+        &self,
+        profile: &Profile,
+        endpoint: &str,
+        body: &str,
+        query: &[(&str, &str)],
+        token: Option<&str>,
+        visitor: Option<&str>,
+    ) -> Result<Value, Error> {
+        let response = self
+            .request(profile, endpoint, body, query, token, visitor)
+            .send()
+            .await?;
         let status = response.status();
         let bytes = response.bytes().await?;
         let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -225,12 +222,41 @@ impl InnerTube {
         }
         // Only an anonymous answer's id is adopted, or later requests would carry the account's.
         if token.is_none()
-            && cookies.is_none()
             && self.visitor().is_none()
             && let Some(visitor) = str_at(&value, "/responseContext/visitorData")
         {
             self.set_visitor(Some(visitor.to_owned()));
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{storage::TokenStore, ytm::clients::TV_STREAMS};
+
+    #[test]
+    fn the_accounts_player_request_carries_the_token_and_the_visitor_id() {
+        let http = reqwest::Client::new();
+        let store = TokenStore::new(std::env::temp_dir().join("neiro-no-token"));
+        let session = Arc::new(Session::new(http.clone(), store));
+        let it = InnerTube::new(http, session, Locale::default());
+        let context = it.context(&TV_STREAMS, Some("visitor".into()));
+        assert_eq!(context["client"]["visitorData"], "visitor");
+        let request = it
+            .request(
+                &TV_STREAMS,
+                "player",
+                "{}",
+                &[],
+                Some("token"),
+                Some("visitor"),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["x-goog-visitor-id"], "visitor");
+        assert_eq!(request.headers()["authorization"], "Bearer token");
+        assert_eq!(request.url().host_str(), Some("www.youtube.com"));
     }
 }

@@ -1,6 +1,10 @@
 //! HTTP range streamer. A tokio task downloads the file in bounded `Range` requests into an
 //! in-memory buffer (YouTube audio streams are a few MB), starting wherever the decoder is
 //! reading; the decoder thread reads it through a blocking `Read + Seek` view.
+//!
+//! Playback starts as soon as the demuxer has what it needs, while the rest keeps downloading.
+//! For MP4 that is the head of the file, so the length is kept from symphonia's probe, which
+//! would otherwise jump to the end first, looking for trailing tags MP4 does not have.
 
 use std::{
     io::{self, Read, Seek, SeekFrom},
@@ -52,6 +56,9 @@ struct State {
     complete: bool,
 }
 
+/// Bytes that tell an MP4 apart: the size and type of its first box.
+const MAGIC_BYTES: u64 = 8;
+
 impl State {
     fn add(&mut self, range: Range<u64>) {
         self.have.push(range);
@@ -64,6 +71,16 @@ impl State {
             }
         }
         self.have = merged;
+    }
+
+    /// Enough has arrived to say what kind of file this is.
+    fn identifiable(&self) -> bool {
+        let wanted = self.len.map_or(MAGIC_BYTES, |len| len.min(MAGIC_BYTES));
+        self.error.is_some() || (self.started && (self.complete || self.available_at(0) >= wanted))
+    }
+
+    fn is_mp4(&self) -> bool {
+        self.available_at(0) >= MAGIC_BYTES && self.data.get(4..8) == Some(b"ftyp")
     }
 
     /// Every byte of the file is here.
@@ -127,12 +144,13 @@ pub struct HttpSource {
     shared: Arc<Shared>,
     pos: u64,
     abort: Arc<dyn Abort>,
+    mp4: bool,
 }
 
 impl HttpSource {
     /// Start downloading `url` and wait (on the calling thread, never the UI) for the response
-    /// headers, so the length is known before the demuxer probes. `on_complete` runs on the
-    /// blocking pool if the download gets to the end.
+    /// headers and first bytes, so the length and the kind of file are known before the demuxer
+    /// probes. `on_complete` runs on the blocking pool if the download gets to the end.
     pub fn open(
         client: &reqwest::Client,
         runtime: &tokio::runtime::Handle,
@@ -160,7 +178,7 @@ impl HttpSource {
         });
 
         let mut st = shared.lock();
-        while !st.started {
+        while !st.identifiable() {
             if abort.aborted() {
                 st.closed = true;
                 return Err(Error::Interrupted);
@@ -175,12 +193,19 @@ impl HttpSource {
             st.closed = true;
             return Err(err);
         }
+        let mp4 = st.is_mp4();
         drop(st);
         Ok(Self {
             shared,
             pos: 0,
             abort,
+            mp4,
         })
+    }
+
+    /// The size of the whole file, once known.
+    pub fn total_len(&self) -> Option<u64> {
+        self.shared.lock().len
     }
 }
 
@@ -245,8 +270,9 @@ impl MediaSource for HttpSource {
         st.ranges && st.len.is_some()
     }
 
+    /// What symphonia is told (see the module documentation). Seeking from the end still works.
     fn byte_len(&self) -> Option<u64> {
-        self.shared.lock().len
+        self.total_len().filter(|_| !self.mp4)
     }
 }
 

@@ -46,11 +46,6 @@ impl AppPaths {
         self.config_dir.join("oauth.json")
     }
 
-    /// Imported browser cookies (mode 0600).
-    pub fn cookies_file(&self) -> PathBuf {
-        self.config_dir.join("cookies.json")
-    }
-
     /// The signed-in account's name and picture address, kept until sign-out (mode 0600).
     pub fn account_file(&self) -> PathBuf {
         self.cache_dir.join("account.json")

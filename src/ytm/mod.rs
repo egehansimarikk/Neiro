@@ -1,11 +1,11 @@
 //! YouTube Music backend (M3): InnerTube client and parsers, OAuth device flow, stream resolver.
 //!
 //! Split clients (CLAUDE.md, "Decisions on record"):
-//! * `WEB_REMIX` for Home, Explore, search, pages, radio and plain lyrics: anonymous, except
-//!   that imported browser [`cookies`] personalise Home, Explore, playlists and mixes;
+//! * `WEB_REMIX` for search, pages, radio, plain lyrics and the signed-out Home and Explore:
+//!   always anonymous;
 //! * `ANDROID_MUSIC` only for time-synced lyrics;
-//! * `TVHTML5` for everything that needs the OAuth account (library, likes, name, personal
-//!   shelves) and first for stream URLs when signed in (Premium quality), with the [`solver`]
+//! * `TVHTML5` for everything that needs the OAuth account (library, likes, name, the signed-in
+//!   Home and Explore) and first for stream URLs when signed in (Premium quality), with the [`solver`]
 //!   for its ciphered URLs;
 //! * `VISIONOS` for stream URLs otherwise (needs neither a PO token nor the player script).
 //!
@@ -14,7 +14,6 @@
 pub mod api;
 pub mod auth;
 mod clients;
-mod cookies;
 mod innertube;
 mod json;
 pub mod model;
@@ -47,10 +46,6 @@ pub enum Error {
     Unplayable(String),
     #[error("signature solver: {0}")]
     Solver(String),
-    #[error("no signed-in YouTube cookies found in that text")]
-    CookieFormat,
-    #[error("YouTube does not accept these cookies (signed out or expired)")]
-    CookiesRejected,
     #[error(transparent)]
     Storage(#[from] crate::storage::Error),
 }

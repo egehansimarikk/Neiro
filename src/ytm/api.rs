@@ -15,7 +15,6 @@ use super::{
     Error,
     auth::Session,
     clients::{ANDROID_MUSIC, TV, WEB_REMIX},
-    cookies::{Cookies, Jar},
     innertube::{Auth, InnerTube, Locale},
     model::{
         Account, Card, Continuation, Feed, Item, Lyrics, Page, Radio, SearchFilter, Shelf, Song,
@@ -31,8 +30,10 @@ use crate::storage::{AppPaths, Cache as DiskCache, CacheKind, PrivateFile, Token
 const HOME_CONTINUATIONS: usize = 3;
 /// Extra rows of the account's TV recommendations.
 const TV_CONTINUATIONS: usize = 2;
-/// TV's personalised pages: the general Home (only its music is taken) and the Music section.
+/// TV's personalised pages: the general Home (only its music is taken), YouTube Music's own, and
+/// the Music section.
 const TV_HOME: &str = "FEwhat_to_watch";
+const TV_MUSIC_HOME: &str = "FEmusic_home";
 const TV_MUSIC: &str = "FEtopics_music";
 /// Continuation requests for one playlist or the liked songs (about 100 songs each).
 const MAX_PAGES: usize = 20;
@@ -56,8 +57,9 @@ pub struct Library {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Remembered {
     account: Option<Account>,
-    /// Whether it gets Premium streams; unknown until a stream has been asked for.
-    premium: Option<bool>,
+    /// Whether it gets Premium streams; unknown until a stream has been asked for. (Not the
+    /// `premium` of earlier builds, which was `false` whenever the TV request failed.)
+    gets_premium: Option<bool>,
 }
 
 pub struct YtMusic {
@@ -66,7 +68,6 @@ pub struct YtMusic {
     session: Arc<Session>,
     solver: Solver,
     streams: Cache,
-    cookies: Jar,
     account_file: PrivateFile,
     remembered: Mutex<Remembered>,
     /// Anonymous feeds, pages and lyrics (never the account's), and complete audio streams.
@@ -107,20 +108,33 @@ fn account_audio_key(video_id: &str) -> String {
     format!("account:{video_id}")
 }
 
-/// Personal rows first, then the ones everybody gets. Fails only if there is nothing to show.
-fn merge(personal: Vec<Shelf>, public: Result<Feed, Error>) -> Result<Feed, Error> {
-    let mut feed = match public {
-        Ok(feed) => feed,
-        Err(err) if personal.is_empty() => return Err(err),
-        Err(err) => {
-            tracing::warn!(%err, "showing only the account's recommendations");
-            Feed::default()
+/// The account's rows replace the ones everybody gets; those are only asked for without any.
+async fn prefer_personal(
+    personal: Vec<Shelf>,
+    public: impl Future<Output = Result<Feed, Error>>,
+) -> Result<Feed, Error> {
+    if personal.is_empty() {
+        public.await
+    } else {
+        Ok(Feed {
+            shelves: personal,
+            continuation: None,
+        })
+    }
+}
+
+/// `first`, then the rows of `rest` that are not already there.
+fn combine(mut first: Vec<Shelf>, rest: Vec<Shelf>) -> Vec<Shelf> {
+    let known = first.len();
+    for shelf in rest {
+        let listed = first[..known]
+            .iter()
+            .any(|s| !s.title.is_empty() && s.title == shelf.title);
+        if !listed {
+            first.push(shelf);
         }
-    };
-    let mut shelves = personal;
-    shelves.append(&mut feed.shelves);
-    feed.shelves = shelves;
-    Ok(feed)
+    }
+    first
 }
 
 fn dump(name: &str, response: &Value) {
@@ -147,7 +161,6 @@ impl YtMusic {
             solver: Solver::new(http.clone(), paths.player_cache_dir()),
             http,
             streams: Cache::default(),
-            cookies: Jar::new(PrivateFile::new(paths.cookies_file())),
             account_file: PrivateFile::new(paths.account_file()),
             remembered: Mutex::default(),
             disk,
@@ -163,60 +176,28 @@ impl YtMusic {
         self.innertube.set_locale(locale);
     }
 
+    /// A `WEB_REMIX` request. Always anonymous: Google refuses the OAuth token there.
     async fn web(&self, endpoint: &str, body: Map<String, Value>) -> Result<Value, Error> {
-        self.web_as(endpoint, body, None).await
-    }
-
-    /// A `WEB_REMIX` request, as the cookies' owner if there are any.
-    async fn web_as(
-        &self,
-        endpoint: &str,
-        body: Map<String, Value>,
-        cookies: Option<&Cookies>,
-    ) -> Result<Value, Error> {
-        let auth = cookies.map_or(Auth::Anonymous, Auth::Cookies);
-        self.innertube.call(&WEB_REMIX, endpoint, body, auth).await
+        self.innertube
+            .call(&WEB_REMIX, endpoint, body, Auth::Anonymous)
+            .await
     }
 
     /// Fetch the part of a list that `continuation` points to.
-    async fn web_more(
-        &self,
-        endpoint: &str,
-        continuation: &Continuation,
-        cookies: Option<&Cookies>,
-    ) -> Result<Value, Error> {
+    async fn web_more(&self, endpoint: &str, continuation: &Continuation) -> Result<Value, Error> {
         match continuation {
-            Continuation::Token(token) => {
-                self.web_as(endpoint, body("continuation", token), cookies)
-                    .await
-            }
+            Continuation::Token(token) => self.web(endpoint, body("continuation", token)).await,
             Continuation::Legacy(token) => {
-                let auth = cookies.map_or(Auth::Anonymous, Auth::Cookies);
                 self.innertube
                     .call_with_query(
                         &WEB_REMIX,
                         endpoint,
                         Map::new(),
                         &[("ctoken", token), ("continuation", token), ("type", "next")],
-                        auth,
+                        Auth::Anonymous,
                     )
                     .await
             }
-        }
-    }
-
-    /// A response asked with cookies, unless YouTube no longer takes them for a sign-in.
-    fn check_cookies(&self, response: Result<Value, Error>) -> Result<Value, Error> {
-        let rejected = match &response {
-            Ok(value) => parse::logged_in(value) == Some(false),
-            Err(Error::Status { status, .. }) => matches!(status, 401 | 403),
-            Err(_) => return response,
-        };
-        self.cookies.set_rejected(rejected);
-        if rejected {
-            Err(Error::CookiesRejected)
-        } else {
-            response
         }
     }
 
@@ -278,85 +259,45 @@ impl YtMusic {
 
     // ── Browsing ────────────────────────────────────────────────────────────
 
-    /// Home. With cookies it is the user's own YouTube Music Home; with only the OAuth sign-in,
-    /// the account's TV recommendations above the public one.
+    /// Home: the account's own when signed in, else the public one.
     pub async fn home(&self) -> Result<Feed, Error> {
-        if let Some(feed) = self.cookie_feed("FEmusic_home", HOME_CONTINUATIONS).await {
-            return Ok(feed);
-        }
-        let has_rows = |feed: &Feed| !feed.shelves.is_empty();
-        let public = self.cached(
-            "home",
-            HOME_TTL,
-            has_rows,
-            self.fetch_feed("FEmusic_home", HOME_CONTINUATIONS, None),
-        );
-        let (public, personal) = join(public, self.tv_home()).await;
-        merge(personal, public)
+        let public = self.public_feed("home", HOME_TTL, "FEmusic_home", HOME_CONTINUATIONS);
+        prefer_personal(self.personal_home().await, public).await
     }
 
     pub async fn explore(&self) -> Result<Feed, Error> {
-        if let Some(feed) = self.cookie_feed("FEmusic_explore", 0).await {
-            return Ok(feed);
-        }
-        let has_rows = |feed: &Feed| !feed.shelves.is_empty();
-        let public = self.cached(
-            "explore",
-            PAGE_TTL,
-            has_rows,
-            self.fetch_feed("FEmusic_explore", 0, None),
-        );
-        let (public, personal) = join(public, self.tv_explore()).await;
-        merge(personal, public)
+        let public = self.public_feed("explore", PAGE_TTL, "FEmusic_explore", 0);
+        let personal = self.tv_shelves_or_nothing(TV_MUSIC, false).await;
+        prefer_personal(personal, public).await
     }
 
-    /// The feed as the cookies' owner sees it. `None` without cookies or when that fails. Never
-    /// cached on disk.
-    async fn cookie_feed(&self, browse_id: &str, more: usize) -> Option<Feed> {
-        let cookies = self.cookies.current()?;
-        match self.fetch_feed(browse_id, more, Some(&cookies)).await {
-            Ok(feed) if !feed.shelves.is_empty() => Some(feed),
-            Ok(_) => {
-                tracing::warn!(browse_id, "the personal feed is empty");
-                None
-            }
-            Err(err) => {
-                tracing::warn!(%err, browse_id, "could not load the personal feed");
-                None
-            }
-        }
-    }
-
-    async fn fetch_feed(
+    async fn public_feed(
         &self,
+        name: &str,
+        ttl: Duration,
         browse_id: &str,
         continuations: usize,
-        cookies: Option<&Cookies>,
     ) -> Result<Feed, Error> {
-        let mut response = self
-            .web_as("browse", body("browseId", browse_id), cookies)
-            .await;
-        if cookies.is_some() {
-            response = self.check_cookies(response);
-        }
-        let mut feed = parse::feed(&response?);
+        let has_rows = |feed: &Feed| !feed.shelves.is_empty();
+        let fetch = self.fetch_feed(browse_id, continuations);
+        self.cached(name, ttl, has_rows, fetch).await
+    }
+
+    async fn fetch_feed(&self, browse_id: &str, continuations: usize) -> Result<Feed, Error> {
+        let response = self.web("browse", body("browseId", browse_id)).await?;
+        let mut feed = parse::feed(&response);
         for _ in 0..continuations {
             let Some(next) = feed.continuation.take() else {
                 break;
             };
             // The first sections are worth showing even if a later part fails.
-            match self.web_more("browse", &next, cookies).await {
+            match self.web_more("browse", &next).await {
                 Ok(response) => {
                     let more = parse::feed(&response);
                     feed.shelves.extend(more.shelves);
                     feed.continuation = more.continuation;
                 }
                 Err(err) => tracing::debug!(%err, "could not load more of the feed"),
-            }
-        }
-        if cookies.is_some() {
-            for shelf in &mut feed.shelves {
-                shelf.personal = true;
             }
         }
         Ok(feed)
@@ -381,6 +322,11 @@ impl YtMusic {
             };
             dump(&format!("tv-{browse_id}-feed-{page}"), &response);
             let (more, next) = tv::shelves(&response, music_only);
+            if page == 0 && more.is_empty() {
+                // Names of the page's building blocks only, nothing of the account's.
+                let outline = tv::outline(&response);
+                tracing::warn!(browse_id, music_only, %outline, "no rows in the TV page");
+            }
             shelves.extend(more);
             let Some(Continuation::Token(token) | Continuation::Legacy(token)) = next else {
                 break;
@@ -402,18 +348,19 @@ impl YtMusic {
             })
     }
 
-    /// Music from the account's TV Home, else the TV Music section.
-    async fn tv_home(&self) -> Vec<Shelf> {
-        let shelves = self.tv_shelves_or_nothing(TV_HOME, true).await;
-        if shelves.is_empty() {
-            self.tv_shelves_or_nothing(TV_MUSIC, false).await
-        } else {
-            shelves
-        }
-    }
-
-    async fn tv_explore(&self) -> Vec<Shelf> {
-        self.tv_shelves_or_nothing(TV_MUSIC, false).await
+    /// The account's TV rows: music from its Home (or YouTube Music's Home), then the Music
+    /// section's. Empty when signed out. Never cached on disk.
+    async fn personal_home(&self) -> Vec<Shelf> {
+        let for_you = async {
+            let shelves = self.tv_shelves_or_nothing(TV_HOME, true).await;
+            if shelves.is_empty() {
+                self.tv_shelves_or_nothing(TV_MUSIC_HOME, false).await
+            } else {
+                shelves
+            }
+        };
+        let (for_you, music) = join(for_you, self.tv_shelves_or_nothing(TV_MUSIC, false)).await;
+        combine(for_you, music)
     }
 
     pub async fn search(&self, query: &str, filter: SearchFilter) -> Result<Vec<Item>, Error> {
@@ -424,8 +371,7 @@ impl YtMusic {
         Ok(parse::search(&self.web("search", request).await?))
     }
 
-    /// An album, artist or playlist page; `TV:` ids are read with the account. With cookies,
-    /// playlists are read as their owner (private ones, personal mixes) and not cached.
+    /// An album, artist or playlist page; `TV:` ids are read with the account.
     pub async fn page(&self, id: &str) -> Result<Page, Error> {
         if let Some(browse_id) = id.strip_prefix("TV:") {
             let songs = self.account_songs(browse_id).await?;
@@ -434,21 +380,13 @@ impl YtMusic {
                 ..Page::default()
             });
         }
-        if id.starts_with("VL")
-            && let Some(cookies) = self.cookies.current()
-        {
-            match self.fetch_page(id, Some(&cookies)).await {
-                Ok(page) => return Ok(page),
-                Err(err) => tracing::warn!(%err, id, "could not load the page with the cookies"),
-            }
-        }
         let name = format!("page/{id}");
-        self.cached(&name, PAGE_TTL, |_| true, self.fetch_page(id, None))
+        self.cached(&name, PAGE_TTL, |_| true, self.fetch_page(id))
             .await
     }
 
-    async fn fetch_page(&self, id: &str, cookies: Option<&Cookies>) -> Result<Page, Error> {
-        let response = self.web_as("browse", body("browseId", id), cookies).await?;
+    async fn fetch_page(&self, id: &str) -> Result<Page, Error> {
+        let response = self.web("browse", body("browseId", id)).await?;
         let mut page = parse::page(&response, id);
         if page.title.is_empty() && page.songs.is_empty() && page.shelves.is_empty() {
             return Err(Error::Parse("the page is empty"));
@@ -457,7 +395,7 @@ impl YtMusic {
             let Some(next) = page.continuation.take() else {
                 break;
             };
-            match self.web_more("browse", &next, cookies).await {
+            match self.web_more("browse", &next).await {
                 Ok(response) => {
                     let (songs, next) = parse::more_songs(&response);
                     if songs.is_empty() {
@@ -478,7 +416,6 @@ impl YtMusic {
         &self,
         video_id: Option<&str>,
         playlist_id: Option<&str>,
-        cookies: Option<&Cookies>,
     ) -> Result<Value, Error> {
         let mut request = Map::new();
         request.insert("isAudioOnly".into(), true.into());
@@ -489,22 +426,19 @@ impl YtMusic {
         if let Some(playlist_id) = playlist_id {
             request.insert("playlistId".into(), playlist_id.into());
         }
-        self.web_as("next", request, cookies).await
+        self.web("next", request).await
     }
 
     /// The radio that follows a song (the song itself comes first).
     pub async fn song_radio(&self, video_id: &str) -> Result<Radio, Error> {
         let mix = format!("RDAMVM{video_id}");
-        let response = self.next(Some(video_id), Some(&mix), None).await?;
+        let response = self.next(Some(video_id), Some(&mix)).await?;
         Ok(parse::radio(&response))
     }
 
     /// A mix or playlist as a watch queue.
     pub async fn playlist_radio(&self, playlist_id: &str) -> Result<Radio, Error> {
-        let cookies = self.cookies.current();
-        let response = self
-            .next(None, Some(playlist_id), cookies.as_deref())
-            .await?;
+        let response = self.next(None, Some(playlist_id)).await?;
         let radio = parse::radio(&response);
         // "My Mix" of a video is only listed for its owner; the video's own radio is close.
         match playlist_id.strip_prefix("RDMM") {
@@ -516,10 +450,7 @@ impl YtMusic {
     }
 
     pub async fn more_radio(&self, continuation: &Continuation) -> Result<Radio, Error> {
-        let cookies = self.cookies.current();
-        let response = self
-            .web_more("next", continuation, cookies.as_deref())
-            .await?;
+        let response = self.web_more("next", continuation).await?;
         Ok(parse::radio(&response))
     }
 
@@ -533,7 +464,7 @@ impl YtMusic {
     }
 
     async fn fetch_lyrics(&self, video_id: &str) -> Result<Option<Lyrics>, Error> {
-        let watch = self.next(Some(video_id), None, None).await?;
+        let watch = self.next(Some(video_id), None).await?;
         let Some(browse_id) = parse::lyrics_tab(&watch) else {
             return Ok(None);
         };
@@ -662,7 +593,7 @@ impl YtMusic {
     /// any more. Blocking.
     fn remember(&self, change: impl FnOnce(&mut Remembered)) {
         let mut remembered = self.remembered();
-        if !self.session.is_signed_in() && self.cookies.current().is_none() {
+        if !self.session.is_signed_in() {
             return;
         }
         let before = remembered.clone();
@@ -683,7 +614,7 @@ impl YtMusic {
         }
     }
 
-    /// Read the saved sign-in and cookies. Returns whether the OAuth sign-in is there.
+    /// Read the saved sign-in. Returns whether there is one.
     pub async fn restore(self: &Arc<Self>) -> bool {
         let signed_in = self.session.restore().await.unwrap_or_else(|err| {
             tracing::warn!(%err, "could not read the saved sign-in");
@@ -691,10 +622,7 @@ impl YtMusic {
         });
         let this = Arc::clone(self);
         let read = tokio::task::spawn_blocking(move || {
-            if let Err(err) = this.cookies.restore() {
-                tracing::warn!(%err, "could not read the saved cookies");
-            }
-            if !signed_in && this.cookies.current().is_none() {
+            if !signed_in {
                 this.forget_account();
             } else {
                 let saved = this.account_file.load().ok().flatten();
@@ -707,15 +635,26 @@ impl YtMusic {
         signed_in
     }
 
+    /// Fetch what the first stream would otherwise wait for: the visitor id and, signed in, the
+    /// prepared player script.
+    pub async fn prepare(&self) {
+        if let Err(err) = self.innertube.ensure_visitor().await {
+            tracing::debug!(%err, "no visitor id yet");
+        }
+        if self.session.is_signed_in()
+            && let Err(err) = self.solver.prepare().await
+        {
+            tracing::warn!(%err, "could not prepare the player script");
+        }
+    }
+
     /// The OAuth sign-in just succeeded.
     pub fn signed_in(&self) {
         self.streams.clear();
     }
 
-    /// Delete everything that identifies the user: cookies, token, name.
+    /// Delete everything that identifies the user: token, name.
     pub async fn sign_out(self: &Arc<Self>) -> Result<(), Error> {
-        // The cookies first: revoking the token waits on the network.
-        self.remove_cookies().await;
         let result = self.session.sign_out().await;
         self.streams.clear();
         let this = Arc::clone(self);
@@ -723,66 +662,6 @@ impl YtMusic {
             tracing::warn!(%err, "could not forget the account");
         }
         result
-    }
-
-    pub fn has_cookies(&self) -> bool {
-        self.cookies.current().is_some()
-    }
-
-    pub fn cookies_rejected(&self) -> bool {
-        self.cookies.rejected()
-    }
-
-    /// Read a `cookies.txt` export or a copied `Cookie` header, ask YouTube whose it is, and
-    /// keep it if it is somebody's.
-    pub async fn import_cookies(self: &Arc<Self>, text: &str) -> Result<(), Error> {
-        let cookies = Cookies::parse(text)?;
-        let response = self
-            .innertube
-            .call(
-                &WEB_REMIX,
-                "account/account_menu",
-                Map::new(),
-                Auth::Cookies(&cookies),
-            )
-            .await;
-        let account = match response {
-            Ok(response) => parse::account(&response).ok_or(Error::CookiesRejected)?,
-            Err(Error::Status {
-                status: 401 | 403, ..
-            }) => return Err(Error::CookiesRejected),
-            Err(err) => return Err(err),
-        };
-        let this = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            this.cookies.save(cookies)?;
-            // The OAuth account's name stays if there is one.
-            if !this.session.is_signed_in() {
-                this.remember(|r| r.account = Some(account));
-            }
-            Ok::<_, Error>(())
-        })
-        .await
-        .map_err(|e| Error::OAuth(e.to_string()))??;
-        Ok(())
-    }
-
-    pub async fn remove_cookies(self: &Arc<Self>) {
-        let this = Arc::clone(self);
-        let removed = tokio::task::spawn_blocking(move || {
-            if let Err(err) = this.cookies.clear() {
-                tracing::warn!(%err, "could not delete the cookies");
-            }
-            // The name may have been theirs; it is asked again if still signed in.
-            if this.session.is_signed_in() {
-                this.remember(|r| r.account = None);
-            } else {
-                this.forget_account();
-            }
-        });
-        if let Err(err) = removed.await {
-            tracing::warn!(%err, "could not remove the cookies");
-        }
     }
 
     /// The name and picture from the last time, without asking.
@@ -813,16 +692,7 @@ impl YtMusic {
 
     /// Ask who is signed in, and remember the answer.
     pub async fn account(self: &Arc<Self>) -> Result<Account, Error> {
-        let account = if self.session.is_signed_in() {
-            self.tv_account().await?
-        } else {
-            let cookies = self.cookies.current().ok_or(Error::SignedOut)?;
-            let response = self
-                .web_as("account/account_menu", Map::new(), Some(&cookies))
-                .await;
-            let response = self.check_cookies(response)?;
-            parse::account(&response).ok_or(Error::Parse("no account in the response"))?
-        };
+        let account = self.tv_account().await?;
         let (this, kept) = (Arc::clone(self), account.clone());
         tokio::task::spawn_blocking(move || this.remember(|r| r.account = Some(kept)))
             .await
@@ -843,11 +713,11 @@ impl YtMusic {
         .resolve(video_id)
         .await?;
         // One track without a 256 kbps version does not make the account a free one again.
-        let known = self.remembered().premium;
+        let known = self.remembered().gets_premium;
         let premium = known == Some(true) || stream::is_premium(&url);
         if self.session.is_signed_in() && known != Some(premium) {
             let this = Arc::clone(self);
-            tokio::task::spawn_blocking(move || this.remember(|r| r.premium = Some(premium)));
+            tokio::task::spawn_blocking(move || this.remember(|r| r.gets_premium = Some(premium)));
         }
         Ok(url)
     }
@@ -872,7 +742,8 @@ impl YtMusic {
             return None;
         }
         let disk = self.disk.as_ref()?;
-        let account_only = self.session.is_signed_in() && self.remembered().premium != Some(false);
+        let account_only =
+            self.session.is_signed_in() && self.remembered().gets_premium != Some(false);
         audio_keys(video_id, account_only)
             .iter()
             .find_map(|key| disk.path(CacheKind::Audio, key))
@@ -910,23 +781,40 @@ mod tests {
         assert_eq!(audio_keys("v", false), ["account:v", "v"]);
     }
 
-    #[test]
-    fn personal_rows_come_first_and_survive_a_failed_public_feed() {
-        let shelf = |title: &str| Shelf {
+    fn shelf(title: &str) -> Shelf {
+        Shelf {
             title: title.into(),
             ..Shelf::default()
+        }
+    }
+
+    fn titles(shelves: &[Shelf]) -> Vec<&str> {
+        shelves.iter().map(|s| s.title.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_accounts_rows_replace_the_public_ones() {
+        let unused = async { Err(Error::Parse("must not be asked")) };
+        let mine = prefer_personal(vec![shelf("Mine")], unused).await.unwrap();
+        assert_eq!(titles(&mine.shelves), ["Mine"]);
+
+        let public = async {
+            Ok(Feed {
+                shelves: vec![shelf("Charts")],
+                continuation: None,
+            })
         };
-        let public = Feed {
-            shelves: vec![shelf("Charts")],
-            continuation: None,
-        };
-        let titles =
-            |feed: Feed| -> Vec<String> { feed.shelves.into_iter().map(|s| s.title).collect() };
-        let both = merge(vec![shelf("Mine")], Ok(public)).unwrap();
-        assert_eq!(titles(both), ["Mine", "Charts"]);
-        let offline = merge(vec![shelf("Mine")], Err(Error::Parse("down"))).unwrap();
-        assert_eq!(titles(offline), ["Mine"]);
-        assert!(merge(Vec::new(), Err(Error::Parse("down"))).is_err());
+        let signed_out = prefer_personal(Vec::new(), public).await.unwrap();
+        assert_eq!(titles(&signed_out.shelves), ["Charts"]);
+    }
+
+    #[test]
+    fn a_row_both_pages_have_is_listed_once() {
+        let both = combine(
+            vec![shelf("Mixes"), shelf("")],
+            vec![shelf("Mixes"), shelf("New"), shelf("")],
+        );
+        assert_eq!(titles(&both), ["Mixes", "", "New", ""]);
     }
 
     /// Live check against YouTube, for the maintainer to run:

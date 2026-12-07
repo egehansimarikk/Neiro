@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton, TextField } from "@material";
-import { AppState, PlayerState, UpdateState, AuthState, CookieState, CookieError, AppIcons } from "../state.slint";
+import { AppState, PlayerState, UpdateState, AppIcons } from "../state.slint";
 import { SectionHeader } from "../components/shelf.slint";
 import { LevelSlider } from "../components/eq_slider.slint";
 import { EqPanel } from "../components/eq_panel.slint";
@@ -54,81 +54,6 @@ component SettingRow {
         }
 
         @children
-    }
-}
-
-// Optional browser cookies for a personalised Home and Explore.
-component CookieSettings inherits SettingsCard {
-    property <string> pasted;
-
-    function import-pasted() {
-        AuthState.import-cookie-text(root.pasted);
-        // The cookies are secrets: do not leave them in the field.
-        root.pasted = "";
-    }
-
-    MaterialText {
-        text: @tr("YouTube Music account");
-        style: MaterialTypography.title_large;
-        color: MaterialPalette.on_surface;
-    }
-
-    SettingRow {
-        icon: AppIcons.person;
-        title: @tr("Import browser cookies (SAPISID)");
-        subtitle: AuthState.cookie-state == CookieState.checking ? @tr("Checking with YouTube…")
-            : AuthState.cookie-state == CookieState.active ? @tr("Imported. Home and Explore are the ones you see on music.youtube.com.")
-            : AuthState.cookie-state == CookieState.expired ? @tr("YouTube no longer accepts these cookies. Import them again.")
-            : @tr("Optional, for your own Home and Explore. These cookies give full access to your Google account; they stay on this computer, readable only by you.");
-
-        if AuthState.cookie-state == CookieState.none || AuthState.cookie-state == CookieState.expired: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            TonalButton {
-                text: @tr("Choose file");
-                clicked => { AuthState.import-cookie-file(@tr("Choose a cookies.txt file")); }
-            }
-        }
-
-        if AuthState.cookie-state == CookieState.active || AuthState.cookie-state == CookieState.expired: VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            TextButton {
-                text: @tr("Remove");
-                clicked => { AuthState.remove-cookies(); }
-            }
-        }
-    }
-
-    if AuthState.cookie-state == CookieState.none || AuthState.cookie-state == CookieState.expired: HorizontalLayout {
-        spacing: 12px;
-
-        TextField {
-            horizontal-stretch: 1;
-            input-type: InputType.password;
-            placeholder_text: @tr("Or paste the Cookie header here");
-            text <=> root.pasted;
-            accepted(text) => { root.import-pasted(); }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 0;
-            TextButton {
-                text: @tr("Import");
-                enabled: root.pasted != "";
-                clicked => { root.import-pasted(); }
-            }
-        }
-    }
-
-    if AuthState.cookie-error != CookieError.none: MaterialText {
-        text: AuthState.cookie-error == CookieError.format ? @tr("No signed-in YouTube cookies were found there.")
-            : AuthState.cookie-error == CookieError.rejected ? @tr("YouTube says these cookies are not signed in.")
-            : @tr("Couldn't import the cookies: {}", AuthState.cookie-error-detail);
-        style: MaterialTypography.body_medium;
-        color: MaterialPalette.error;
-        wrap: word-wrap;
     }
 }
 
@@ -236,8 +161,6 @@ export component AudioSettingsView {
                     }
                 }
             }
-
-            CookieSettings { }
 
             SettingsCard {
                 MaterialText {

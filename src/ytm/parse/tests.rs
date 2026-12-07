@@ -351,15 +351,3 @@ fn reads_the_account_from_either_menu() {
     assert_eq!((chosen.name.as_str(), chosen.avatar), ("Chosen", None));
     assert!(super::account(&json!({})).is_none());
 }
-
-#[test]
-fn notices_a_signed_out_answer() {
-    let answer = |value: &str| {
-        json!({"responseContext": {"serviceTrackingParams": [
-            {"service": "GFEEDBACK", "params": [{"key": "logged_in", "value": value}]}
-        ]}})
-    };
-    assert_eq!(logged_in(&answer("1")), Some(true));
-    assert_eq!(logged_in(&answer("0")), Some(false));
-    assert_eq!(logged_in(&json!({})), None);
-}

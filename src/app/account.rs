@@ -66,9 +66,15 @@ impl Controller {
             // Needed for the hearts everywhere, not only for the Library page.
             self.load_library();
         }
-        self.sync_cookie_state();
+        self.prepare_streams();
         self.load_account();
         self.load_feed(FeedKind::Home);
+    }
+
+    /// Off the UI thread; nothing waits for it.
+    fn prepare_streams(&self) {
+        let yt = Arc::clone(&self.yt);
+        self.runtime.spawn(async move { yt.prepare().await });
     }
 
     pub(super) fn sign_in(&mut self) {
@@ -138,6 +144,7 @@ impl Controller {
                     auth.set_dialog_open(false);
                 });
                 self.yt.signed_in();
+                self.prepare_streams();
                 self.load_library();
                 self.load_account();
                 self.reload_content();
@@ -208,7 +215,6 @@ impl Controller {
         self.apply_likes();
         self.refresh_player();
         // Nothing of the account stays on screen.
-        self.sync_cookie_state();
         self.clear_account();
         self.load_account();
         self.clear_feeds();

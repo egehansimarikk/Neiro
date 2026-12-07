@@ -1,5 +1,5 @@
 //! Small JSON files that only the owner may read: mode 0600, replaced atomically. For secrets and
-//! personal data (sign-in token, browser cookies, account name).
+//! personal data (sign-in token, account name).
 
 use std::{
     fs,

@@ -2,6 +2,8 @@
 //! some lists still use the older video / playlist renderers, so both are accepted wherever they
 //! appear.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::{
@@ -264,6 +266,23 @@ pub fn shelves(root: &Value, music_only: bool) -> (Vec<Shelf>, Option<Continuati
     (out, more)
 }
 
+/// The renderers a page is made of, with how often each occurs. Only their names: for finding out
+/// why a page gave no rows without logging anything of the account's.
+pub fn outline(root: &Value) -> String {
+    let mut counts = BTreeMap::<String, usize>::new();
+    walk(root, &mut |key, _| {
+        if key.ends_with("Renderer") {
+            *counts.entry(key.to_owned()).or_default() += 1;
+        }
+        false
+    });
+    if counts.is_empty() {
+        return "no renderers".to_owned();
+    }
+    let parts: Vec<String> = counts.iter().map(|(k, n)| format!("{k}×{n}")).collect();
+    parts.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -319,6 +338,16 @@ mod tests {
                 ]}}]
             }}
         }})
+    }
+
+    #[test]
+    fn outlines_a_page_by_renderer_names_only() {
+        let root = json!({"a": {"gridRenderer": {"items": [
+            {"tileRenderer": {"title": "private"}},
+            {"tileRenderer": {}}
+        ]}}});
+        assert_eq!(outline(&root), "gridRenderer×1 tileRenderer×2");
+        assert_eq!(outline(&json!({})), "no renderers");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use symphonia::core::{
 
 use super::{
     Error, Remote, Source, TrackInfo,
-    http::{Abort, HttpSource},
+    http::{Abort, HttpSource, OnComplete},
     resample::StereoResampler,
 };
 
@@ -51,7 +51,12 @@ pub fn open(
     abort: Arc<dyn Abort>,
 ) -> Result<Box<dyn PcmSource>, Error> {
     let mut hint = Hint::new();
-    let media: Box<dyn MediaSource> = match source {
+    let http = |url: String, on_complete: Option<OnComplete>, abort| {
+        let stream = HttpSource::open(&ctx.client, &ctx.runtime, url, on_complete, abort)?;
+        let len = stream.total_len();
+        Ok::<_, Error>((Box::new(stream) as Box<dyn MediaSource>, len))
+    };
+    let (media, byte_len) = match source {
         #[cfg(test)]
         Source::Synth {
             seed,
@@ -67,23 +72,20 @@ pub fn open(
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 hint.with_extension(ext);
             }
-            Box::new(File::open(path).map_err(|source| Error::OpenFile {
+            file(File::open(path).map_err(|source| Error::OpenFile {
                 path: path.clone(),
                 source,
             })?)
         }
-        Source::Url(url) => Box::new(HttpSource::open(
-            &ctx.client,
-            &ctx.runtime,
-            url.clone(),
-            None,
-            abort,
-        )?),
+        Source::Url(url) => http(url.clone(), None, abort)?,
         Source::Remote(remote) => {
             if let Some(path) = remote.cached() {
                 let cached = File::open(&path)
                     .map_err(|source| Error::OpenFile { path, source })
-                    .and_then(|file| probe(Box::new(file), &Hint::new(), ctx.out_rate));
+                    .and_then(|cached| {
+                        let (media, byte_len) = file(cached);
+                        probe(media, byte_len, &Hint::new(), ctx.out_rate)
+                    });
                 match cached {
                     Ok(decoded) => return Ok(decoded),
                     Err(err) => {
@@ -93,24 +95,24 @@ pub fn open(
                 }
             }
             let url = resolve(remote, ctx, abort.as_ref())?;
-            Box::new(HttpSource::open(
-                &ctx.client,
-                &ctx.runtime,
-                url,
-                Some(remote.keeper()),
-                abort,
-            )?)
+            http(url, Some(remote.keeper()), abort)?
         }
     };
-    probe(media, &hint, ctx.out_rate)
+    probe(media, byte_len, &hint, ctx.out_rate)
 }
 
+fn file(file: File) -> (Box<dyn MediaSource>, Option<u64>) {
+    let len = file.byte_len();
+    (Box::new(file), len)
+}
+
+/// `byte_len` is the file's size, which a stream may keep from `media` (see [`HttpSource`]).
 fn probe(
     media: Box<dyn MediaSource>,
+    byte_len: Option<u64>,
     hint: &Hint,
     out_rate: u32,
 ) -> Result<Box<dyn PcmSource>, Error> {
-    let byte_len = media.byte_len();
     let mss = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
     let format = symphonia::default::get_probe().probe(
         hint,
@@ -444,6 +446,13 @@ fn codec_display_name(short: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{BufRead as _, BufReader, Write as _},
+        net::TcpListener,
+        sync::Mutex,
+        time::Instant,
+    };
+
     use super::*;
 
     #[test]
@@ -537,6 +546,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A server that sends the first `head` bytes of `data` and then nothing more, on a link that
+    /// stays open: whatever playback needs before it starts has to be within the head. Returns
+    /// the URL and the first byte of every request.
+    fn stalling_server(data: &'static [u8], head: usize) -> (String, Arc<Mutex<Vec<usize>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/stream", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut start) = (String::new(), 0);
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some(range) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        start = range.split('-').next().unwrap().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                seen.lock().unwrap().push(start);
+                let (end, total) = (data.len() - 1, data.len());
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
+                     Content-Range: bytes {start}-{end}/{total}\r\n\r\n",
+                    total - start
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream
+                    .write_all(&data[start.min(head)..head.max(start.min(head))])
+                    .unwrap();
+                open.push(stream);
+            }
+        });
+        (url, requests)
+    }
+
+    struct Deadline(Instant);
+
+    impl Abort for Deadline {
+        fn aborted(&self) -> bool {
+            Instant::now() > self.0
+        }
+    }
+
+    /// The fixture is laid out like YouTube's audio (`moov`, `sidx`, then fragments), made with
+    /// `ffmpeg -f lavfi -i sine=frequency=1000:duration=4 -ac 2 -ar 44100 -c:a aac -b:a 96k
+    /// -movflags +frag_keyframe+empty_moov+default_base_moof+global_sidx -frag_duration 500000`.
+    #[test]
+    fn an_mp4_stream_plays_before_it_has_arrived() {
+        const DATA: &[u8] = include_bytes!("testdata/fragmented.m4a");
+        let (url, requests) = stalling_server(DATA, DATA.len() / 3);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let ctx = OpenContext {
+            client: reqwest::Client::new(),
+            runtime: runtime.handle().clone(),
+            out_rate: 48_000,
+        };
+        let deadline = Arc::new(Deadline(Instant::now() + Duration::from_secs(5)));
+        let mut pcm = open(&Source::Url(url), &ctx, deadline).expect("opens from the head");
+        let mut out = Vec::new();
+        // Half a second of audio.
+        while out.len() < 48_000 && pcm.read(&mut out).unwrap() {}
+        assert!(out.len() >= 48_000);
+        // The length is still known, for the telemetry's bit rate.
+        assert!(pcm.info().bitrate_kbps.is_some());
+        // One request: nothing made the download jump elsewhere.
+        assert_eq!(*requests.lock().unwrap(), [0]);
     }
 
     #[test]

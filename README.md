@@ -53,11 +53,8 @@ relies on private APIs that can change or stop working without notice.
   in an embedded QuickJS runtime), which is how Premium accounts can get 256 kbps. Otherwise, or if
   that fails, they come from the anonymous `VISIONOS` client (128 kbps).
 - Sign-in uses the **OAuth2 Device Flow** (`google.com/device`) for your library, playlists, likes,
-  name and picture, and adds your TV recommendations to Home and Explore. There is no embedded
-  WebView, and Neiro never sees your Google password.
-- Optional: import your browser's YouTube cookies (Settings) to get the same Home and Explore as on
-  music.youtube.com. These cookies give full access to your Google account; Neiro stores them
-  readable only by you and deletes them when you sign out.
+  name and picture, and shows your TV recommendations on Home and Explore. There is no embedded
+  WebView, no browser cookies, and Neiro never sees your Google password.
 - Search and lyrics are always requested anonymously.
 
 ### Linux integration
@@ -69,7 +66,7 @@ relies on private APIs that can change or stop working without notice.
 
 | Path | Contents |
 |---|---|
-| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`) and imported cookies (`cookies.json`), both mode `0600` |
+| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`, mode `0600`) |
 | `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, account name, player script, downloaded updates |
 
 ## Architecture

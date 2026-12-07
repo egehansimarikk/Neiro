@@ -15,7 +15,6 @@ do not quietly work around it.
 | Config + database | `$XDG_CONFIG_HOME/neiro` (fallback `~/.config/neiro`) |
 | Audio + artwork cache, cached player JS | `$XDG_CACHE_HOME/neiro` (fallback `~/.cache/neiro`) |
 | OAuth tokens (M3) | `$XDG_CONFIG_HOME/neiro/oauth.json`, mode `0600` |
-| Imported browser cookies (optional) | `$XDG_CONFIG_HOME/neiro/cookies.json`, mode `0600` |
 | Account name + picture address | `$XDG_CACHE_HOME/neiro/account.json`, mode `0600`, deleted on sign-out |
 | Downloaded updates (M4) | `$XDG_CACHE_HOME/neiro/updates/` |
 | Source + releases | `github.com/egehansimarikk/Neiro` |
@@ -63,8 +62,8 @@ src/
   main.rs          logging, CLI (`neiro [FILE|URL]...` queues and plays them), start the UI
   app/             UI controller (UI thread only): mod.rs (messages, tick, callbacks), playback.rs
                    (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
-                   library), account.rs (sign-in, likes), identity.rs (account name/avatar, cookie
-                   import), models.rs (tracks, Slint models),
+                   library), account.rs (sign-in, likes), identity.rs (account name/avatar),
+                   models.rs (tracks, Slint models),
                    covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
                    system.rs (MPRIS state and commands, cache size), profiles.rs (AutoEQ import),
                    update.rs (update check and dialog)
@@ -83,8 +82,7 @@ src/
                    test_synth.rs generated tones for tests only
   ytm/             api.rs      YtMusic facade used by app/
                    clients.rs  every InnerTube client profile and the OAuth client (one place)
-                   innertube.rs transport, visitor id, bearer or cookie auth, retry on 401
-                   cookies.rs  optional browser cookies (parse, SAPISIDHASH, jar)
+                   innertube.rs transport, visitor id, bearer auth, retry on 401
                    auth.rs     OAuth2 device flow, refresh, sign-out
                    model.rs, parse.rs (WEB_REMIX, account menu), tv.rs (TV tiles and shelves),
                    json.rs
@@ -172,10 +170,11 @@ types from the domain modules.
 | Topic | Decision | Why |
 |---|---|---|
 | Stream format | **M4A/AAC only**: itag 141 (256 kbps) if offered, else 140 (128 kbps), else 139, decoded by symphonia's own `isomp4` + `aac`. `opus-decoder` 0.1.1 **failed live CELT testing** (2026-12: panic "attempt to shift left with overflow" in `celt/vq.rs` on real YouTube frames, playback silent) and was removed. WebM/Opus streams are never picked, and Opus files do not play. No libopus / C. Do not reintroduce an Opus decoder without asking. | keeps the pure-Rust rule |
-| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only. `/player` stream URLs (owner decision, 2026-12-07): **signed in, the TV client + signature / `n` solver first** (Premium accounts get itag 141), checked with a one-byte range request; **signed out, or if that fails, `VISIONOS`** (needs a `visitorData` id; direct AAC 140, no cipher). A video whose account URL fails while playing is retried with `VISIONOS`. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused. **The TV-first path has not been verified live** |
+| Stream URLs | **Split clients**, all defined in `ytm/clients.rs`. `WEB_REMIX` for home/search/pages/radio/lyrics, `ANDROID_MUSIC` for timed lyrics only. `/player` stream URLs (owner decision, 2026-12-07): **signed in, the TV client + signature / `n` solver first** (Premium accounts get itag 141), with a visitor id and the `tcl` player script (`TV_PLAYER_PATH`, eight-digit `signatureTimestamp`, as yt-dlp does), checked with a one-byte range request; **signed out, or if that fails, `VISIONOS`** (needs a `visitorData` id; direct AAC 140, no cipher). A video whose account URL fails while playing is retried with `VISIONOS`. Do not try to generate BotGuard PO tokens. Expect YouTube to change rules. | checked 2026-12: WEB_REMIX audio needs a PO token, `ANDROID_VR` URLs answer 403 after the first KB, anonymous TV clients are refused. **The TV-first path has not been verified live** |
 | Cipher solver | `yt-dlp/ejs` 0.9.0 vendored in `ytm/solver_js/` (Unlicense; bundles astring MIT, meriyah ISC), run with the player's whole script in embedded QuickJS (`rquickjs`); player + preprocessed solver cached under `~/.cache/neiro/player/<id>/`. Upgrade by replacing both files. | regex extraction breaks with every player update |
-| Account (M3, owner decision) | The OAuth token is sent **only with the TV client** (library, playlists, likes, streams, account name, personal shelves). Imported cookies are sent **only with `WEB_REMIX`** (Home, Explore, playlists, mixes, account menu). Search, song radio and lyrics stay anonymous. | Google rejects OAuth tokens on `WEB_REMIX` since 2025-08 |
+| Account (M3, owner decision) | The OAuth token is sent **only with the TV client** (library, playlists, likes, streams, account name, Home and Explore), always with a visitor id. Everything on `WEB_REMIX` is anonymous. | Google rejects OAuth tokens on `WEB_REMIX` since 2025-08 |
 | Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; YouTube's AAC (44.1 kHz) is resampled by rubato |
+| Progressive playback | Streams start while downloading. For MP4, `HttpSource` keeps the length from symphonia's probe, which would otherwise jump to the end of the file before reading its header. | start within the first requests' bytes |
 | Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (EQ, preamp, volume, soft clip) runs **in the callback** so EQ/volume react instantly; coefficients come from the mixer through a sequence lock over atomics. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
 | Resampling (M2) | `rubato` `Fft` (fixed ratio) on the track thread, to the output rate; delay removed, tail flushed to the exact length. | quality + pure Rust |
 | Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration, **Matroska only**: fragmented MP4 without one global `sidx` states a length of 0 or of the first fragment); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made WebM, AAC/M4A, Ogg |
@@ -189,8 +188,8 @@ types from the domain modules.
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
 | Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
 | Login (M3) | **OAuth2 Device Flow** for the account. **Not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
-| Browser cookies (owner decision, 2026-12-07) | Optional import in Settings (`cookies.txt` file or pasted `Cookie` header), never required and never read from a browser's own database. Only YouTube sign-in cookies are kept; "Sign out" deletes them too. | the only way `WEB_REMIX` serves the user's own Home |
-| Personal Home / Explore | With cookies: `WEB_REMIX`'s own feed. Without, signed in: TV shelves above the public feed (Home: music from `FEwhat_to_watch`, else `FEtopics_music`; Explore: `FEtopics_music`). **TV browse ids and shelf parsing are not verified live.** | |
+| No browser cookies (owner decision, 2026-12-07) | The OAuth device flow is the **only** way to sign in. Neiro takes no cookies in any form: no import, no pasted headers, no reading a browser's files. | the user never handles cookies |
+| Personal Home / Explore | Signed in, the TV client's rows **replace** the public feed (Home: music from `FEwhat_to_watch`, else `FEmusic_home`, then `FEtopics_music`; Explore: `FEtopics_music`). The public feed shows signed out, or when those give nothing (the page's renderer names are then logged). **TV browse ids and shelf parsing are not verified live.** | |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 
 ## Authentication (M3)
@@ -221,11 +220,6 @@ types from the domain modules.
   one place (`ytm/clients.rs`). The YouTube-on-TV credentials are used with the TV client (see
   "Account" under Decisions). **Known risk:** Google may reject them or the TV client at any time.
   If so, stop and ask the owner; do not fall back to cookies or a WebView without asking.
-- **Browser cookies** (`ytm/cookies.rs`) are a separate, optional input for personalisation, not a
-  login fallback. They grant full access to the Google account: never log them, keep them `0600`,
-  send them only to `music.youtube.com` with `SAPISIDHASH`, and never send the anonymous visitor id
-  with them. A response with `logged_in=0` marks them expired in Settings. `Set-Cookie` rotation is
-  not followed: an expired import is imported again.
 
 ## Packaging & self-updater (M4)
 
@@ -303,7 +297,7 @@ features + `isomp4`, `aac`, `mp3`), `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1,
 `crossbeam` 0.8.5, `biquad` 0.6.0, `rubato` 5.1.0 + `audioadapter-buffers` 5.2, `reqwest` 0.13.5
 (`rustls`, `stream`, `form`, `query`, `gzip`), `tokio` 1.54 (`rt-multi-thread`, `net`, `time`, `sync`,
 `process`), `serde` / `serde_json` 1, `rquickjs` 0.15.0 (compiles QuickJS, C, with the system compiler),
-`image` 0.25 (`jpeg`, `png`, `webp`), `sha1` 0.11 (`SAPISIDHASH` for imported cookies).
+`image` 0.25 (`jpeg`, `png`, `webp`).
 Note: reqwest's `rustls` feature uses the `aws-lc-rs` crypto provider, which compiles C (aws-lc)
 with the system C compiler. Accepted as part of the planned `reqwest (rustls)` choice.
 
