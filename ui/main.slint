@@ -1,6 +1,6 @@
 import { MaterialWindow, MaterialPalette, MaterialAnimations, MaterialText, MaterialTypography, Elevation } from "@material";
 import { Palette } from "std-widgets.slint";
-import { AppState, PlayerState, EqState, AuthState, UpdateState, Page, NoticeKind } from "state.slint";
+import { AppState, PlayerState, EqState, AuthState, UpdateState, PlaylistState, Page, NoticeKind } from "state.slint";
 import { NavRail } from "components/nav_rail.slint";
 import { PlayerBar } from "components/player_bar.slint";
 import { SideDrawer } from "components/side_drawer.slint";
@@ -11,11 +11,12 @@ import { AudioSettingsView } from "views/audio_settings.slint";
 import { DetailView } from "views/detail.slint";
 import { LoginDialog } from "components/login_dialog.slint";
 import { UpdateDialog } from "components/update_dialog.slint";
+import { PlaylistDialog } from "components/playlist_dialog.slint";
 import { TooltipHost } from "components/tooltip.slint";
 
 // Re-exported so Rust can read/write them.
-export { AppState, PlayerState, EqState, AuthState, UpdateState }
-export { TrackData, CardData, CardKind, ShelfKind, ShelfData, PageData, LyricLine, EqBand, Page, SearchFilter, LoadState, LyricsState, NoticeKind, SignInState, SignInError, UpdateStage, UpdateError, UpdateCheck } from "state.slint";
+export { AppState, PlayerState, EqState, AuthState, UpdateState, PlaylistState }
+export { TrackData, PlaylistChoice, CardData, CardKind, ShelfKind, ShelfData, PageData, LyricLine, EqBand, Page, SearchFilter, LoadState, LyricsState, NoticeKind, SignInState, SignInError, UpdateStage, UpdateError, UpdateCheck } from "state.slint";
 export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
 
 export component AppWindow inherits MaterialWindow {
@@ -31,6 +32,7 @@ export component AppWindow inherits MaterialWindow {
     property <Page> page: AppState.page;
     property <bool> dialog-open: AuthState.dialog-open;
     property <bool> update-open: UpdateState.dialog-open;
+    property <bool> playlists-open: PlaylistState.dialog-open;
 
     changed page => { AppState.page-shown(root.page); }
     // Give the keyboard back to the window when the dialog closes.
@@ -41,6 +43,12 @@ export component AppWindow inherits MaterialWindow {
     }
     changed update-open => {
         if !root.update-open {
+            keys.focus();
+        }
+    }
+
+    changed playlists-open => {
+        if !root.playlists-open {
             keys.focus();
         }
     }
@@ -132,6 +140,7 @@ export component AppWindow inherits MaterialWindow {
                                         : AppState.notice == NoticeKind.update-managed ? @tr("Updates are managed by your package manager")
                                         : AppState.notice == NoticeKind.update-unavailable ? @tr("Updates are unavailable for this copy of Neiro")
                                         : AppState.notice == NoticeKind.update-check-failed ? @tr("Couldn't check for updates: {}", AppState.notice-detail)
+                                        : AppState.notice == NoticeKind.playlist-failed ? @tr("Couldn't update “{}”: {}", AppState.notice-title, AppState.notice-detail)
                                         : @tr("Something went wrong: {}", AppState.notice-detail);
                                     style: MaterialTypography.body_medium;
                                     color: MaterialPalette.inverse_on_surface;
@@ -147,6 +156,11 @@ export component AppWindow inherits MaterialWindow {
                 PlayerBar { }
             }
         }
+    }
+
+    if PlaylistState.dialog-open: PlaylistDialog {
+        width: 100%;
+        height: 100%;
     }
 
     if UpdateState.dialog-open: UpdateDialog {

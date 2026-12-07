@@ -1,0 +1,32 @@
+import { AppState, PlayerState, TrackData } from "../state.slint";
+import { TrackRow } from "track_row.slint";
+
+// The rows of a long list inside a scrolling page. Only the rows on or near the screen are built:
+// lists run to thousands, and filtering has to keep up with typing.
+export component TrackList {
+    in property <string> list; // for `AppState.play-list`
+    in property <[TrackData]> tracks;
+    // The part of the page that is on screen, measured from this list's top.
+    in property <length> visible-top;
+    in property <length> visible-height;
+
+    property <length> pitch: 68px;
+    property <length> overscan: 400px;
+
+    height: max(0px, root.tracks.length * root.pitch - 4px);
+    min-width: 0px;
+
+    for track[i] in root.tracks: Rectangle {
+        y: i * root.pitch;
+        height: 64px;
+
+        if (i + 1) * root.pitch > root.visible-top - root.overscan && i * root.pitch < root.visible-top + root.visible-height + root.overscan: TrackRow {
+            width: 100%;
+            track: track;
+            is-current: PlayerState.has-track && PlayerState.current.id == track.id;
+            playing: PlayerState.playing;
+            clicked => { AppState.play-list(root.list, i); }
+            like-clicked => { AppState.toggle-like(track.id); }
+        }
+    }
+}

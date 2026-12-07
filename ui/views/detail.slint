@@ -1,13 +1,14 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, FilledButton, TonalButton } from "@material";
-import { AppState, PlayerState, AppIcons, LoadState } from "../state.slint";
+import { AppState, AppIcons, LoadState } from "../state.slint";
 import { Cover } from "../components/cover.slint";
 import { TipIconButton } from "../components/tooltip.slint";
-import { TrackRow } from "../components/track_row.slint";
+import { TrackList } from "../components/track_list.slint";
+import { ListFilter } from "../components/list_filter.slint";
 import { ShelfSection, LoadStatus } from "../components/feed.slint";
 
 // Album, playlist or artist page.
 export component DetailView {
-    ScrollView {
+    scroll := ScrollView {
         width: 100%;
         height: 100%;
         content_height: page.preferred-height;
@@ -100,16 +101,27 @@ export component DetailView {
                 }
             }
 
-            if AppState.detail-songs.length > 0: VerticalLayout {
-                spacing: 4px;
+            if AppState.detail-filterable && AppState.detail-total > 0: ListFilter {
+                text <=> AppState.detail-filter;
+                sort <=> AppState.detail-sort;
+                recency: AppState.detail-recency;
+                changed => { AppState.list-changed("detail"); }
+            }
 
-                for track[i] in AppState.detail-songs: TrackRow {
-                    track: track;
-                    is-current: PlayerState.has-track && PlayerState.current.id == track.id;
-                    playing: PlayerState.playing;
-                    clicked => { AppState.play-list("detail", i); }
-                    like-clicked => { AppState.toggle-like(track.id); }
-                }
+            if AppState.detail-total > 0 && AppState.detail-songs.length == 0: MaterialText {
+                height: 96px;
+                text: @tr("No songs match “{}”", AppState.detail-filter);
+                style: MaterialTypography.body_large;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if AppState.detail-songs.length > 0: TrackList {
+                list: "detail";
+                tracks: AppState.detail-songs;
+                visible-top: -scroll.content_y - self.y;
+                visible-height: scroll.height;
             }
 
             for shelf in AppState.detail-shelves: ShelfSection {

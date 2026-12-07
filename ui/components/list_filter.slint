@@ -1,0 +1,131 @@
+import { MaterialPalette, MaterialTypography, MaterialText, Icon, OutlineButton, PopupMenu } from "@material";
+import { AppIcons } from "../state.slint";
+import { TipIconButton } from "tooltip.slint";
+
+// A compact filter field and a sort menu above a track list.
+export component ListFilter {
+    in-out property <string> text;
+    in-out property <int> sort;
+    // The list is newest first, so its two orders can be named by age.
+    in property <bool> recency;
+
+    callback changed();
+
+    property <[string]> orders: [
+        root.recency ? @tr("Recently added") : @tr("Default order"),
+        root.recency ? @tr("Oldest first") : @tr("Reverse order"),
+        @tr("Title (A–Z)"),
+        @tr("Artist (A–Z)"),
+        @tr("Duration"),
+    ];
+
+    height: 40px;
+
+    function clear() {
+        root.text = "";
+        root.changed();
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 160px;
+            border-radius: 20px;
+            background: MaterialPalette.surface_container_high;
+            border-width: input.has-focus ? 2px : 0px;
+            border-color: MaterialPalette.primary;
+
+            TouchArea {
+                mouse-cursor: MouseCursor.text;
+                clicked => { input.focus(); }
+            }
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 4px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Icon {
+                        width: 20px;
+                        source: AppIcons.search;
+                        colorize: MaterialPalette.on_surface_variant;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+
+                    input := TextInput {
+                        width: 100%;
+                        height: 100%;
+                        text <=> root.text;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: MaterialTypography.body_large.font_size;
+                        color: MaterialPalette.on_surface;
+                        selection-background-color: MaterialPalette.primary;
+                        selection-foreground-color: MaterialPalette.on_primary;
+                        accessible-role: text-input;
+                        accessible-label: @tr("Filter by title or artist");
+                        edited => { root.changed(); }
+                        key-pressed(event) => {
+                            if event.text == Key.Escape && self.text != "" {
+                                root.clear();
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+
+                    if root.text == "": MaterialText {
+                        width: 100%;
+                        height: 100%;
+                        text: @tr("Filter by title or artist");
+                        style: MaterialTypography.body_large;
+                        color: MaterialPalette.on_surface_variant;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+
+                if root.text != "": TipIconButton {
+                    icon: AppIcons.close;
+                    tooltip: @tr("Clear filter");
+                    clicked => { root.clear(); }
+                }
+            }
+        }
+
+        // Rebuilt for every label: a text's preferred width is not measured again.
+        for label in [root.orders[root.sort]]: OutlineButton {
+            icon: AppIcons.expand-more;
+            text: label;
+            clicked => { menu.show(); }
+        }
+    }
+
+    menu := PopupMenu {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 240px;
+        items: [
+            { text: root.orders[0], trailing_text: root.sort == 0 ? "✓" : "", enabled: true },
+            { text: root.orders[1], trailing_text: root.sort == 1 ? "✓" : "", enabled: true },
+            { text: root.orders[2], trailing_text: root.sort == 2 ? "✓" : "", enabled: true },
+            { text: root.orders[3], trailing_text: root.sort == 3 ? "✓" : "", enabled: true },
+            { text: root.orders[4], trailing_text: root.sort == 4 ? "✓" : "", enabled: true },
+        ];
+        activated(index) => {
+            menu.close();
+            root.sort = index;
+            root.changed();
+        }
+    }
+}

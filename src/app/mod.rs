@@ -7,8 +7,10 @@ mod account;
 mod content;
 mod covers;
 mod identity;
+mod listing;
 mod models;
 mod playback;
+mod playlists;
 mod profiles;
 mod settings;
 mod system;
@@ -40,7 +42,7 @@ use crate::{
     storage::{AppPaths, Cache, Store, Writer},
     ui::{
         AppState, AppWindow, AuthState, EqState, LoadState, NoticeKind, Page, PlayerState,
-        SearchFilter, UpdateState, artwork::Artwork, theme::ThemeEngine,
+        PlaylistState, SearchFilter, UpdateState, artwork::Artwork, theme::ThemeEngine,
     },
     ytm::{
         self, Library, Locale, YtMusic,
@@ -56,6 +58,7 @@ use self::{
     identity::Identity,
     models::{Bound, External, Tracks},
     playback::Playback,
+    playlists::Playlists,
     settings::Settings,
     update::{Checked, UpdateFailure, UpdateFlow},
 };
@@ -108,6 +111,19 @@ enum Msg {
         art: Option<Artwork>,
     },
     Library(Result<Library, String>),
+    /// What one of the account's playlists holds; `None` if it could not be read.
+    PlaylistVideos {
+        generation: u64,
+        id: String,
+        videos: Option<HashSet<String>>,
+    },
+    /// A song was put into a playlist, or taken out.
+    PlaylistSaved {
+        id: String,
+        video_id: String,
+        add: bool,
+        result: Result<(), String>,
+    },
     Liked {
         video_id: String,
         liked: bool,
@@ -156,6 +172,8 @@ struct Controller {
     identity: Identity,
     /// Video ids of the account's liked songs.
     liked: HashSet<String>,
+    /// The account's playlists, what is in them, and the dialog that changes it.
+    playlists: Playlists,
     theme: ThemeEngine,
     dynamic_color: bool,
     /// The settings as last handed to the storage thread.
@@ -303,6 +321,7 @@ impl Controller {
             sign_in: SignIn::default(),
             identity: Identity::default(),
             liked: HashSet::new(),
+            playlists: Playlists::default(),
             theme: ThemeEngine::new(window),
             dynamic_color: true,
             saved,
@@ -402,6 +421,17 @@ impl Controller {
             Msg::Lyrics { video_id, lyrics } => self.on_lyrics(&video_id, lyrics),
             Msg::Cover { url, art } => self.on_cover(&url, art),
             Msg::Library(result) => self.on_library(result),
+            Msg::PlaylistVideos {
+                generation,
+                id,
+                videos,
+            } => self.on_playlist_videos(generation, &id, videos),
+            Msg::PlaylistSaved {
+                id,
+                video_id,
+                add,
+                result,
+            } => self.on_playlist_saved(&id, &video_id, add, result),
             Msg::Liked {
                 video_id,
                 liked,
@@ -544,6 +574,7 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     let eq = window.global::<EqState>();
     let auth = window.global::<AuthState>();
     let update = window.global::<UpdateState>();
+    let playlists = window.global::<PlaylistState>();
 
     macro_rules! on {
         ($global:expr, $method:ident, |$c:ident $(, $arg:ident : $ty:ty)*| $body:block) => {{
@@ -558,6 +589,9 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     });
     on!(app, on_play_list, |c, list: SharedString, index: i32| {
         c.play_list(&list, index)
+    });
+    on!(app, on_list_changed, |c, list: SharedString| {
+        c.list_changed(&list)
     });
     on!(app, on_play_card, |c, id: SharedString, shuffle: bool| {
         c.play_card(&id, shuffle)
@@ -589,6 +623,17 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     });
 
     on!(app, on_clear_cache, |c| { c.clear_cache() });
+
+    // Add to playlists
+    on!(playlists, on_open, |c, id: SharedString| {
+        c.open_playlist_dialog(&id)
+    });
+    on!(playlists, on_toggle, |c, row: i32, checked: bool| {
+        c.toggle_playlist(row, checked)
+    });
+    on!(playlists, on_save, |c| { c.save_playlists() });
+    on!(playlists, on_cancel, |c| { c.close_playlist_dialog() });
+    on!(playlists, on_retry, |c| { c.retry_playlists() });
 
     // Updates
     on!(update, on_check_now, |c| {

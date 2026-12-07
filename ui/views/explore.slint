@@ -185,6 +185,7 @@ export component ExploreView {
                 }
 
                 for track in AppState.song-results: TrackRow {
+                    show-status: true;
                     track: track;
                     is-current: PlayerState.has-track && PlayerState.current.id == track.id;
                     playing: PlayerState.playing;

@@ -219,7 +219,8 @@ impl Controller {
         self.set_auth(|auth| auth.set_signed_in(self.yt.session().is_signed_in()));
         self.liked.clear();
         self.clear_library();
-        self.apply_likes();
+        self.clear_playlists();
+        self.apply_status();
         self.refresh_player();
         // Nothing of the account stays on screen.
         self.clear_account();
@@ -264,7 +265,7 @@ impl Controller {
         if let Some(index) = self.tracks.index_of(video_id) {
             self.set_in_liked_list(index, liked);
         }
-        self.apply_likes();
+        self.apply_status();
         self.refresh_player();
     }
 

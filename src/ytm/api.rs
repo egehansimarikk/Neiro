@@ -16,6 +16,7 @@ use super::{
     auth::Session,
     clients::{ANDROID_MUSIC, TV, WEB_REMIX},
     innertube::{Auth, InnerTube, Locale},
+    json::str_at,
     model::{
         Account, Card, Continuation, Feed, Item, Lyrics, Page, Radio, SearchFilter, Shelf, Song,
     },
@@ -53,6 +54,8 @@ const LYRICS_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub struct Library {
     pub playlists: Vec<Card>,
     pub liked: Vec<Song>,
+    /// The playlists could not be loaded: an empty list does not mean there are none.
+    pub playlists_missing: bool,
 }
 
 /// What is kept about the signed-in account between runs, until sign-out.
@@ -82,6 +85,26 @@ fn body(key: &str, value: &str) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert(key.into(), value.into());
     map
+}
+
+/// The body of a `browse/edit_playlist` request that puts a video in, or takes it out.
+fn playlist_edit(playlist_id: &str, video_id: &str, add: bool) -> Map<String, Value> {
+    let action = if add {
+        // A song that is there already is not added twice.
+        serde_json::json!({
+            "action": "ACTION_ADD_VIDEO",
+            "addedVideoId": video_id,
+            "dedupeOption": "DEDUPE_OPTION_SKIP",
+        })
+    } else {
+        serde_json::json!({
+            "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+            "removedVideoId": video_id,
+        })
+    };
+    let mut request = body("playlistId", playlist_id);
+    request.insert("actions".into(), Value::Array(vec![action]));
+    request
 }
 
 fn search_params(filter: SearchFilter) -> Option<&'static str> {
@@ -619,6 +642,31 @@ impl YtMusic {
         Ok(tv::tiles(&response))
     }
 
+    /// The video ids in one of the account's playlists, by its tile's id.
+    pub async fn playlist_videos(&self, card_id: &str) -> Result<HashSet<String>, Error> {
+        let browse_id = card_id.strip_prefix("TV:").unwrap_or(card_id);
+        let songs = self.account_songs(browse_id).await?;
+        Ok(songs.into_iter().map(|s| s.video_id).collect())
+    }
+
+    /// Put a video into one of the account's playlists (`playlist_id` is `PL…`), or take it out.
+    pub async fn set_in_playlist(
+        &self,
+        playlist_id: &str,
+        video_id: &str,
+        add: bool,
+    ) -> Result<(), Error> {
+        let request = playlist_edit(playlist_id, video_id, add);
+        let response = self
+            .innertube
+            .call(&TV, "browse/edit_playlist", request, Auth::Account)
+            .await?;
+        if str_at(&response, "/status") != Some("STATUS_SUCCEEDED") {
+            return Err(Error::EditRefused);
+        }
+        Ok(())
+    }
+
     /// Every song of a playlist read with the account.
     async fn account_songs(&self, browse_id: &str) -> Result<Vec<Song>, Error> {
         let name = format!("tv-{browse_id}");
@@ -646,6 +694,31 @@ impl YtMusic {
         Ok(songs)
     }
 
+    /// The playlists of a first response and of the parts that follow it.
+    async fn all_playlists(&self, mut tiles: tv::Tiles, name: &str) -> Vec<Card> {
+        let mut playlists = std::mem::take(&mut tiles.playlists);
+        for page in 1..MAX_PAGES {
+            let Some(Continuation::Token(token) | Continuation::Legacy(token)) =
+                tiles.continuation.take()
+            else {
+                break;
+            };
+            let name = format!("{name}-{page}");
+            match self.tv_browse(body("continuation", &token), &name).await {
+                Ok(mut more) if !more.playlists.is_empty() => {
+                    playlists.append(&mut more.playlists);
+                    tiles = more;
+                }
+                Ok(_) => break,
+                Err(err) => {
+                    tracing::debug!(%err, "could not load every playlist");
+                    break;
+                }
+            }
+        }
+        playlists
+    }
+
     async fn account_playlists(&self) -> Result<Vec<Card>, Error> {
         let mut last_error = None;
         // The dedicated playlists feed first, the general library page if that is empty.
@@ -653,10 +726,12 @@ impl YtMusic {
             let name = format!("tv-{browse_id}");
             match self.tv_browse(body("browseId", browse_id), &name).await {
                 Ok(tiles) if !tiles.playlists.is_empty() => {
-                    let mut playlists = tiles.playlists;
+                    let mut playlists = self.all_playlists(tiles, &name).await;
+                    let mut seen = HashSet::new();
                     // "Liked music" and "Liked videos" have their own tab.
-                    playlists.retain(|c| !matches!(c.id.as_str(), "TV:VLLM" | "TV:VLLL"));
-                    playlists.dedup_by(|a, b| a.id == b.id);
+                    playlists.retain(|c| {
+                        !matches!(c.id.as_str(), "TV:VLLM" | "TV:VLLL") && seen.insert(c.id.clone())
+                    });
                     return Ok(playlists);
                 }
                 Ok(_) => tracing::warn!(browse_id, "no playlists found in the response"),
@@ -674,6 +749,7 @@ impl YtMusic {
         match (playlists, liked) {
             (Err(err), Err(_)) => Err(err),
             (playlists, liked) => Ok(Library {
+                playlists_missing: playlists.is_err(),
                 playlists: playlists.unwrap_or_else(|err| {
                     tracing::warn!(%err, "could not load playlists");
                     Vec::new()
@@ -893,6 +969,24 @@ impl YtMusic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playlist_edit_adds_or_removes_one_video() {
+        let add = Value::Object(playlist_edit("PLmine", "vid00000001", true));
+        assert_eq!(add["playlistId"], "PLmine");
+        assert_eq!(add["actions"][0]["action"], "ACTION_ADD_VIDEO");
+        assert_eq!(add["actions"][0]["addedVideoId"], "vid00000001");
+        assert_eq!(add["actions"][0]["dedupeOption"], "DEDUPE_OPTION_SKIP");
+
+        let remove = Value::Object(playlist_edit("PLmine", "vid00000001", false));
+        assert_eq!(
+            remove["actions"],
+            serde_json::json!([{
+                "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+                "removedVideoId": "vid00000001",
+            }])
+        );
+    }
 
     #[test]
     fn a_possibly_premium_account_is_not_served_an_older_copy() {

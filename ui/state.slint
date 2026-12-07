@@ -10,6 +10,8 @@ export struct TrackData {
     cover: image,
     explicit: bool,
     liked: bool,
+    in-playlist: bool, // in one of the account's playlists
+    online: bool, // a YouTube song, not an opened file
     artist-id: string, // page ids, empty when unknown
     album-id: string,
 }
@@ -62,9 +64,17 @@ export enum SearchFilter { all, songs, albums, artists, playlists }
 
 export enum LoadState { idle, loading, ready, failed }
 
+// A row of the "Add to playlists" dialog. `state` is `ready` once the playlist has been read.
+export struct PlaylistChoice {
+    id: string,
+    title: string,
+    checked: bool,
+    state: LoadState,
+}
+
 export enum LyricsState { none, loading, synced, plain }
 
-export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, update-latest, update-managed, update-unavailable, update-check-failed }
+export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, update-latest, update-managed, update-unavailable, update-check-failed, playlist-failed }
 
 export enum SignInState { requesting, waiting, failed }
 
@@ -115,6 +125,7 @@ export global AppIcons {
     out property <image> restart: @image-url("icons/restart.svg");
     out property <image> check: @image-url("icons/check.svg");
     out property <image> arrow-back: @image-url("icons/arrow_back.svg");
+    out property <image> playlist-add: @image-url("icons/playlist_add.svg");
 }
 
 // Navigation, content and settings.
@@ -147,6 +158,18 @@ export global AppState {
     in property <[CardData]> library-playlists;
     in property <[TrackData]> liked-songs;
 
+    // Filtering and sorting of the liked songs and of a playlist page. The `-songs` models hold
+    // what passes the filter, the `-total`s count everything. Sort: 0 as listed, 1 reversed,
+    // 2 title, 3 artist, 4 duration.
+    in-out property <string> liked-filter;
+    in-out property <int> liked-sort;
+    in property <int> liked-total;
+    in-out property <string> detail-filter;
+    in-out property <int> detail-sort;
+    in property <int> detail-total;
+    in property <bool> detail-filterable;
+    in property <bool> detail-recency; // listed newest first (the liked songs)
+
     // Album / playlist / artist page
     in property <LoadState> detail-state;
     in property <PageData> detail;
@@ -167,6 +190,7 @@ export global AppState {
     callback search-changed(query: string, filter: SearchFilter);
     callback play-track(id: string); // the song, then its radio
     callback play-list(list: string, index: int); // "detail" or "liked", from this row on
+    callback list-changed(list: string); // its filter or sort
     callback play-card(id: string, shuffle: bool);
     callback open-page(id: string);
     callback back();
@@ -252,6 +276,21 @@ export global EqState {
     callback select-preset(index: int);
     callback set-preamp(db: float);
     callback set-enabled(enabled: bool);
+}
+
+// The "Add to playlists" dialog.
+export global PlaylistState {
+    in property <bool> dialog-open;
+    in property <string> track-title;
+    in property <LoadState> state; // of the list of playlists
+    in property <[PlaylistChoice]> choices;
+    in property <bool> changed; // there is something to save
+
+    callback open(id: string);
+    callback toggle(row: int, checked: bool);
+    callback save();
+    callback cancel();
+    callback retry();
 }
 
 // The self-updater.

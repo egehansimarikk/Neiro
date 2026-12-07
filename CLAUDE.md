@@ -62,7 +62,8 @@ src/
   main.rs          logging, CLI (`neiro [--check-update] [FILE|URL]...`), start the UI
   app/             UI controller (UI thread only): mod.rs (messages, tick, callbacks), playback.rs
                    (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
-                   library), account.rs (sign-in, likes), identity.rs (account name/avatar),
+                   library), listing.rs (filter / sort of long track lists, pure), playlists.rs
+                   (playlist memberships, "Add to playlists" dialog), account.rs (sign-in, likes), identity.rs (account name/avatar),
                    models.rs (tracks, Slint models),
                    covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
                    system.rs (MPRIS state and commands, cache size), profiles.rs (AutoEQ import),
@@ -159,8 +160,11 @@ types from the domain modules.
 - Plurals need `@tr("{n} song" | "{n} songs" % count)`; `{n}` is only valid in plural form.
 - `Path` scales its viewbox uniformly; to stretch, keep the viewbox aspect and use `transform-scale-x`.
 - Interior wrapper layouts default to stretching; give fixed-size controls `horizontal-stretch: 0`.
-- Expected build noise: two "Set a 'background' or border to cast a drop shadow" warnings come from
-  the vendored `Elevation` component (`ui/vendor/…/elevation.slint`), which we do not edit.
+- Expected build noise: "Set a 'background' or border to cast a drop shadow" warnings, one or so per
+  use of the vendored `Elevation` component (`ui/vendor/…/elevation.slint`, also inside
+  `PopupMenu`), which we do not edit.
+- Long track lists use `components/track_list.slint`, which builds only the rows near the screen; a
+  plain `for` over `TrackRow` instantiates every row.
 - Generated bindings keep Slint field names (`MaterialScheme.surfaceTint` stays camelCase) and live in
   `src/ui/mod.rs`'s `generated` module, exempted from crate lints (it contains `unsafe` and `todo!`).
 - `slint::set_xdg_app_id` needs the platform, i.e. call it after `AppWindow::new()` and before `run()`.
@@ -194,6 +198,8 @@ types from the domain modules.
 | Login (M3) | **OAuth2 Device Flow** for the account. **Not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
 | No browser cookies (owner decision, 2026-12-07) | The OAuth device flow is the **only** way to sign in. Neiro takes no cookies in any form: no import, no pasted headers, no reading a browser's files. | the user never handles cookies |
 | Personal Home / Explore (owner decision, 2026-12-07) | Signed in, the public `WEB_REMIX` Home / Explore is **never** shown, not even when the account's feed is empty or fails (error + retry, or an empty message). Home: quick picks and mixes from the `next` radios of liked songs, the newest likes and the playlists (`VLLM`, `FEplaylist_aggregation`), the newest like's `related` rows, then the TV rows (music from `FEwhat_to_watch`, and `FEtopics_music`). Explore: `related` rows of further likes, then `FEtopics_music`. The radio and related requests are anonymous (they carry liked video ids, no token) and nothing of these feeds is cached on disk. `FEmusic_home` gets HTTP 400 from the TV client: do not ask it. | the TV client's own recommendations are mostly not music. **The related rows and the TV music filter are not verified live** |
+| Playlist memberships | Which playlists hold which songs (status badges, dialog ticks) is read with the account after the library loads and **kept in memory only**. Only `PL…` playlists count (not mixes, albums or automatic lists). Edits go to `browse/edit_playlist` on the TV client, one request per playlist. | the library is never cached. **`browse/edit_playlist` is not verified live**; saved playlists of other people may be listed too, and YouTube would refuse their edits |
+| Track list order | YouTube gives no "date added": the sort menu offers the listed order and its reverse, named "Recently added" / "Oldest first" only for the liked songs (listed newest first). Playing queues what the filtered, sorted list shows. | other playlists append at the end by default, so those names would be wrong there |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 
 ## Authentication (M3)

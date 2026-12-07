@@ -45,6 +45,8 @@ pub enum Error {
     /// The video exists but YouTube will not give us a stream for it.
     #[error("{0}")]
     Unplayable(String),
+    #[error("YouTube did not change the playlist")]
+    EditRefused,
     #[error("signature solver: {0}")]
     Solver(String),
     #[error(transparent)]

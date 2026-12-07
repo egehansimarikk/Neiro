@@ -1,22 +1,30 @@
 import { MaterialPalette, MaterialTypography, MaterialText, StateLayerArea, Icon } from "@material";
-import { TrackData, AppIcons } from "../state.slint";
+import { TrackData, AppIcons, PlaylistState } from "../state.slint";
 import { Cover } from "cover.slint";
-import { TipIconButton } from "tooltip.slint";
+import { TipIconButton, TooltipArea } from "tooltip.slint";
 
-// One song in a list: artwork, title / artist, optional album column, like button, duration.
+// One song in a list: artwork, title / artist, optional album column, add-to-playlist and like
+// buttons, duration.
 export component TrackRow {
     in property <TrackData> track;
     in property <bool> is-current;
     in property <bool> playing;
     in property <bool> show-album: true;
     in property <bool> compact;
+    // Mark songs that are already liked or in a playlist (feeds and search).
+    in property <bool> show-status;
+
+    property <bool> marked: root.show-status && (root.track.liked || root.track.in-playlist);
+    property <string> status: !root.track.in-playlist ? @tr("In your liked songs")
+        : !root.track.liked ? @tr("In your playlists")
+        : @tr("In your liked songs and playlists");
 
     callback clicked();
     callback like-clicked();
 
     height: root.compact ? 56px : 64px;
     accessible-role: list-item;
-    accessible-label: root.track.title + " — " + root.track.artist;
+    accessible-label: root.track.title + " — " + root.track.artist + (root.marked ? " — " + root.status : "");
     accessible-action-default => { root.clicked(); }
 
     area := StateLayerArea {
@@ -98,11 +106,40 @@ export component TrackRow {
                     }
                 }
 
-                MaterialText {
-                    text: root.track.artist;
-                    style: MaterialTypography.body_small;
-                    color: MaterialPalette.on_surface_variant;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: 4px;
+
+                    if root.marked: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+
+                        TooltipArea {
+                            width: 14px;
+                            height: 14px;
+                            tooltip: root.status;
+                            clicked => { root.clicked(); }
+
+                            Rectangle {
+                                border-radius: 7px;
+                                background: MaterialPalette.secondary_container;
+
+                                Icon {
+                                    width: 10px;
+                                    source: AppIcons.check;
+                                    colorize: MaterialPalette.on_secondary_container;
+                                }
+                            }
+                        }
+                    }
+
+                    MaterialText {
+                        text: root.track.artist;
+                        style: MaterialTypography.body_small;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
+                    }
                 }
             }
 
@@ -115,6 +152,18 @@ export component TrackRow {
                 style: MaterialTypography.body_medium;
                 color: MaterialPalette.on_surface_variant;
                 vertical-alignment: center;
+            }
+
+            // Shows on hover; in the narrow queue it takes no room until then.
+            if root.track.online && (!root.compact || area.has-hover): VerticalLayout {
+                alignment: center;
+
+                TipIconButton {
+                    opacity: area.has-hover ? 1 : 0;
+                    icon: AppIcons.playlist-add;
+                    tooltip: @tr("Add to playlists…");
+                    clicked => { PlaylistState.open(root.track.id); }
+                }
             }
 
             if !root.compact || area.has-hover || root.track.liked: VerticalLayout {

@@ -449,3 +449,63 @@ msgstr "Çalma listelerin"
 
 msgid "Nothing here yet. Like some songs and your mixes will show up here."
 msgstr "Henüz burada bir şey yok. Birkaç şarkı beğen, mix'lerin burada görünsün."
+
+msgid "In your liked songs"
+msgstr "Beğendiğin şarkılarda"
+
+msgid "In your playlists"
+msgstr "Çalma listelerinde"
+
+msgid "In your liked songs and playlists"
+msgstr "Beğendiğin şarkılarda ve çalma listelerinde"
+
+msgid "Add to playlists…"
+msgstr "Çalma listelerine ekle…"
+
+msgid "Add to playlists"
+msgstr "Çalma listelerine ekle"
+
+msgid "Filter by title or artist"
+msgstr "Başlığa veya sanatçıya göre filtrele"
+
+msgid "Clear filter"
+msgstr "Filtreyi temizle"
+
+msgid "Recently added"
+msgstr "Son eklenenler"
+
+msgid "Oldest first"
+msgstr "En eskiler önce"
+
+msgid "Default order"
+msgstr "Varsayılan sıra"
+
+msgid "Reverse order"
+msgstr "Ters sıra"
+
+msgid "Title (A–Z)"
+msgstr "Başlık (A–Z)"
+
+msgid "Artist (A–Z)"
+msgstr "Sanatçı (A–Z)"
+
+msgid "Duration"
+msgstr "Süre"
+
+msgid "No songs match “{}”"
+msgstr "“{}” ile eşleşen şarkı yok"
+
+msgid "Couldn't load your playlists."
+msgstr "Çalma listelerin yüklenemedi."
+
+msgid "You have no playlists to add to."
+msgstr "Ekleyebileceğin bir çalma listen yok."
+
+msgid "Couldn't check this playlist"
+msgstr "Bu çalma listesi denetlenemedi"
+
+msgid "Save"
+msgstr "Kaydet"
+
+msgid "Couldn't update “{}”: {}"
+msgstr "“{}” güncellenemedi: {}"

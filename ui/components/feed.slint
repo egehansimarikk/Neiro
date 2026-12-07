@@ -61,6 +61,7 @@ export component ShelfSection {
                     x: i < 12 ? floor(i / root.rows) * (grid.width / root.columns) : 0px;
                     y: i < 12 ? mod(i, root.rows) * 64px : 0px;
                     show-album: false;
+                    show-status: true;
                     track: track;
                     is-current: PlayerState.has-track && PlayerState.current.id == track.id;
                     playing: PlayerState.playing;

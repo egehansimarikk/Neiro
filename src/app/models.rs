@@ -2,7 +2,7 @@
 //! when artwork arrives or a like changes, so lists keep their scroll position.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::{Rc, Weak},
 };
 
@@ -175,6 +175,8 @@ impl Controller {
                 cover: art,
                 explicit: s.explicit,
                 liked: self.liked.contains(&s.video_id),
+                in_playlist: self.playlists.known.contains(&s.video_id),
+                online: true,
                 artist_id: s.artist_id.as_deref().unwrap_or_default().into(),
                 album_id: s.album_id.as_deref().unwrap_or_default().into(),
             },
@@ -282,13 +284,14 @@ impl Controller {
         });
     }
 
-    /// The set of liked songs changed: update the hearts.
-    pub(super) fn apply_likes(&self) {
-        let liked: &HashSet<String> = &self.liked;
+    /// Likes or playlists changed: update the hearts and badges.
+    pub(super) fn apply_status(&self) {
         update_rows(&self.bound.tracks, |row| {
-            let now = liked.contains(row.id.as_str());
-            let changed = row.liked != now;
-            row.liked = now;
+            let liked = self.liked.contains(row.id.as_str());
+            let in_playlist = self.playlists.known.contains(row.id.as_str());
+            let changed = (row.liked, row.in_playlist) != (liked, in_playlist);
+            row.liked = liked;
+            row.in_playlist = in_playlist;
             changed
         });
     }

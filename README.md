@@ -49,6 +49,9 @@ relies on private APIs that can change or stop working without notice.
 
 - Direct InnerTube API: Home, Explore, Search with filters (songs, albums, artists, playlists),
   album, artist and playlist pages, radio and synced lyrics.
+- Liked songs and playlists can be filtered by title or artist and sorted. Signed in, songs you
+  already have are marked in Home, Search and Explore, and a song can be added to or removed from
+  several playlists at once.
 - Signed in, stream URLs are asked for with the TV client first (its signature challenge is solved
   in an embedded QuickJS runtime), which is how Premium accounts can get 256 kbps. Otherwise, or if
   that fails, they come from the anonymous `VISIONOS` client (128 kbps).

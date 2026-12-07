@@ -13,11 +13,16 @@ use crate::{
     ui::{AppState, CardData, LoadState, Page, PageData, SearchFilter},
     ytm::{
         self, Library, YtMusic,
-        model::{self, Card, CardKind, Feed, Item, Radio, Shelf, ShelfKind},
+        model::{self, Card, CardKind, Feed, Item, Radio, Shelf, ShelfKind, editable_playlist},
     },
 };
 
-use super::{Controller, Msg, covers::LARGE, models::shelf_kind};
+use super::{
+    Controller, Msg,
+    covers::LARGE,
+    listing::{Listing, Order},
+    models::shelf_kind,
+};
 
 /// Search this long after the last keystroke.
 const TYPING_PAUSE: Duration = Duration::from_millis(350);
@@ -50,8 +55,9 @@ pub(super) struct Content {
     detail_id: String,
     history: Vec<View>,
     pages: HashMap<String, model::Page>,
-    detail_songs: Vec<usize>,
-    liked_songs: Vec<usize>,
+    /// The page's track list and the liked songs, as filtered and sorted.
+    detail: Listing,
+    liked: Listing,
     pub hero: Option<Card>,
     library_requested: bool,
 }
@@ -75,6 +81,18 @@ async fn collection(yt: &YtMusic, id: &str) -> Result<Radio, ytm::Error> {
         songs: yt.page(id).await?.songs,
         continuation: None,
     })
+}
+
+/// Pages whose track list can be filtered and sorted: playlists and mixes.
+fn is_playlist(id: &str) -> bool {
+    ["VL", "TV:VL", "RD:"]
+        .iter()
+        .any(|prefix| id.starts_with(prefix))
+}
+
+/// The liked songs, which are listed newest first.
+fn is_liked_list(id: &str) -> bool {
+    matches!(id, "VLLM" | "TV:VLLM")
 }
 
 /// Take the first tile of the first row of tiles as the banner, with the row it came from. The
@@ -289,14 +307,29 @@ impl Controller {
     }
 
     fn show_page(&mut self, id: &str) {
+        // Another list is looked at afresh; reloading the same one keeps the filter.
+        if self.content.detail_id != id {
+            self.content.detail = Listing::default();
+            self.set_app(|app| {
+                app.set_detail_filter("".into());
+                app.set_detail_sort(0);
+            });
+        }
         self.content.detail_id = id.to_owned();
-        self.set_app(|app| app.set_page(Page::Detail));
+        let (filterable, recency) = (is_playlist(id), is_liked_list(id));
+        self.set_app(|app| {
+            app.set_detail_filterable(filterable);
+            app.set_detail_recency(recency);
+            app.set_page(Page::Detail);
+        });
         if let Some(page) = self.content.pages.get(id).cloned() {
             self.fill_detail(&page);
             return;
         }
-        self.content.detail_songs.clear();
+        self.content.detail.songs.clear();
+        self.content.detail.shown.clear();
         self.set_app(|app| {
+            app.set_detail_total(0);
             app.set_detail_state(LoadState::Loading);
             app.set_detail(PageData::default());
             app.set_detail_songs(ModelRc::new(VecModel::default()));
@@ -334,6 +367,10 @@ impl Controller {
                     self.content.pages.clear();
                 }
                 self.content.pages.insert(id.to_owned(), page.clone());
+                if editable_playlist(id).is_some() {
+                    let videos = page.songs.iter().map(|s| s.video_id.clone()).collect();
+                    self.on_playlist_page(id, videos);
+                }
                 if id == self.content.detail_id {
                     self.fill_detail(&page);
                 }
@@ -359,16 +396,69 @@ impl Controller {
 
     fn fill_detail(&mut self, page: &model::Page) {
         let data = self.detail_data(page);
-        self.content.detail_songs = self.tracks.add_songs(&page.songs);
-        let indices = self.content.detail_songs.clone();
-        let songs = self.tracks_model(&indices);
+        self.content.detail.songs = self.tracks.add_songs(&page.songs);
+        self.show_detail_songs();
         let shelves = self.shelves_model(&page.shelves);
         self.set_app(|app| {
             app.set_detail(data);
-            app.set_detail_songs(songs);
             app.set_detail_shelves(shelves);
             app.set_detail_state(LoadState::Ready);
         });
+    }
+
+    /// Filter and sort the page's track list.
+    fn show_detail_songs(&mut self) {
+        let tracks = &self.tracks;
+        self.content.detail.arrange(|i| tracks.song(i));
+        let total = self.content.detail.songs.len();
+        let shown = self.content.detail.shown.clone();
+        let songs = self.tracks_model(&shown);
+        self.set_app(|app| {
+            app.set_detail_total(i32::try_from(total).unwrap_or(i32::MAX));
+            app.set_detail_songs(songs);
+        });
+    }
+
+    /// The filter text or the sort order of a list changed.
+    pub(super) fn list_changed(&mut self, list: &str) {
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        match list {
+            "detail" => {
+                self.content.detail.query = app.get_detail_filter().into();
+                self.content.detail.order = Order::from_index(app.get_detail_sort());
+                self.show_detail_songs();
+            }
+            "liked" => {
+                self.content.liked.query = app.get_liked_filter().into();
+                self.content.liked.order = Order::from_index(app.get_liked_sort());
+                self.refresh_liked();
+            }
+            _ => {}
+        }
+    }
+
+    /// A song was put into a playlist or taken out: its page, if kept, says so too.
+    pub(super) fn edit_playlist_page(&mut self, id: &str, video_id: &str, add: bool) {
+        let song = self
+            .tracks
+            .index_of(video_id)
+            .and_then(|i| self.tracks.song(i))
+            .cloned();
+        let Some(page) = self.content.pages.get_mut(id) else {
+            return;
+        };
+        if !add {
+            page.songs.retain(|s| s.video_id != video_id);
+        } else if let Some(song) = song
+            && page.songs.iter().all(|s| s.video_id != video_id)
+        {
+            page.songs.push(song);
+        }
+        let page = page.clone();
+        if id == self.content.detail_id {
+            self.fill_detail(&page);
+        }
     }
 
     /// Artwork arrived for the banner or the page header.
@@ -449,9 +539,10 @@ impl Controller {
 
     /// `index` is the row to start at, or negative to shuffle.
     pub(super) fn play_list(&mut self, list: &str, index: i32) {
+        // What is on screen is what gets queued, in that order.
         let indices = match list {
-            "detail" => self.content.detail_songs.clone(),
-            "liked" => self.content.liked_songs.clone(),
+            "detail" => self.content.detail.shown.clone(),
+            "liked" => self.content.liked.shown.clone(),
             _ => return,
         };
         self.play_indices(indices, usize::try_from(index).ok());
@@ -492,45 +583,55 @@ impl Controller {
         match result {
             Ok(library) => {
                 self.liked = library.liked.iter().map(|s| s.video_id.clone()).collect();
-                self.content.liked_songs = self.tracks.add_songs(&library.liked);
+                self.content.liked.songs = self.tracks.add_songs(&library.liked);
                 let playlists = self.cards_model(&library.playlists);
                 self.set_app(|app| {
                     app.set_library_playlists(playlists);
                     app.set_library_state(LoadState::Ready);
                 });
                 self.refresh_liked();
-                self.apply_likes();
+                self.on_playlists((!library.playlists_missing).then_some(&library.playlists));
                 self.refresh_player();
             }
             Err(err) => {
                 tracing::warn!(%err, "could not load the library");
                 self.set_app(|app| app.set_library_state(LoadState::Failed));
+                self.on_playlists(None);
             }
         }
     }
 
     pub(super) fn refresh_liked(&mut self) {
-        let indices = self.content.liked_songs.clone();
-        let songs = self.tracks_model(&indices);
-        self.set_app(|app| app.set_liked_songs(songs));
+        let tracks = &self.tracks;
+        self.content.liked.arrange(|i| tracks.song(i));
+        let total = self.content.liked.songs.len();
+        let shown = self.content.liked.shown.clone();
+        let songs = self.tracks_model(&shown);
+        self.set_app(|app| {
+            app.set_liked_total(i32::try_from(total).unwrap_or(i32::MAX));
+            app.set_liked_songs(songs);
+        });
     }
 
     /// Keep the "Liked songs" list in step with a heart that was toggled.
     pub(super) fn set_in_liked_list(&mut self, index: usize, liked: bool) {
-        self.content.liked_songs.retain(|&i| i != index);
+        self.content.liked.songs.retain(|&i| i != index);
         if liked {
-            self.content.liked_songs.insert(0, index);
+            self.content.liked.songs.insert(0, index);
         }
         self.refresh_liked();
     }
 
     pub(super) fn clear_library(&mut self) {
         self.content.library_requested = false;
-        self.content.liked_songs.clear();
+        self.content.liked = Listing::default();
         self.content.pages.retain(|id, _| !id.starts_with("TV:"));
         self.set_app(|app| {
             app.set_library_playlists(ModelRc::new(VecModel::default()));
             app.set_liked_songs(ModelRc::new(VecModel::default()));
+            app.set_liked_total(0);
+            app.set_liked_filter("".into());
+            app.set_liked_sort(0);
             app.set_library_state(LoadState::Idle);
         });
     }
@@ -548,6 +649,16 @@ mod tests {
             thumbnail: None,
             kind,
         })
+    }
+
+    #[test]
+    fn only_playlists_and_mixes_can_be_filtered() {
+        for id in ["VLPLa", "TV:VLPLa", "TV:VLLM", "RD:RDAMVMx"] {
+            assert!(is_playlist(id), "{id}");
+        }
+        assert!(!is_playlist("MPREb_album"));
+        assert!(!is_playlist("UCartist"));
+        assert!(is_liked_list("TV:VLLM") && !is_liked_list("TV:VLPLa"));
     }
 
     #[test]

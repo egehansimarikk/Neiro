@@ -1,0 +1,116 @@
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, LinearProgressIndicator, Elevation, ScrollView, CheckBoxTile, CheckState } from "@material";
+import { PlaylistState, LoadState } from "../state.slint";
+
+// Material 3 dialog: tick the playlists a song belongs to, drawn over the whole window.
+export component PlaylistDialog inherits Rectangle {
+    background: MaterialPalette.scrim.with-alpha(0.55);
+    accessible-role: groupbox;
+    accessible-label: @tr("Add to playlists");
+
+    // Swallow clicks and scrolling aimed at the window behind; a click outside closes.
+    TouchArea {
+        scroll-event => { accept }
+        clicked => { PlaylistState.cancel(); }
+    }
+
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                PlaylistState.cancel();
+            }
+            accept
+        }
+
+        Elevation {
+            level: 3;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 440px;
+            height: card.min-height;
+            border_radius: MaterialStyleMetrics.border_radius_28;
+            background: MaterialPalette.surface_container_high;
+
+            TouchArea { }
+
+            card := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+
+                MaterialText {
+                    text: @tr("Add to playlists");
+                    style: MaterialTypography.headline_small;
+                    color: MaterialPalette.on_surface;
+                }
+
+                MaterialText {
+                    text: PlaylistState.track-title;
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    overflow: elide;
+                }
+
+                if PlaylistState.state == LoadState.loading: LinearProgressIndicator {
+                    indeterminate: true;
+                    accessible-label: @tr("Loading…");
+                }
+
+                if PlaylistState.state == LoadState.failed: MaterialText {
+                    text: @tr("Couldn't load your playlists.");
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.error;
+                    wrap: word-wrap;
+                }
+
+                if PlaylistState.state == LoadState.ready && PlaylistState.choices.length == 0: MaterialText {
+                    text: @tr("You have no playlists to add to.");
+                    style: MaterialTypography.body_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+
+                if PlaylistState.state == LoadState.ready && PlaylistState.choices.length > 0: ScrollView {
+                    height: min(PlaylistState.choices.length, 4) * 72px;
+                    content_height: PlaylistState.choices.length * 72px;
+
+                    for choice[i] in PlaylistState.choices: CheckBoxTile {
+                        y: i * 72px;
+                        width: parent.width;
+                        height: 72px;
+                        text: choice.title;
+                        supporting_text: choice.state == LoadState.loading ? @tr("Checking…")
+                            : choice.state == LoadState.failed ? @tr("Couldn't check this playlist")
+                            : "";
+                        enabled: choice.state == LoadState.ready;
+                        check_state: choice.checked ? CheckState.checked : CheckState.unchecked;
+                        checked_state_changed(state) => {
+                            PlaylistState.toggle(i, state == CheckState.checked);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 4px;
+
+                    TextButton {
+                        text: @tr("Cancel");
+                        clicked => { PlaylistState.cancel(); }
+                    }
+
+                    if PlaylistState.state == LoadState.failed: FilledButton {
+                        text: @tr("Try again");
+                        clicked => { PlaylistState.retry(); }
+                    }
+
+                    if PlaylistState.state != LoadState.failed: FilledButton {
+                        text: @tr("Save");
+                        enabled: PlaylistState.changed;
+                        clicked => { PlaylistState.save(); }
+                    }
+                }
+            }
+        }
+    }
+}

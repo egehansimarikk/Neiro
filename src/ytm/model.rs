@@ -79,6 +79,14 @@ pub struct Account {
     pub avatar: Option<String>,
 }
 
+/// The playlist id behind a library tile's id, if songs can be put into that playlist: mixes,
+/// albums and YouTube's automatic lists are not such.
+pub fn editable_playlist(card_id: &str) -> Option<&str> {
+    card_id
+        .strip_prefix("TV:VL")
+        .filter(|id| id.starts_with("PL"))
+}
+
 /// How to ask for the next part of a list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Continuation {
@@ -180,6 +188,20 @@ mod tests {
         );
         let still = "https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=a&rs=b";
         assert_eq!(sized_thumbnail(still, 96), still);
+    }
+
+    #[test]
+    fn only_real_playlists_can_be_edited() {
+        assert_eq!(editable_playlist("TV:VLPLmine"), Some("PLmine"));
+        for id in [
+            "TV:VLLM",
+            "TV:VLRDmix",
+            "TV:VLOLAK5uy_a",
+            "VLPLpublic",
+            "RD:PLx",
+        ] {
+            assert_eq!(editable_playlist(id), None, "{id}");
+        }
     }
 
     #[test]
