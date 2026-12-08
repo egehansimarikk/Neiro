@@ -14,8 +14,18 @@ use super::{
 };
 
 const SEPARATOR: &str = "•";
-/// Words YouTube Music puts first in a byline to name the item type (en, tr).
-const TYPE_WORDS: [&str; 6] = ["Song", "Video", "Şarkı", "Album", "Single", "EP"];
+/// Words YouTube Music puts first in a byline to name the item type (en, tr, de).
+const TYPE_WORDS: [&str; 7] = ["Song", "Video", "Şarkı", "Titel", "Album", "Single", "EP"];
+/// How a play or view count ends (en, tr, de).
+const COUNT_WORDS: [&str; 7] = [
+    "plays",
+    "views",
+    "audience",
+    "çalma",
+    "görüntüleme",
+    "Wiedergaben",
+    "Aufrufe",
+];
 
 // ── Small pieces ────────────────────────────────────────────────────────────
 
@@ -119,9 +129,7 @@ fn byline(runs: &[Value]) -> Byline {
             .into_iter()
             .find(|s| {
                 let year = s.len() == 4 && s.chars().all(|c| c.is_ascii_digit());
-                let count = ["plays", "views", "audience", "çalma", "görüntüleme"]
-                    .iter()
-                    .any(|w| s.ends_with(w));
+                let count = COUNT_WORDS.iter().any(|w| s.ends_with(w));
                 !TYPE_WORDS.contains(&s.as_str()) && !year && !count
             })
             .unwrap_or_default();

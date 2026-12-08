@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod linux;
 mod player;
+mod shutdown;
 mod storage;
 mod ui;
 mod ytm;

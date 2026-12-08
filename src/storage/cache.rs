@@ -6,6 +6,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -13,6 +14,7 @@ use redb::{Database, Durability, ReadableDatabase as _, ReadableTable as _, Tabl
 use sha2::{Digest as _, Sha256};
 
 use super::{Error, hex};
+use crate::shutdown;
 
 /// `<kind>/<sha-256 of the key>` → (bytes, last used in ms, stored in ms).
 const ENTRIES: TableDefinition<&str, (u64, u64, u64)> = TableDefinition::new("entries");
@@ -180,7 +182,8 @@ impl Cache {
     pub fn write(&self, kind: Kind, key: &str, bytes: &[u8]) -> Result<(), Error> {
         let size = bytes.len() as u64;
         let budget = (self.inner.budget)(kind);
-        if size > budget {
+        // While closing, an entry (and perhaps an eviction) is not worth waiting for.
+        if size > budget || shutdown::closing() {
             return Ok(());
         }
         let id = id(kind, key);
@@ -254,6 +257,23 @@ impl Cache {
             Err(err) => tracing::debug!(%err, "could not update the cache index"),
         }
         remove_file(&self.inner.root.join(&id));
+    }
+
+    /// [`Cache::flush`] on its own thread, given up on after `limit`: the index may be locked by
+    /// a write under way, and only the order of eviction is at stake.
+    pub fn flush_within(&self, limit: Duration) {
+        let cache = self.clone();
+        let flushing = thread::Builder::new()
+            .name("neiro-flush".into())
+            .spawn(move || cache.flush());
+        match flushing {
+            Ok(thread) => {
+                if !shutdown::join_within(thread, limit) {
+                    tracing::debug!("closing without saving the cache index");
+                }
+            }
+            Err(err) => tracing::debug!(%err, "could not save the cache index"),
+        }
     }
 
     /// Remember what was read this session and make the buffered writes durable. Call it before

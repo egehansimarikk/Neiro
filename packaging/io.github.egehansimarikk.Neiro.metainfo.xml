@@ -7,6 +7,7 @@
   <name>Neiro</name>
   <summary>Native YouTube Music client for the Linux desktop</summary>
   <summary xml:lang="tr">Linux masaüstü için yerel YouTube Music istemcisi</summary>
+  <summary xml:lang="de">Nativer YouTube-Music-Client für den Linux-Desktop</summary>
 
   <developer id="io.github.egehansimarikk">
     <name>Egehan Şımarık</name>
@@ -48,6 +49,20 @@
   </screenshots>
 
   <releases>
+    <release version="0.1.4" date="2026-12-08">
+      <description>
+        <ul>
+          <li>The Now Playing view can show the queue ("Up next") beside the lyrics</li>
+          <li xml:lang="tr">Şimdi çalıyor görünümü, şarkı sözlerinin yanında sırayı da gösterebilir</li>
+          <li>The Now Playing view slides open and closed</li>
+          <li xml:lang="tr">Şimdi çalıyor görünümü kayarak açılıp kapanır</li>
+          <li>A spinning ring around the play button shows that a song is loading</li>
+          <li xml:lang="tr">Şarkı yüklenirken oynat düğmesinin çevresinde dönen bir halka görünür</li>
+          <li>A simpler player bar that fits narrow windows better</li>
+          <li xml:lang="tr">Dar pencerelere daha iyi sığan, daha sade bir oynatıcı çubuğu</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-07">
       <description>
         <p>

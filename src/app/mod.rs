@@ -43,6 +43,7 @@ use crate::{
         tray::{self, Tray},
         update::Outcome,
     },
+    shutdown,
     storage::{AppPaths, Cache, Store, Writer},
     ui::{
         AppState, AppWindow, AuthState, BrowserState, EqState, LoadState, NoticeKind, Page,
@@ -75,10 +76,13 @@ pub use self::update::Trigger;
 
 /// UI refresh rate for position, events and answers from the network.
 const TICK: Duration = Duration::from_millis(100);
+/// How long closing waits for the cache index, and for blocking work on the I/O runtime.
+const CACHE_FLUSH_LIMIT: Duration = Duration::from_millis(150);
+const RUNTIME_GRACE: Duration = Duration::from_millis(150);
 /// How long an error message stays on screen.
 const NOTICE_TIME: Duration = Duration::from_secs(6);
-/// Settings → Language: 0 = system, 1 = English, 2 = Türkçe.
-const LANGUAGES: [&str; 2] = ["en", "tr"];
+/// The languages Neiro speaks, in the order of Settings → Language (whose index 0 = system).
+const LANGUAGES: [&str; 3] = ["en", "tr", "de"];
 
 /// Wayland `app_id` / X11 WM_CLASS; matches `io.github.egehansimarikk.Neiro.desktop`.
 const APP_ID: &str = "io.github.egehansimarikk.Neiro";
@@ -289,7 +293,7 @@ pub fn run(
                 return KeepWindowShown;
             };
             if !controller.closes_to_tray() {
-                desktop::quit();
+                controller.quit();
             }
             HideWindow
         });
@@ -314,6 +318,9 @@ pub fn run(
     }
     // Not `window.run()`: hiding into the tray must not end the loop.
     slint::run_event_loop_until_quit().context("the UI event loop failed")?;
+    let closing = Instant::now();
+    // Also reached without `Controller::quit` (the compositor went away).
+    shutdown::begin();
     if let Err(err) = window.hide() {
         tracing::debug!(%err, "could not hide the window");
     }
@@ -327,8 +334,10 @@ pub fn run(
     drop(ticker);
     drop(window);
     drop(controller);
-    // Do not wait for a download or a file dialog still in progress.
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    // Requests, downloads and prefetches are dropped where they await. Blocking work (a DNS
+    // lookup, a file being written) gets a moment; every file of ours is replaced atomically.
+    runtime.shutdown_timeout(RUNTIME_GRACE);
+    tracing::debug!(elapsed = ?closing.elapsed(), "closed");
     Ok(restart)
 }
 
@@ -532,11 +541,11 @@ impl Controller {
     /// Write what has not been written yet, before the process ends.
     fn shutdown(&mut self) {
         self.save_settings();
-        // Joins the storage thread.
+        // Waits for the storage thread, but not for ever.
         self.writer = None;
         self.update.close();
         if let Some(cache) = &self.cache {
-            cache.flush();
+            cache.flush_within(CACHE_FLUSH_LIMIT);
         }
     }
 
@@ -581,11 +590,13 @@ fn language_code(index: i32) -> &'static str {
     match index {
         1 => "en",
         2 => "tr",
+        3 => "de",
         _ => system_language(),
     }
 }
 
-/// Select the UI language. `index`: 0 = follow the system locale, 1 = English, 2 = Türkçe.
+/// Select the UI language. `index`: 0 = follow the system locale, 1 = English, 2 = Türkçe,
+/// 3 = Deutsch.
 fn apply_language(index: i32) {
     let code = language_code(index);
     if let Err(err) = slint::select_bundled_translation(code) {
@@ -603,7 +614,11 @@ fn system_locale() -> String {
 }
 
 fn system_language() -> &'static str {
-    let locale = system_locale();
+    language_of(&system_locale())
+}
+
+/// "de_AT.UTF-8" → "de"; English for a language Neiro does not speak.
+fn language_of(locale: &str) -> &'static str {
     LANGUAGES
         .iter()
         .copied()
@@ -826,7 +841,9 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::country;
+    use std::{collections::BTreeSet, fs, path::Path};
+
+    use super::{LANGUAGES, country, language_code, language_of};
 
     #[test]
     fn reads_the_country_from_the_locale() {
@@ -834,5 +851,69 @@ mod tests {
         assert_eq!(country("en_GB"), Some("GB"));
         assert_eq!(country("C"), None);
         assert_eq!(country("en_x"), None);
+    }
+
+    #[test]
+    fn picks_the_language() {
+        assert_eq!(language_of("de_AT.UTF-8"), "de");
+        assert_eq!(language_of("tr_TR.UTF-8"), "tr");
+        assert_eq!(language_of("fr_FR.UTF-8"), "en");
+        for (index, code) in (1..).zip(LANGUAGES) {
+            assert_eq!(language_code(index), code);
+        }
+    }
+
+    /// The string literal at the start of `text`, and what follows it.
+    fn literal(text: &str) -> Option<(&str, &str)> {
+        let body = text.trim_start().strip_prefix('"')?;
+        let mut escaped = false;
+        let end = body.find(|c| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        })?;
+        Some((&body[..end], &body[end + 1..]))
+    }
+
+    /// Every `@tr` message below `dir`, except in the vendored library.
+    fn messages(dir: &Path, found: &mut BTreeSet<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && !path.ends_with("vendor") {
+                messages(&path, found);
+            } else if path.extension().is_some_and(|e| e == "slint") {
+                let source = fs::read_to_string(&path).unwrap();
+                for call in source.split("@tr(").skip(1) {
+                    if let Some((message, _)) = literal(call) {
+                        found.insert(message.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_catalogue_translates_every_message() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut used = BTreeSet::new();
+        messages(&root.join("ui"), &mut used);
+        // English is the source language.
+        for code in LANGUAGES.into_iter().filter(|&code| code != "en") {
+            let path = root.join(format!("translations/{code}/LC_MESSAGES/neiro.po"));
+            let catalogue = fs::read_to_string(path).unwrap();
+            let translated: BTreeSet<String> = catalogue
+                .lines()
+                .filter_map(|line| literal(line.strip_prefix("msgid ")?))
+                .filter(|(message, _)| !message.is_empty())
+                .map(|(message, _)| message.to_owned())
+                .collect();
+            assert_eq!(translated, used, "{code}");
+            // Only the header may be empty.
+            let empty = catalogue
+                .lines()
+                .filter(|line| line.starts_with("msgstr") && line.ends_with(" \"\""))
+                .count();
+            assert_eq!(empty, 1, "{code}");
+        }
     }
 }

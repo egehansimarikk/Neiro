@@ -29,7 +29,7 @@ pub(super) struct Settings {
     pub repeat: RepeatMode,
     pub eq: EqSettings,
     pub profiles: Vec<Profile>,
-    /// 0 = system, 1 = English, 2 = Türkçe.
+    /// 0 = system, 1 = English, 2 = Türkçe, 3 = Deutsch.
     pub language: i32,
     /// 0 = system, 1 = light, 2 = dark.
     pub theme_mode: i32,
@@ -77,7 +77,7 @@ impl Settings {
         };
         self.volume = unit(self.volume, 1.0, 0.7);
         self.crossfade = unit(self.crossfade, MAX_CROSSFADE_SECS, 0.0);
-        self.language = self.language.clamp(0, 2);
+        self.language = self.language.clamp(0, 3);
         self.theme_mode = self.theme_mode.clamp(0, 2);
         self.eq.sanitize();
         self.profiles.truncate(MAX_PROFILES);
@@ -172,7 +172,7 @@ mod tests {
         .unwrap();
         settings.sanitize();
         assert_eq!(settings.volume, 1.0);
-        assert_eq!(settings.language, 2);
+        assert_eq!(settings.language, 3);
         assert_eq!(settings.eq.preset, Some(Preset::BassBoost));
         assert!(settings.rail_expanded && settings.eq.enabled);
         // Settings from before the tray: the visualizer is on, the tray stays out of the way.

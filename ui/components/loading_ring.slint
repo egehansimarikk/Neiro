@@ -1,0 +1,33 @@
+import { MaterialPalette, MaterialAnimations } from "@material";
+
+// A thin spinning arc around a round button; place it as the button's child. It takes no input.
+// Create it only while loading (`if`): `animation-tick()` redraws for as long as it is drawn.
+export component LoadingRing inherits Rectangle {
+    in property <length> button-size;
+
+    x: -4px;
+    y: -4px;
+    width: root.button-size + 8px;
+    height: root.button-size + 8px;
+
+    accessible-role: progress-indicator;
+    accessible-label: @tr("Loading…");
+
+    // Slint does not rotate a component's root element, hence the child.
+    Path {
+        width: 100%;
+        height: 100%;
+        // Three quarters of a circle.
+        viewbox-width: 100;
+        viewbox-height: 100;
+        commands: "M 50 2 A 48 48 0 1 1 2 50";
+        fill: transparent;
+        stroke: MaterialPalette.primary;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-rotation: mod(animation-tick(), 2 * MaterialAnimations.emphasized_duration)
+            / (2 * MaterialAnimations.emphasized_duration) * 360deg;
+    }
+}

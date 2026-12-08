@@ -1,6 +1,7 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, Icon, Elevation, HorizontalDivider } from "@material";
 import { AppState, PlayerState, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
+import { LoadingRing } from "loading_ring.slint";
 import { WaveformSeek } from "waveform_seek.slint";
 import { LevelSlider } from "eq_slider.slint";
 import { TipIconButton, TipFilledIconButton, TooltipArea } from "tooltip.slint";
@@ -67,53 +68,11 @@ component DeviceMenu inherits PopupWindow {
     }
 }
 
-// Small "48 kHz · AAC 128 kbps" chip.
-// Use `TelemetryChip`, not this: a Text's preferred width is measured once and not re-measured when
-// its text changes later (Slint 1.19), so the chip is recreated for every new text (see below).
-component TelemetryPill inherits Rectangle {
-    in property <string> label;
-
-    height: 24px;
-    width: layout.preferred-width;
-    border-radius: 12px;
-    background: MaterialPalette.surface_container_highest;
-    accessible-role: text;
-    accessible-label: root.label;
-
-    layout := HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 6px;
-
-        MaterialText {
-            text: root.label;
-            style: MaterialTypography.label_small;
-            color: MaterialPalette.on_surface_variant;
-            vertical-alignment: center;
-        }
-
-    }
-}
-
-export component TelemetryChip {
-    in property <string> text: PlayerState.loading ? @tr("Loading…")
-        : PlayerState.sample-rate-text + " · " + PlayerState.codec-text;
-
-    // A one-element model of the text: when it changes, the repeater builds a fresh pill that
-    // measures the new text.
-    width: pill-width;
-    height: 24px;
-    property <length> pill-width;
-
-    for t in [root.text]: pill := TelemetryPill {
-        x: 0;
-        label: t;
-        init => { root.pill-width = self.width; }
-    }
-}
-
 // Persistent bottom player: track info, transport + waveform seek, volume / device / panels.
 export component PlayerBar inherits Rectangle {
+    // Eight controls: seven 40px icon buttons and the volume slider.
+    property <length> side-width: 7 * 40px + 88px;
+
     height: 96px;
     background: MaterialPalette.surface_container;
 
@@ -137,11 +96,12 @@ export component PlayerBar inherits Rectangle {
         spacing: 16px;
 
         // The two sides are sized alike, which puts the centre column in the middle of the bar.
+        // In a narrow window only the left side gives way (its texts are elided).
         // ── Left: current track ──────────────────────────────────────────────
         HorizontalLayout {
-            min-width: 308px;
-            preferred-width: 308px;
-            max-width: 360px;
+            min-width: 240px;
+            preferred-width: root.side-width;
+            max-width: root.side-width;
             horizontal-stretch: 1;
             spacing: 12px;
 
@@ -186,17 +146,20 @@ export component PlayerBar inherits Rectangle {
                 alignment: center;
                 spacing: 2px;
                 horizontal-stretch: 1;
+                min-width: 0px;
 
                 MaterialText {
                     text: PlayerState.has-track ? PlayerState.current.title : @tr("Nothing playing");
                     style: MaterialTypography.title_medium;
                     color: MaterialPalette.on_surface;
+                    overflow: elide;
                 }
 
                 MaterialText {
                     text: PlayerState.current.artist;
                     style: MaterialTypography.body_medium;
                     color: MaterialPalette.on_surface_variant;
+                    overflow: elide;
                 }
             }
 
@@ -214,6 +177,8 @@ export component PlayerBar inherits Rectangle {
         // ── Centre: transport + waveform ─────────────────────────────────────
         VerticalLayout {
             horizontal-stretch: 2;
+            min-width: 260px;
+            preferred-width: 260px;
             alignment: center;
             spacing: 2px;
 
@@ -248,6 +213,8 @@ export component PlayerBar inherits Rectangle {
                     tooltip: PlayerState.playing ? @tr("Pause") : @tr("Play");
                     enabled: PlayerState.has-track;
                     clicked => { PlayerState.toggle-play(); }
+
+                    if PlayerState.loading: LoadingRing { button-size: 48px; }
                 }
 
                 VerticalLayout {
@@ -303,96 +270,84 @@ export component PlayerBar inherits Rectangle {
             }
         }
 
-        // ── Right: telemetry, volume, device, panels ─────────────────────────
-        VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            min-width: 308px;
-            preferred-width: 308px;
-            max-width: 360px;
-            horizontal-stretch: 1;
+        // ── Right: volume, device, panels, other views ───────────────────────
+        HorizontalLayout {
+            min-width: root.side-width;
+            preferred-width: root.side-width;
+            max-width: root.side-width;
+            horizontal-stretch: 0;
+            alignment: end;
 
-            HorizontalLayout {
-                alignment: end;
-                spacing: 2px;
-
-                VerticalLayout {
-                    alignment: center;
-                    TipIconButton {
-                        icon: PlayerState.muted || PlayerState.volume <= 0 ? AppIcons.volume-off : AppIcons.volume-up;
-                        tooltip: PlayerState.muted ? @tr("Unmute") : @tr("Mute");
-                        clicked => { PlayerState.toggle-mute(); }
-                    }
+            VerticalLayout {
+                alignment: center;
+                TipIconButton {
+                    icon: PlayerState.muted || PlayerState.volume <= 0 ? AppIcons.volume-off : AppIcons.volume-up;
+                    tooltip: PlayerState.muted ? @tr("Unmute") : @tr("Mute");
+                    clicked => { PlayerState.toggle-mute(); }
                 }
+            }
 
-                LevelSlider {
-                    width: 96px;
-                    y: (parent.height - self.height) / 2;
-                    label: @tr("Volume");
-                    value: PlayerState.muted ? 0 : PlayerState.volume;
-                    edited(v) => { PlayerState.set-volume(v); }
-                }
+            LevelSlider {
+                width: 88px;
+                y: (parent.height - self.height) / 2;
+                label: @tr("Volume");
+                value: PlayerState.muted ? 0 : PlayerState.volume;
+                edited(v) => { PlayerState.set-volume(v); }
+            }
 
-                VerticalLayout {
-                    alignment: center;
-                    device-button := TipIconButton {
-                        icon: AppIcons.speaker;
-                        tooltip: @tr("Output device");
-                        clicked => {
-                            PlayerState.refresh-devices();
-                            device-menu.show();
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    TipIconButton {
-                        icon: AppIcons.lyrics;
-                        checked: AppState.side-open && AppState.side-tab == 1;
-                        tooltip: @tr("Lyrics");
-                        clicked => { root.open-tab(1); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    TipIconButton {
-                        icon: AppIcons.queue;
-                        checked: AppState.side-open && AppState.side-tab == 2;
-                        tooltip: @tr("Queue");
-                        clicked => { root.open-tab(2); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    TipIconButton {
-                        icon: AppIcons.graphic-eq;
-                        checked: AppState.side-open && AppState.side-tab == 3;
-                        tooltip: @tr("Equalizer");
-                        clicked => { root.open-tab(3); }
+            VerticalLayout {
+                alignment: center;
+                device-button := TipIconButton {
+                    icon: AppIcons.speaker;
+                    tooltip: @tr("Output device");
+                    clicked => {
+                        PlayerState.refresh-devices();
+                        device-menu.show();
                     }
                 }
             }
 
-            HorizontalLayout {
-                alignment: end;
-                spacing: 2px;
-
-                VerticalLayout {
-                    alignment: center;
-                    TelemetryChip {
-                        visible: PlayerState.has-track;
-                    }
+            VerticalLayout {
+                alignment: center;
+                TipIconButton {
+                    icon: AppIcons.lyrics;
+                    checked: AppState.side-open && AppState.side-tab == 1;
+                    tooltip: @tr("Lyrics");
+                    clicked => { root.open-tab(1); }
                 }
+            }
 
+            VerticalLayout {
+                alignment: center;
+                TipIconButton {
+                    icon: AppIcons.queue;
+                    checked: AppState.side-open && AppState.side-tab == 2;
+                    tooltip: @tr("Queue");
+                    clicked => { root.open-tab(2); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                TipIconButton {
+                    icon: AppIcons.graphic-eq;
+                    checked: AppState.side-open && AppState.side-tab == 3;
+                    tooltip: @tr("Equalizer");
+                    clicked => { root.open-tab(3); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
                 TipIconButton {
                     icon: AppIcons.mini-player;
                     tooltip: @tr("Mini player");
                     clicked => { AppState.set-mini(true); }
                 }
+            }
 
+            VerticalLayout {
+                alignment: center;
                 TipIconButton {
                     icon: AppIcons.fullscreen;
                     tooltip: @tr("Now playing");

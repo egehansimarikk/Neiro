@@ -1,9 +1,9 @@
-import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton, OutlineButton, TextField } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, Switch, StateLayerArea, Icon, TextButton, TonalButton, OutlineButton, TextField, PopupMenu } from "@material";
 import { AppState, PlayerState, AuthState, BrowserState, BrowserStatus, UpdateState, UpdateCheck, AppIcons } from "../state.slint";
 import { SectionHeader } from "../components/shelf.slint";
 import { LevelSlider } from "../components/eq_slider.slint";
 import { EqPanel } from "../components/eq_panel.slint";
-import { TelemetryChip } from "../components/player_bar.slint";
+import { TelemetryChip } from "../components/telemetry_chip.slint";
 
 component SettingsCard inherits Rectangle {
     border-radius: 20px;
@@ -22,6 +22,8 @@ component SettingRow {
     in property <image> icon;
     in property <string> title;
     in property <string> subtitle;
+    // For a title longer than a narrow page: wrapped between words instead of cut off.
+    in property <bool> long-title;
 
     min-height: 56px;
 
@@ -38,11 +40,14 @@ component SettingRow {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
+            // Wide enough for a long word.
+            min-width: root.long-title ? 140px : 0px;
 
             MaterialText {
                 text: root.title;
                 style: MaterialTypography.title_medium;
                 color: MaterialPalette.on_surface;
+                wrap: root.long-title ? word-wrap : no-wrap;
             }
 
             if root.subtitle != "": MaterialText {
@@ -54,6 +59,38 @@ component SettingRow {
         }
 
         @children
+    }
+}
+
+// The language chooser. A menu: the names side by side do not fit a narrow page.
+component LanguageMenu {
+    // In the order of `AppState.language`.
+    property <[string]> names: [@tr("System"), "English", "Türkçe", "Deutsch"];
+
+    HorizontalLayout {
+        // Rebuilt for every label: a text's preferred width is not measured again.
+        for label in [root.names[AppState.language]]: OutlineButton {
+            icon: AppIcons.expand-more;
+            text: label;
+            clicked => { menu.show(); }
+        }
+    }
+
+    menu := PopupMenu {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 200px;
+        items: [
+            { text: root.names[0], trailing_text: AppState.language == 0 ? "✓" : "", enabled: true },
+            { text: root.names[1], trailing_text: AppState.language == 1 ? "✓" : "", enabled: true },
+            { text: root.names[2], trailing_text: AppState.language == 2 ? "✓" : "", enabled: true },
+            { text: root.names[3], trailing_text: AppState.language == 3 ? "✓" : "", enabled: true },
+        ];
+        activated(index) => {
+            menu.close();
+            AppState.language = index;
+            AppState.language-changed(index);
+        }
     }
 }
 
@@ -217,11 +254,7 @@ export component AudioSettingsView {
 
                     VerticalLayout {
                         alignment: center;
-                        SegmentedButton {
-                            items: [{ text: @tr("System") }, { text: "English" }, { text: "Türkçe" }];
-                            current_index <=> AppState.language;
-                            index_changed(i) => { AppState.language-changed(i); }
-                        }
+                        LanguageMenu { }
                     }
                 }
             }
@@ -236,6 +269,7 @@ export component AudioSettingsView {
                 SettingRow {
                     icon: AppIcons.playlist-add;
                     title: @tr("Connect Browser Session (for editing playlists)");
+                    long-title: true;
                     subtitle: !AuthState.signed-in ? @tr("Sign in first")
                         : BrowserState.status == BrowserStatus.expired ? @tr("The session has expired. Connect it again.")
                         : BrowserState.status == BrowserStatus.missing ? @tr("Needed to create playlists and to add songs to them")

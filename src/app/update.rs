@@ -359,8 +359,6 @@ impl Controller {
 
     pub(super) fn restart_to_update(&mut self) {
         self.update.restart = true;
-        if let Err(err) = slint::quit_event_loop() {
-            tracing::warn!(%err, "could not quit to restart");
-        }
+        self.quit();
     }
 }

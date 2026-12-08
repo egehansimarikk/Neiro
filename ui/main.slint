@@ -130,7 +130,8 @@ export component AppWindow inherits MaterialWindow {
                 y: 0;
                 width: max(parent.width, 960px);
                 height: max(parent.height, 620px);
-                visible: !AppState.mini && !AppState.now-playing-open;
+                // Until the Now Playing view has slid all the way over it.
+                visible: !AppState.mini && playing-view.anim-progress < 0.999;
 
                 HorizontalLayout {
                     vertical-stretch: 1;
@@ -171,12 +172,21 @@ export component AppWindow inherits MaterialWindow {
                     SideDrawer { }
                 }
 
-                PlayerBar { }
+                bar := PlayerBar { }
             }
 
-            if AppState.now-playing-open && !AppState.mini: NowPlayingView {
-                width: 100%;
-                height: 100%;
+            // Always built, so that closing can be animated: it slides up from the player bar
+            // and back down. Sized like the window behind it, also in the mini player.
+            playing-view := NowPlayingView {
+                property <float> anim-progress: AppState.now-playing-open ? 1 : 0;
+                animate anim-progress { duration: 250ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+
+                x: 0;
+                y: (1 - self.anim-progress) * bar.y;
+                width: max(parent.width, 960px);
+                height: max(parent.height, 620px);
+                opacity: self.anim-progress;
+                visible: !AppState.mini && self.anim-progress > 0.001;
             }
 
             if AppState.mini: MiniPlayer {

@@ -118,7 +118,7 @@ impl Controller {
                 self.player.muted = false;
                 self.apply_volume();
             }
-            Command::Quit => super::desktop::quit(),
+            Command::Quit => self.quit(),
         }
     }
 

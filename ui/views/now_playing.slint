@@ -1,6 +1,8 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, CircularProgressIndicator } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, CircularProgressIndicator, ScrollView, SegmentedButton } from "@material";
 import { AppState, PlayerState, AppIcons, LyricsState, NoticeKind } from "../state.slint";
 import { Cover } from "../components/cover.slint";
+import { LoadingRing } from "../components/loading_ring.slint";
+import { TrackRow } from "../components/track_row.slint";
 import { Notice } from "../components/notice.slint";
 import { Spectrum } from "../components/spectrum.slint";
 import { WaveformSeek } from "../components/waveform_seek.slint";
@@ -131,9 +133,76 @@ component KaraokeLyrics {
     }
 }
 
-// Artwork, controls and lyrics over a blurred, dimmed copy of the artwork. Fills the window.
+// The play queue, scrolled to the playing song. Only the rows near the screen are built.
+component UpNext {
+    in property <bool> shown;
+
+    property <int> current: PlayerState.queue-index;
+    property <length> pitch: 60px;
+    property <length> overscan: 240px;
+
+    function reveal-current() {
+        if root.shown && root.current >= 0 {
+            scroll.content_y = -clamp(root.current * root.pitch - (scroll.visible_height - root.pitch) / 2,
+                0px, max(0px, PlayerState.queue.length * root.pitch - scroll.visible_height));
+        }
+    }
+
+    changed shown => { root.reveal-current(); }
+    changed current => { root.reveal-current(); }
+    changed height => { root.reveal-current(); }
+
+    scroll := ScrollView {
+        width: 100%;
+        height: 100%;
+        content_height: PlayerState.queue.length * root.pitch;
+
+        for track[i] in PlayerState.queue: Rectangle {
+            y: i * root.pitch;
+            width: parent.width;
+            height: 56px;
+
+            if (i + 1) * root.pitch > -scroll.content_y - root.overscan && i * root.pitch < -scroll.content_y + scroll.visible_height + root.overscan: TrackRow {
+                width: 100%;
+                compact: true;
+                show-album: false;
+                track: track;
+                is-current: i == root.current;
+                playing: PlayerState.playing;
+                clicked => { PlayerState.play-queue-index(i); }
+                like-clicked => { AppState.toggle-like(track.id); }
+            }
+        }
+    }
+
+    if PlayerState.queue.length == 0: MaterialText {
+        width: 100%;
+        height: 100%;
+        text: @tr("Nothing playing");
+        style: MaterialTypography.title_large;
+        color: MaterialPalette.on_surface_variant;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Artwork, controls, and lyrics or the queue over a blurred, dimmed copy of the artwork. Fills
+// the window.
 export component NowPlayingView inherits Rectangle {
     property <length> cover-side: max(160px, min(root.width * 0.36, root.height - 380px));
+    // The right-hand side: 0 lyrics, 1 up next. A song without lyrics shows the queue.
+    property <int> tab: 0;
+    property <bool> open: AppState.now-playing-open;
+    property <bool> no-lyrics: PlayerState.lyrics-state == LyricsState.none;
+
+    function skip-empty-lyrics() {
+        if root.no-lyrics {
+            root.tab = 1;
+        }
+    }
+
+    changed open => { root.skip-empty-lyrics(); }
+    changed no-lyrics => { root.skip-empty-lyrics(); }
 
     background: MaterialPalette.surface;
     clip: true;
@@ -293,6 +362,9 @@ export component NowPlayingView inherits Rectangle {
                         tooltip: PlayerState.playing ? @tr("Pause") : @tr("Play");
                         enabled: PlayerState.has-track;
                         clicked => { PlayerState.toggle-play(); }
+
+                        // Not while the view is closed (it stays built).
+                        if PlayerState.loading && root.open: LoadingRing { button-size: 56px; }
                     }
 
                     VerticalLayout {
@@ -317,9 +389,41 @@ export component NowPlayingView inherits Rectangle {
                 }
             }
 
-            KaraokeLyrics {
+            VerticalLayout {
                 horizontal-stretch: 1;
                 min-width: 0px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    SegmentedButton {
+                        items: [
+                            { text: @tr("Lyrics") },
+                            { text: @tr("Up next") },
+                        ];
+                        current_index <=> root.tab;
+                    }
+                }
+
+                // Both stay built, so each keeps its scroll position.
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    KaraokeLyrics {
+                        width: 100%;
+                        height: 100%;
+                        visible: root.tab == 0;
+                    }
+
+                    UpNext {
+                        width: 100%;
+                        height: 100%;
+                        visible: root.tab == 1;
+                        shown: root.open && root.tab == 1;
+                    }
+                }
             }
         }
     }

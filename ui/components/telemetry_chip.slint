@@ -1,0 +1,47 @@
+import { MaterialPalette, MaterialTypography, MaterialText } from "@material";
+import { PlayerState } from "../state.slint";
+
+// Small "48 kHz · AAC 128 kbps" chip.
+// Use `TelemetryChip`, not this: a Text's preferred width is measured once and not re-measured when
+// its text changes later (Slint 1.19), so the chip is recreated for every new text (see below).
+component TelemetryPill inherits Rectangle {
+    in property <string> label;
+
+    height: 24px;
+    width: layout.preferred-width;
+    border-radius: 12px;
+    background: MaterialPalette.surface_container_highest;
+    accessible-role: text;
+    accessible-label: root.label;
+
+    layout := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        MaterialText {
+            text: root.label;
+            style: MaterialTypography.label_small;
+            color: MaterialPalette.on_surface_variant;
+            vertical-alignment: center;
+        }
+
+    }
+}
+
+export component TelemetryChip {
+    in property <string> text: PlayerState.loading ? @tr("Loading…")
+        : PlayerState.sample-rate-text + " · " + PlayerState.codec-text;
+
+    // A one-element model of the text: when it changes, the repeater builds a fresh pill that
+    // measures the new text.
+    width: pill-width;
+    height: 24px;
+    property <length> pill-width;
+
+    for t in [root.text]: pill := TelemetryPill {
+        x: 0;
+        label: t;
+        init => { root.pill-width = self.width; }
+    }
+}

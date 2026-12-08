@@ -8,10 +8,13 @@ use redb::{Database, ReadableDatabase as _, ReadableTable as _, TableDefinition}
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::Error;
+use crate::shutdown;
 
 const VALUES: TableDefinition<&str, &[u8]> = TableDefinition::new("values");
 /// Changes arriving this close together (a dragged slider) are written once.
 const COALESCE: Duration = Duration::from_millis(250);
+/// How long closing waits for the last write. A commit that is cut off leaves the previous value.
+const LAST_WRITE_LIMIT: Duration = Duration::from_millis(500);
 
 pub struct Store {
     db: Database,
@@ -47,7 +50,8 @@ impl Store {
     }
 }
 
-/// Writes the newest value it was given to one key. Dropping it writes what is pending.
+/// Writes the newest value it was given to one key. Dropping it writes what is pending, unless the
+/// disk takes longer than `LAST_WRITE_LIMIT`.
 pub struct Writer<T> {
     tx: Option<Sender<T>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -89,9 +93,9 @@ impl<T> Drop for Writer<T> {
     fn drop(&mut self) {
         self.tx = None;
         if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
+            && !shutdown::join_within(thread, LAST_WRITE_LIMIT)
         {
-            tracing::warn!("the storage thread panicked");
+            tracing::warn!("closing without waiting for the last settings write");
         }
     }
 }

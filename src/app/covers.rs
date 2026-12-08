@@ -12,6 +12,7 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tokio::{runtime::Handle, sync::Semaphore};
 
 use crate::{
+    shutdown,
     storage::{Cache, CacheKind},
     ui::artwork::Artwork,
 };
@@ -83,7 +84,7 @@ async fn fetch(http: reqwest::Client, disk: Option<Cache>, url: String) -> Optio
         return None;
     }
     let bytes = response.bytes().await.ok()?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_BYTES || shutdown::closing() {
         return None;
     }
     tokio::task::spawn_blocking(move || {

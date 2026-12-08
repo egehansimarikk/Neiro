@@ -85,13 +85,22 @@ fn menu(window: &AppWindow) -> Menu {
     }
 }
 
-pub(super) fn quit() {
-    if let Err(err) = slint::quit_event_loop() {
-        tracing::warn!(%err, "could not quit");
-    }
-}
-
 impl Controller {
+    /// Leave: off the screen and silent at once, then clean up behind the closed window.
+    pub(super) fn quit(&self) {
+        crate::shutdown::begin();
+        // The output fades out within a few milliseconds.
+        self.player.engine.set_paused(true);
+        if let Some(window) = self.window()
+            && let Err(err) = window.hide()
+        {
+            tracing::debug!(%err, "could not hide the window");
+        }
+        if let Err(err) = slint::quit_event_loop() {
+            tracing::warn!(%err, "could not quit");
+        }
+    }
+
     /// Keep the tray in step with the settings and the player. Cheap when nothing changed.
     pub(super) fn sync_desktop(&mut self) {
         let Some(window) = self.window() else { return };
@@ -127,7 +136,7 @@ impl Controller {
             Event::PlayPause => self.toggle_play(),
             Event::Next => self.next(),
             Event::Previous => self.previous(),
-            Event::Quit => quit(),
+            Event::Quit => self.quit(),
             Event::Available(available) => {
                 self.desktop.available = available;
                 self.desktop.missing = !available;

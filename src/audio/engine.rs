@@ -14,6 +14,8 @@ use std::{
 use crossbeam::channel::{self, Receiver, RecvTimeoutError, Sender};
 use rtrb::Producer;
 
+use crate::shutdown;
+
 pub use super::output::DeviceInfo;
 use super::{
     Error, Source,
@@ -32,6 +34,8 @@ const PRELOAD_SECS: f64 = 20.0;
 const TICK: Duration = Duration::from_millis(5);
 /// Retry opening the output this often after a failure.
 const OUTPUT_RETRY: Duration = Duration::from_secs(2);
+/// How long closing waits for the mixer thread to stop.
+const STOP_LIMIT: Duration = Duration::from_millis(100);
 pub const MAX_CROSSFADE_SECS: f32 = 12.0;
 
 /// What the decoder found out about a track.
@@ -233,10 +237,12 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.tx.send(Command::Shutdown);
+        // Nothing is drained: the mixer drops the stream where it is. It may be stuck opening a
+        // device, which is not worth waiting for.
         if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
+            && !shutdown::join_within(thread, STOP_LIMIT)
         {
-            tracing::warn!("audio mixer thread panicked");
+            tracing::warn!("closing without waiting for the audio mixer");
         }
     }
 }
@@ -504,6 +510,9 @@ impl Mixer {
     }
 
     fn check_output(&mut self) {
+        if shutdown::closing() {
+            return;
+        }
         let failed = self.shared.stream_failed.load(Ordering::Relaxed);
         if failed && self.output.is_some() {
             tracing::warn!("audio output stream failed; reopening");
@@ -546,7 +555,7 @@ impl Mixer {
 
     fn preload(&mut self) {
         let Some(cur) = &self.current else { return };
-        if self.next.is_some() || self.next_request.is_none() {
+        if self.next.is_some() || self.next_request.is_none() || shutdown::closing() {
             return;
         }
         let lead = (PRELOAD_SECS + f64::from(self.crossfade_secs)) * f64::from(self.rate);

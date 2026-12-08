@@ -287,7 +287,6 @@ impl Controller {
             },
         );
         p.set_codec_text(codec.into());
-        p.set_loading(info.is_none() && self.player.playing);
         p.set_output_text(
             self.player
                 .output
@@ -309,6 +308,8 @@ impl Controller {
         let p = window.global::<PlayerState>();
         let position = self.player.position;
         p.set_playing(self.player.playing);
+        // Here, not with the telemetry: pausing and resuming must change it too.
+        p.set_loading(self.player.playing && self.current_info().is_none());
         p.set_position(position as f32);
         p.set_position_text(ui::format_time(position).into());
         let lyric = self

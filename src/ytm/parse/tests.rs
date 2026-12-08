@@ -351,3 +351,17 @@ fn reads_the_account_from_either_menu() {
     assert_eq!((chosen.name.as_str(), chosen.avatar), ("Chosen", None));
     assert!(super::account(&json!({})).is_none());
 }
+
+#[test]
+fn skips_german_labels_when_looking_for_the_artist() {
+    let runs = [
+        json!({"text": "Titel"}),
+        dot(),
+        json!({"text": "12.000 Wiedergaben"}),
+        dot(),
+        json!({"text": "Die Beispielband"}),
+        dot(),
+        json!({"text": "3:05"}),
+    ];
+    assert_eq!(byline(&runs).artists, "Die Beispielband");
+}

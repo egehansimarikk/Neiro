@@ -2,14 +2,17 @@
 Type=Application
 Name=Neiro
 GenericName=Music Player
+GenericName[de]=Musikplayer
 GenericName[tr]=Müzik Çalar
 Comment=YouTube Music client for the Linux desktop
+Comment[de]=YouTube-Music-Client für den Linux-Desktop
 Comment[tr]=Linux masaüstü için YouTube Music istemcisi
 Exec=neiro %F
 Icon=io.github.egehansimarikk.Neiro
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=music;youtube;player;audio;
+Keywords[de]=Musik;YouTube;Player;Audio;
 Keywords[tr]=müzik;youtube;çalar;ses;
 StartupNotify=true
 StartupWMClass=io.github.egehansimarikk.Neiro

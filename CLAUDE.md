@@ -61,6 +61,7 @@ Paths are resolved only in `src/storage/paths.rs` (`AppPaths`). Never hard-code 
 ```
 src/
   main.rs          logging, CLI (`neiro [--check-update] [FILE|URL]...`), start the UI
+  shutdown.rs      the process-wide "closing" flag and bounded thread joins
   app/             UI controller (UI thread only): mod.rs (messages, tick, callbacks), playback.rs
                    (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
                    library), listing.rs (filter / sort of long track lists, pure), playlists.rs
@@ -111,7 +112,7 @@ ui/
                    and the Now Playing view
   icons/           SVG icons (Material Icons, Apache-2.0 — see ui/icons/LICENSE)
   vendor/material-1.1.0/   official Slint Material 3 library (MIT) — never edit; upgrade by replacing
-translations/tr/LC_MESSAGES/neiro.po   Turkish catalogue (bundled at compile time)
+translations/{tr,de}/LC_MESSAGES/neiro.po   Turkish and German catalogues (bundled at compile time)
 packaging/         .desktop file, SVG icon, arch/PKGBUILD, build-packages.sh (deb, rpm, tar.gz),
                    install.sh / uninstall.sh (tarball: per-user, under ~/.local, no root)
 .github/workflows/ release CI
@@ -148,8 +149,9 @@ types from the domain modules.
   (`Variant::Content`, from the artwork's extracted seed colour) and interpolates old → new over
   ~400 ms on a `slint::Timer`. Light/dark is chosen by `Palette.color-scheme` (Settings).
 - **i18n:** every user-visible string in `.slint` is wrapped in `@tr("…")`; English is the source
-  language. Add the Turkish entry to `translations/tr/LC_MESSAGES/neiro.po` in the same change
-  (no `msgctxt`: the build uses `DefaultTranslationContext::None`). Rust does not produce translated
+  language. Add the Turkish and German entries to `translations/{tr,de}/LC_MESSAGES/neiro.po` in the
+  same change (a test checks that both catalogues match the `@tr` strings; German addresses the user
+  as "du"; no `msgctxt`: the build uses `DefaultTranslationContext::None`). Rust does not produce translated
   UI text; it passes data (numbers, names) and Slint formats the sentence. Language is switched at
   runtime with `slint::select_bundled_translation`.
 - **Tooltips:** never set the `tooltip` property of an `@material` widget: its label is painted over by
@@ -183,7 +185,7 @@ types from the domain modules.
 - (M2) A `Text`'s `preferred-width` is measured once and **not re-measured when its text changes
   later** (also through layouts: `width: layout.preferred-width` stays stale). Anything sized to
   text that changes at runtime must be recreated per value: see `TelemetryChip` in
-  `player_bar.slint` (a one-element `for` over the text).
+  `telemetry_chip.slint` (a one-element `for` over the text).
 
 ## Decisions on record
 
@@ -206,7 +208,7 @@ types from the domain modules.
 | EQ profiles (M4) | An AutoEQ parametric file (≤10 filters) replaces the ten fixed bands while active; its gains are not fitted to the sliders, which are disabled meanwhile. The file is picked with the XDG desktop portal (over the zbus that MPRIS brings). | exact correction; no file-dialog dependency |
 | Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
-| Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
+| Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=de` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
 | Login (M3) | **OAuth2 Device Flow** for the account. **Not WebKitGTK** or any embedded browser/WebView. See "Authentication" below. | no C/WebView dependency, no password ever touches Neiro |
 | Browser session (owner decision, 2026-12-07; replaces the earlier "no browser cookies") | Optional, and **only for `playlist/create` and `browse/edit_playlist`**: they go to `WEB_REMIX` on `music.youtube.com` with the browser's `Cookie` header, `Authorization: SAPISIDHASH <ts>_<sha1("<ts> <sapisid> https://music.youtube.com")>` (`__Secure-3PAPISID`, else `SAPISID`), `Origin`, `X-Origin` and `X-Goog-AuthUser: 0`. `InnerTube::write_playlist` is the only code that sends cookies and takes a `PlaylistWrite`, not an endpoint name: keep it so. Signing in, reading, playback and likes stay as they were. See "Authentication". | Google refuses the OAuth token for playlist changes. **Not verified live** |
 | Browser cookie import | On the user's request only: Firefox / LibreWolf / Waterfox `cookies.sqlite`, or Chrome / Chromium / Brave `Cookies` (native, Flatpak and Snap places), of the most recently used signed-in profile; only unexpired, unpartitioned cookies a browser would send to `music.youtube.com`. Read with Neiro's own read-only SQLite reader (with the `-wal` file). Chromium: `v10` fixed password, `v11` the Secret Service, then KWallet, over D-Bus; `v12` (portal key) is not supported. Test fixtures in `linux/browser/testdata/` hold invented data. | no SQLite C library. **Not verified against a real browser profile or keyring** |
@@ -217,6 +219,7 @@ types from the domain modules.
 | Lyrics fallback (owner request, 2026-12-07) | When `ANDROID_MUSIC` has no synced lyrics, `GET lrclib.net/api/get` with `artist_name`, `track_name`, `duration` (then once more with the first artist and the title without "(Official Video)"). Synced beats plain; YouTube's plain beats LRCLIB's. YouTube songs only. `User-Agent: neiro/<version>`, no account data; answers are cached like other lyrics. | timed lyrics for songs YouTube has none for. **Not verified live** (`NEIRO_LIVE_LRCLIB="artist\|title\|secs" cargo test asks_lrclib -- --ignored --nocapture`). LRCLIB's docs ask for a project link in the `User-Agent`; none is sent |
 | Visualizer | Shown only in the Now Playing view (owner request: not in the player bar). The callback pushes mono samples (after the EQ, **before** the volume) into an `rtrb` ring only while an atomic says someone watches; a new ring per output. The UI timer runs `realfft` (2048 points, 28 log bands) only while the bars are visible. | bars do not shrink with the volume; no cost when hidden |
 | Tray and window (owner request, 2026-12-07) | `ksni` (StatusNotifierItem), off by default. The icon is drawn in code (`pixmap`, after the SVG: change both) and published without an icon name, which Plasma would prefer and show as "?" when not installed. The event loop is `run_event_loop_until_quit`; closing quits unless "close to tray" is on **and** the icon is registered. A hidden window with no tray is shown again. Menu labels come from the `TrayText` Slint global. On Wayland, hiding destroys the window and the backend does not re-apply size limits, hence `AppState.window-epoch`. | never leave Neiro running with no way back |
+| Closing (owner request, 2026-12-08) | `Controller::quit` (window close, tray Quit, restart-after-update) sets the `shutdown` flag, pauses the output, hides the window, then ends the event loop; cleanup runs behind the hidden window. Waits are bounded: settings write 500 ms, cache index 150 ms, mixer 100 ms, I/O runtime 150 ms (it drops all async work). No new cache writes while closing; no `tokio-util`. | closing must feel instant, also with a slow disk, network or audio server |
 | Mini player | The same window, resized to 420×120 (a second window would need its own copy of every Slint global). `always-on-top` is set, but Wayland has no protocol for it: there it only works through the compositor's window menu. | |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 

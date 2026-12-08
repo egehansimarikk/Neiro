@@ -1,0 +1,670 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: neiro\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Equalizer"
+msgstr "Equalizer"
+
+msgid "10-band parametric"
+msgstr "Parametrisch, 10 Bänder"
+
+msgid "Reset"
+msgstr "Zurücksetzen"
+
+msgid "Enable equalizer"
+msgstr "Equalizer aktivieren"
+
+msgid "Preamp"
+msgstr "Vorverstärker"
+
+msgid "Frequency response"
+msgstr "Frequenzgang"
+
+msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
+msgstr "Ziehe ein Band, scrolle darüber oder setze es per Doppelklick auf 0 dB zurück."
+
+msgid "Play"
+msgstr "Abspielen"
+
+msgid "Shuffle"
+msgstr "Zufallsmix"
+
+msgid "Collapse navigation"
+msgstr "Navigation einklappen"
+
+msgid "Expand navigation"
+msgstr "Navigation ausklappen"
+
+msgid "Home"
+msgstr "Startseite"
+
+msgid "Explore"
+msgstr "Entdecken"
+
+msgid "Library"
+msgstr "Mediathek"
+
+msgid "EQ & Audio"
+msgstr "EQ & Audio"
+
+msgid "Output device"
+msgstr "Ausgabegerät"
+
+msgid "Nothing playing"
+msgstr "Es läuft nichts"
+
+msgid "Remove from liked songs"
+msgstr "Aus Lieblingssongs entfernen"
+
+msgid "Add to liked songs"
+msgstr "Zu Lieblingssongs hinzufügen"
+
+msgid "Shuffle on"
+msgstr "Zufallswiedergabe an"
+
+msgid "Shuffle off"
+msgstr "Zufallswiedergabe aus"
+
+msgid "Previous"
+msgstr "Zurück"
+
+msgid "Pause"
+msgstr "Pause"
+
+msgid "Next"
+msgstr "Weiter"
+
+msgid "Repeat off"
+msgstr "Wiederholen aus"
+
+msgid "Repeat all"
+msgstr "Alle wiederholen"
+
+msgid "Repeat one"
+msgstr "Titel wiederholen"
+
+msgid "Unmute"
+msgstr "Ton einschalten"
+
+msgid "Mute"
+msgstr "Stummschalten"
+
+msgid "Volume"
+msgstr "Lautstärke"
+
+msgid "Lyrics"
+msgstr "Liedtexte"
+
+msgid "Queue"
+msgstr "Warteschlange"
+
+msgid "Up next"
+msgstr "Als Nächstes"
+
+msgid "Playing"
+msgstr "Läuft"
+
+msgid "EQ"
+msgstr "EQ"
+
+msgid "Close panel"
+msgstr "Seitenleiste schließen"
+
+msgid "Seek"
+msgstr "Wiedergabeposition"
+
+msgid "Flat"
+msgstr "Linear"
+
+msgid "V-Shape IEM"
+msgstr "V-Kurve IEM"
+
+msgid "Bass Boost"
+msgstr "Bassverstärkung"
+
+msgid "Vocal"
+msgstr "Gesang"
+
+msgid "Custom"
+msgstr "Eigene"
+
+msgid "Output"
+msgstr "Ausgabe"
+
+msgid "Stream format"
+msgstr "Streamformat"
+
+msgid "Appearance & language"
+msgstr "Darstellung & Sprache"
+
+msgid "Theme"
+msgstr "Design"
+
+msgid "System"
+msgstr "System"
+
+msgid "Light"
+msgstr "Hell"
+
+msgid "Dark"
+msgstr "Dunkel"
+
+msgid "Dynamic colour"
+msgstr "Dynamische Farben"
+
+msgid "Tint the interface with colours from the current album art"
+msgstr "Oberfläche in den Farben des aktuellen Albumcovers einfärben"
+
+msgid "Language"
+msgstr "Sprache"
+
+msgid "Search songs, albums, artists"
+msgstr "Songs, Alben, Künstler suchen"
+
+msgid "All"
+msgstr "Alle"
+
+msgid "Songs"
+msgstr "Songs"
+
+msgid "Albums"
+msgstr "Alben"
+
+msgid "Artists"
+msgstr "Künstler"
+
+msgid "Moods & genres"
+msgstr "Stimmungen & Genres"
+
+msgid "Chill"
+msgstr "Chillen"
+
+msgid "Focus"
+msgstr "Konzentration"
+
+msgid "Workout"
+msgstr "Training"
+
+msgid "Party"
+msgstr "Party"
+
+msgid "Sleep"
+msgstr "Schlafen"
+
+msgid "Romance"
+msgstr "Romantik"
+
+msgid "Commute"
+msgstr "Unterwegs"
+
+msgid "Energy boost"
+msgstr "Energiekick"
+
+msgid "Anatolian rock"
+msgstr "Anadolu-Rock"
+
+msgid "Jazz"
+msgstr "Jazz"
+
+msgid "Electronic"
+msgstr "Elektro"
+
+msgid "Classical"
+msgstr "Klassik"
+
+msgid "No results for “{}”"
+msgstr "Keine Ergebnisse für „{}“"
+
+msgid "Playlists"
+msgstr "Playlists"
+
+msgid "Liked songs"
+msgstr "Lieblingssongs"
+
+msgid "Play all"
+msgstr "Alle abspielen"
+
+msgid "Songs you like will appear here."
+msgstr "Songs, die dir gefallen, erscheinen hier."
+
+msgid "{n} song"
+msgid_plural "{n} songs"
+msgstr[0] "{n} Song"
+msgstr[1] "{n} Songs"
+
+msgid "System default"
+msgstr "Systemstandard"
+
+msgid "Buffer"
+msgstr "Puffer"
+
+msgid "{0} ms buffered · {1} underruns"
+msgstr "{0} ms gepuffert · {1} Aussetzer"
+
+msgid "Crossfade"
+msgstr "Überblenden"
+
+msgid "Blend the end of a song into the next one"
+msgstr "Das Ende eines Songs in den nächsten übergehen lassen"
+
+msgid "Off"
+msgstr "Aus"
+
+msgid "{0} s"
+msgstr "{0} s"
+
+msgid "Couldn't play “{}”: {}"
+msgstr "„{}“ konnte nicht abgespielt werden: {}"
+
+msgid "Something went wrong: {}"
+msgstr "Etwas ist schiefgelaufen: {}"
+
+msgid "Sign out"
+msgstr "Abmelden"
+
+msgid "Sign in"
+msgstr "Anmelden"
+
+msgid "Loading…"
+msgstr "Wird geladen…"
+
+msgid "Couldn't load this. Check your connection."
+msgstr "Laden fehlgeschlagen. Prüfe deine Verbindung."
+
+msgid "Try again"
+msgstr "Erneut versuchen"
+
+msgid "Sign in to YouTube Music"
+msgstr "Bei YouTube Music anmelden"
+
+msgid "Getting a code from Google…"
+msgstr "Code wird von Google abgerufen…"
+
+msgid "Enter this code at {}. Neiro never sees your password."
+msgstr "Gib diesen Code auf {} ein. Neiro sieht dein Passwort nie."
+
+msgid "Waiting for you to approve. The code expires in {}."
+msgstr "Warten auf deine Bestätigung. Der Code läuft in {} ab."
+
+msgid "Sign-in was declined."
+msgstr "Die Anmeldung wurde abgelehnt."
+
+msgid "The code expired before it was approved."
+msgstr "Der Code ist abgelaufen, bevor er bestätigt wurde."
+
+msgid "Sign-in failed: {}"
+msgstr "Anmeldung fehlgeschlagen: {}"
+
+msgid "Cancel"
+msgstr "Abbrechen"
+
+msgid "Copy & open google.com/device"
+msgstr "Kopieren & google.com/device öffnen"
+
+msgid "No lyrics for this track."
+msgstr "Für diesen Titel gibt es keinen Liedtext."
+
+msgid "Back"
+msgstr "Zurück"
+
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+msgid "Sign in to see your playlists and liked songs."
+msgstr "Melde dich an, um deine Playlists und Lieblingssongs zu sehen."
+
+msgid "Update Neiro"
+msgstr "Neiro aktualisieren"
+
+msgid "Neiro was updated"
+msgstr "Neiro wurde aktualisiert"
+
+msgid "Version {0} is available. You have {1}."
+msgstr "Version {0} ist verfügbar. Du hast {1}."
+
+msgid "Downloading… {}%"
+msgstr "Wird heruntergeladen… {} %"
+
+msgid "Installing… waiting for authorisation."
+msgstr "Wird installiert… Warten auf Autorisierung."
+
+msgid "Restart to use version {}."
+msgstr "Starte neu, um Version {} zu verwenden."
+
+msgid "The download did not match its checksum and was deleted."
+msgstr "Der Download stimmte nicht mit seiner Prüfsumme überein und wurde gelöscht."
+
+msgid "Not authorised, or no password prompt is available on this desktop."
+msgstr "Nicht autorisiert, oder auf diesem Desktop gibt es keine Passwortabfrage."
+
+msgid "The update could not be installed: {}"
+msgstr "Das Update konnte nicht installiert werden: {}"
+
+msgid "The update could not be downloaded: {}"
+msgstr "Das Update konnte nicht heruntergeladen werden: {}"
+
+msgid "You can install it from a terminal:"
+msgstr "Du kannst es im Terminal installieren:"
+
+msgid "Copy command"
+msgstr "Befehl kopieren"
+
+msgid "Later"
+msgstr "Später"
+
+msgid "Close"
+msgstr "Schließen"
+
+msgid "Update"
+msgstr "Aktualisieren"
+
+msgid "Restart"
+msgstr "Neu starten"
+
+msgid "That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt."
+msgstr "Diese Datei ist kein parametrischer EQ. Wähle ParametricEQ.txt oder FixedBandEQ.txt von AutoEQ."
+
+msgid "That EQ has more than 10 filters."
+msgstr "Dieser EQ hat mehr als 10 Filter."
+
+msgid "Couldn't import the EQ profile: {}"
+msgstr "Das EQ-Profil konnte nicht importiert werden: {}"
+
+msgid "Import AutoEQ…"
+msgstr "AutoEQ importieren…"
+
+msgid "Choose an AutoEQ ParametricEQ.txt file"
+msgstr "Wähle eine ParametricEQ.txt-Datei von AutoEQ"
+
+msgid "Remove profile"
+msgstr "Profil entfernen"
+
+msgid "An imported profile is active. Choose a preset to use the sliders."
+msgstr "Ein importiertes Profil ist aktiv. Wähle eine Voreinstellung, um die Regler zu nutzen."
+
+msgid "Storage"
+msgstr "Speicher"
+
+msgid "Cache"
+msgstr "Cache"
+
+msgid "{} MB of artwork, audio and pages"
+msgstr "{} MB an Covern, Audio und Seiten"
+
+msgid "Clear"
+msgstr "Leeren"
+
+msgid "Neiro v{}"
+msgstr "Neiro v{}"
+
+msgid "Updates are managed by your package manager"
+msgstr "Updates verwaltet dein Paketmanager"
+
+msgid "Version {} is available"
+msgstr "Version {} ist verfügbar"
+
+msgid "New releases are looked for once a day"
+msgstr "Neue Versionen werden einmal täglich gesucht"
+
+msgid "About & updates"
+msgstr "Info & Updates"
+
+msgid "Check for updates"
+msgstr "Nach Updates suchen"
+
+msgid "Checking…"
+msgstr "Wird gesucht…"
+
+msgid "Up to date"
+msgstr "Auf dem neuesten Stand"
+
+msgid "You are on the latest version."
+msgstr "Du verwendest die neueste Version."
+
+msgid "Couldn't check for updates: {}"
+msgstr "Update-Suche fehlgeschlagen: {}"
+
+msgid "Updates are unavailable for this copy of Neiro"
+msgstr "Für diese Neiro-Installation gibt es keine Updates"
+
+msgid "For you"
+msgstr "Für dich"
+
+msgid "Quick picks"
+msgstr "Schnellauswahl"
+
+msgid "Your mixes"
+msgstr "Deine Mixe"
+
+msgid "From your liked songs"
+msgstr "Aus deinen Lieblingssongs"
+
+msgid "Your playlists"
+msgstr "Deine Playlists"
+
+msgid "Nothing here yet. Like some songs and your mixes will show up here."
+msgstr "Noch ist hier nichts. Markiere Songs mit „Gefällt mir“, dann erscheinen hier deine Mixe."
+
+msgid "In your liked songs"
+msgstr "In deinen Lieblingssongs"
+
+msgid "In your playlists"
+msgstr "In deinen Playlists"
+
+msgid "In your liked songs and playlists"
+msgstr "In deinen Lieblingssongs und Playlists"
+
+msgid "Add to playlists…"
+msgstr "Zu Playlists hinzufügen…"
+
+msgid "Add to playlists"
+msgstr "Zu Playlists hinzufügen"
+
+msgid "Filter by title or artist"
+msgstr "Nach Titel oder Künstler filtern"
+
+msgid "Clear filter"
+msgstr "Filter löschen"
+
+msgid "Recently added"
+msgstr "Zuletzt hinzugefügt"
+
+msgid "Oldest first"
+msgstr "Älteste zuerst"
+
+msgid "Default order"
+msgstr "Standardreihenfolge"
+
+msgid "Reverse order"
+msgstr "Umgekehrte Reihenfolge"
+
+msgid "Title (A–Z)"
+msgstr "Titel (A–Z)"
+
+msgid "Artist (A–Z)"
+msgstr "Künstler (A–Z)"
+
+msgid "Duration"
+msgstr "Dauer"
+
+msgid "No songs match “{}”"
+msgstr "Keine Songs passen zu „{}“"
+
+msgid "Couldn't load your playlists."
+msgstr "Deine Playlists konnten nicht geladen werden."
+
+msgid "You have no playlists to add to."
+msgstr "Du hast keine Playlist, zu der du etwas hinzufügen kannst."
+
+msgid "Couldn't check this playlist"
+msgstr "Diese Playlist konnte nicht geprüft werden"
+
+msgid "Save"
+msgstr "Speichern"
+
+msgid "Couldn't update “{}”: {}"
+msgstr "„{}“ konnte nicht aktualisiert werden: {}"
+
+msgid "Show Neiro"
+msgstr "Neiro anzeigen"
+
+msgid "Hide Neiro"
+msgstr "Neiro ausblenden"
+
+msgid "Quit"
+msgstr "Beenden"
+
+msgid "Now playing"
+msgstr "Läuft gerade"
+
+msgid "Mini player"
+msgstr "Miniplayer"
+
+msgid "Full window"
+msgstr "Volles Fenster"
+
+msgid "Spectrum visualizer"
+msgstr "Spektrum-Anzeige"
+
+msgid "Moving frequency bars in the Now playing view"
+msgstr "Bewegte Frequenzbalken in der Ansicht „Läuft gerade“"
+
+msgid "Desktop & System Tray"
+msgstr "Desktop & Infobereich"
+
+msgid "Enable System Tray Icon"
+msgstr "Symbol im Infobereich anzeigen"
+
+msgid "No system tray was found. On GNOME, install the AppIndicator extension."
+msgstr "Kein Infobereich gefunden. Installiere unter GNOME die AppIndicator-Erweiterung."
+
+msgid "Playback controls next to the clock"
+msgstr "Wiedergabesteuerung neben der Uhr"
+
+msgid "Close Window to Tray"
+msgstr "Beim Schließen in den Infobereich"
+
+msgid "Closing the window hides it and the music keeps playing"
+msgstr "Das Fenster wird nur ausgeblendet und die Musik läuft weiter"
+
+msgid "Start Minimized to Tray"
+msgstr "Minimiert im Infobereich starten"
+
+msgid "Only the tray icon appears when Neiro starts"
+msgstr "Beim Start erscheint nur das Symbol im Infobereich"
+
+msgid "New playlist"
+msgstr "Neue Playlist"
+
+msgid "Create new playlist"
+msgstr "Neue Playlist erstellen"
+
+msgid "Title"
+msgstr "Titel"
+
+msgid "Description (optional)"
+msgstr "Beschreibung (optional)"
+
+msgid "Privacy"
+msgstr "Sichtbarkeit"
+
+msgid "Private"
+msgstr "Privat"
+
+msgid "Unlisted"
+msgstr "Nicht gelistet"
+
+msgid "Public"
+msgstr "Öffentlich"
+
+msgid "Create"
+msgstr "Erstellen"
+
+msgid "Creating the playlist…"
+msgstr "Playlist wird erstellt…"
+
+msgid "Couldn't create the playlist: {}"
+msgstr "Die Playlist konnte nicht erstellt werden: {}"
+
+msgid "Couldn't create “{}”: {}"
+msgstr "„{}“ konnte nicht erstellt werden: {}"
+
+msgid "Your browser session has expired. Connect it again to create and change playlists."
+msgstr "Deine Browsersitzung ist abgelaufen. Verbinde sie erneut, um Playlists zu erstellen und zu ändern."
+
+msgid "YouTube only lets a browser session create and change playlists. Connect yours to do that here."
+msgstr "YouTube erlaubt das Erstellen und Ändern von Playlists nur mit einer Browsersitzung. Verbinde deine, um das hier zu tun."
+
+msgid "Connect browser session"
+msgstr "Browsersitzung verbinden"
+
+msgid "YouTube only lets a web browser session create and change playlists. Neiro copies your browser's YouTube cookies and uses them for that and nothing else."
+msgstr "YouTube erlaubt das Erstellen und Ändern von Playlists nur mit einer Webbrowser-Sitzung. Neiro kopiert die YouTube-Cookies deines Browsers und verwendet sie ausschließlich dafür."
+
+msgid "These cookies give access to your account. They stay on this computer and are deleted when you sign out. The browser's first account must be the one signed in to Neiro."
+msgstr "Diese Cookies gewähren Zugriff auf dein Konto. Sie bleiben auf diesem Computer und werden beim Abmelden gelöscht. Das erste Konto im Browser muss dasselbe sein, mit dem du in Neiro angemeldet bist."
+
+msgid "Import from Firefox"
+msgstr "Aus Firefox importieren"
+
+msgid "Import from Chrome or Brave"
+msgstr "Aus Chrome oder Brave importieren"
+
+msgid "Or paste the Cookie header of a request to music.youtube.com:"
+msgstr "Oder füge den Cookie-Header einer Anfrage an music.youtube.com ein:"
+
+msgid "Connect"
+msgstr "Verbinden"
+
+msgid "Connecting…"
+msgstr "Wird verbunden…"
+
+msgid "That browser was not found on this computer."
+msgstr "Dieser Browser wurde auf diesem Computer nicht gefunden."
+
+msgid "That browser is not signed in to YouTube. Sign in at music.youtube.com and try again."
+msgstr "Dieser Browser ist nicht bei YouTube angemeldet. Melde dich auf music.youtube.com an und versuche es erneut."
+
+msgid "Couldn't decrypt the cookies: the system keyring did not give the password. Paste the Cookie header instead."
+msgstr "Die Cookies konnten nicht entschlüsselt werden: Der Schlüsselbund des Systems hat das Passwort nicht herausgegeben. Füge stattdessen den Cookie-Header ein."
+
+msgid "That is not a signed-in YouTube cookie: it has no SAPISID or __Secure-3PAPISID."
+msgstr "Das ist kein Cookie einer YouTube-Anmeldung: SAPISID bzw. __Secure-3PAPISID fehlt."
+
+msgid "Couldn't connect: {}"
+msgstr "Verbindung fehlgeschlagen: {}"
+
+msgid "Playlist editing"
+msgstr "Playlists bearbeiten"
+
+msgid "Connect Browser Session (for editing playlists)"
+msgstr "Browsersitzung verbinden (zum Bearbeiten von Playlists)"
+
+msgid "Sign in first"
+msgstr "Melde dich zuerst an"
+
+msgid "The session has expired. Connect it again."
+msgstr "Die Sitzung ist abgelaufen. Verbinde sie erneut."
+
+msgid "Needed to create playlists and to add songs to them"
+msgstr "Nötig, um Playlists zu erstellen und Songs hinzuzufügen"
+
+msgid "Connected with a pasted cookie"
+msgstr "Mit eingefügtem Cookie verbunden"
+
+msgid "Connected from {}"
+msgstr "Verbunden über {}"
+
+msgid "Disconnect"
+msgstr "Trennen"
+
+msgid "Support Neiro"
+msgstr "Neiro unterstützen"
+
+msgid "Support development on Kreosus"
+msgstr "Entwicklung auf Kreosus unterstützen"
