@@ -57,11 +57,22 @@ pub(super) struct Content {
     pages: HashMap<String, model::Page>,
     /// The page's track list and the liked songs, as filtered and sorted.
     detail: Listing,
-    liked: Listing,
+    pub liked: Listing,
     pub hero: Option<Card>,
     library_requested: bool,
     /// The tiles of the library's playlists.
     library: Vec<Card>,
+}
+
+impl Content {
+    pub fn detail_id(&self) -> &str {
+        &self.detail_id
+    }
+
+    /// The songs of a page that has been loaded.
+    pub fn page_songs(&self, id: &str) -> Option<Vec<model::Song>> {
+        self.pages.get(id).map(|page| page.songs.clone())
+    }
 }
 
 fn search_filter(filter: SearchFilter) -> model::SearchFilter {
@@ -75,7 +86,7 @@ fn search_filter(filter: SearchFilter) -> model::SearchFilter {
 }
 
 /// The songs behind a tile, for opening a mix or playing any tile.
-async fn collection(yt: &YtMusic, id: &str) -> Result<Radio, ytm::Error> {
+pub(super) async fn collection(yt: &YtMusic, id: &str) -> Result<Radio, ytm::Error> {
     if let Some(playlist_id) = id.strip_prefix("RD:") {
         return yt.playlist_radio(playlist_id).await;
     }
@@ -318,6 +329,7 @@ impl Controller {
             });
         }
         self.content.detail_id = id.to_owned();
+        self.show_detail_kept();
         let (filterable, recency) = (is_playlist(id), is_liked_list(id));
         self.set_app(|app| {
             app.set_detail_filterable(filterable);
@@ -545,6 +557,7 @@ impl Controller {
         let indices = match list {
             "detail" => self.content.detail.shown.clone(),
             "liked" => self.content.liked.shown.clone(),
+            "offline" => self.offline.songs.clone(),
             _ => return,
         };
         self.play_indices(indices, usize::try_from(index).ok());

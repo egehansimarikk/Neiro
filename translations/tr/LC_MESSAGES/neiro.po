@@ -387,14 +387,8 @@ msgstr "Profili kaldır"
 msgid "An imported profile is active. Choose a preset to use the sliders."
 msgstr "İçe aktarılmış bir profil etkin. Kaydırıcıları kullanmak için bir hazır ayar seçin."
 
-msgid "Storage"
-msgstr "Depolama"
-
 msgid "Cache"
 msgstr "Önbellek"
-
-msgid "{} MB of artwork, audio and pages"
-msgstr "{} MB albüm kapağı, ses ve sayfa"
 
 msgid "Clear"
 msgstr "Temizle"
@@ -668,3 +662,56 @@ msgstr "Neiro'yu Destekle"
 
 msgid "Support development on Kreosus"
 msgstr "Geliştirmeye Kreosus üzerinden katkıda bulun"
+
+msgid "Cached on this computer"
+msgstr "Bu bilgisayarda önbellekte"
+
+msgid "Kept offline"
+msgstr "Çevrimdışı saklanıyor"
+
+msgid "Waiting to be downloaded"
+msgstr "İndirilmeyi bekliyor"
+
+msgid "Don't keep offline"
+msgstr "Çevrimdışı saklama"
+
+msgid "Keep offline"
+msgstr "Çevrimdışı sakla"
+
+msgid "Offline"
+msgstr "Çevrimdışı"
+
+msgid "Storage & cache"
+msgstr "Depolama ve önbellek"
+
+msgid "{0} MB of artwork, audio and pages, {1} MB kept offline"
+msgstr "{0} MB kapak, ses ve sayfa; {1} MB çevrimdışı saklanıyor"
+
+msgid "Maximum audio cache size"
+msgstr "En büyük ses önbelleği boyutu"
+
+msgid "The songs not played for longest go first; kept ones stay"
+msgstr "Önce en uzun süredir çalınmayanlar silinir; saklananlar kalır"
+
+msgid "{} MB"
+msgstr "{} MB"
+
+msgid "{} GB"
+msgstr "{} GB"
+
+msgid "Auto-Prefetch"
+msgstr "Otomatik ön yükleme"
+
+msgid "Download the next songs in the queue before they play"
+msgstr "Sıradaki şarkıları çalmadan önce indir"
+
+msgid "Clear Unpinned Cache"
+msgstr "Sabitlenmemiş önbelleği temizle"
+
+msgid "Songs kept offline are not removed"
+msgstr "Çevrimdışı saklanan şarkılar silinmez"
+
+msgid "{n} song available offline"
+msgid_plural "{n} songs available offline"
+msgstr[0] "{n} şarkı çevrimdışı kullanılabilir"
+msgstr[1] "{n} şarkı çevrimdışı kullanılabilir"

@@ -41,6 +41,10 @@ pub(super) struct Settings {
     /// Closing the window hides it, while the tray icon is there.
     pub close_to_tray: bool,
     pub start_minimized: bool,
+    /// The most the cached audio may take, in MiB.
+    pub cache_limit_mb: i32,
+    /// Download the songs coming up in the queue ahead.
+    pub prefetch: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +65,8 @@ impl Default for Settings {
             tray: false,
             close_to_tray: false,
             start_minimized: false,
+            cache_limit_mb: 2048,
+            prefetch: true,
         }
     }
 }
@@ -79,6 +85,7 @@ impl Settings {
         self.crossfade = unit(self.crossfade, MAX_CROSSFADE_SECS, 0.0);
         self.language = self.language.clamp(0, 3);
         self.theme_mode = self.theme_mode.clamp(0, 2);
+        self.cache_limit_mb = self.cache_limit_mb.clamp(512, 10 * 1024);
         self.eq.sanitize();
         self.profiles.truncate(MAX_PROFILES);
         for profile in &mut self.profiles {
@@ -107,6 +114,15 @@ impl Controller {
         app.set_close_to_tray(settings.close_to_tray);
         app.set_start_minimized(settings.start_minimized);
         self.dynamic_color = settings.dynamic_color;
+
+        app.set_cache_limit_mb(settings.cache_limit_mb);
+        app.set_prefetch(settings.prefetch);
+        // Before anything is written to the cache.
+        self.offline.limit_mb = settings.cache_limit_mb;
+        if let Some(cache) = &self.cache {
+            let mib = u64::try_from(settings.cache_limit_mb).unwrap_or(0);
+            cache.set_audio_limit(mib * 1024 * 1024);
+        }
 
         self.player.volume = settings.volume;
         self.player.muted = settings.muted;
@@ -142,6 +158,8 @@ impl Controller {
             tray: app.get_tray_enabled(),
             close_to_tray: app.get_close_to_tray(),
             start_minimized: app.get_start_minimized(),
+            cache_limit_mb: app.get_cache_limit_mb(),
+            prefetch: app.get_prefetch(),
         }
     }
 

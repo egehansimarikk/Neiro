@@ -1,4 +1,4 @@
-import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, FilledButton, TextButton } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, FilledButton, TextButton, TonalButton } from "@material";
 import { AppState, AuthState, PlaylistState, AppIcons, LoadState, Page } from "../state.slint";
 import { SectionHeader, CardGrid } from "../components/shelf.slint";
 import { TrackList } from "../components/track_list.slint";
@@ -8,6 +8,8 @@ import { LoadStatus } from "../components/feed.slint";
 export component LibraryView {
     property <int> section: 0;
     property <bool> liked-shown: AuthState.signed-in && root.section == 1;
+    // Without an account there is nothing else to choose from.
+    property <bool> offline-shown: AuthState.signed-in ? root.section == 2 : AppState.offline-songs.length > 0;
 
     scroll := ScrollView {
         width: 100%;
@@ -46,6 +48,7 @@ export component LibraryView {
                         items: [
                             { text: @tr("Playlists") },
                             { text: @tr("Liked songs") },
+                            { text: @tr("Offline") },
                         ];
                         current_index <=> root.section;
                     }
@@ -75,7 +78,7 @@ export component LibraryView {
                 }
             }
 
-            if AuthState.signed-in: LoadStatus {
+            if AuthState.signed-in && root.section != 2: LoadStatus {
                 state: AppState.library-state;
                 retry => { AppState.reload(Page.library); }
             }
@@ -113,6 +116,13 @@ export component LibraryView {
                     enabled: AppState.liked-songs.length > 0;
                     clicked => { AppState.play-list("liked", 0); }
                 }
+
+                if AppState.cache-mb >= 0: TonalButton {
+                    icon: AppState.liked-kept ? AppIcons.offline-kept : AppIcons.offline-cached;
+                    text: AppState.liked-kept ? @tr("Kept offline") : @tr("Keep offline");
+                    enabled: AppState.liked-kept || AppState.liked-total > 0;
+                    clicked => { AppState.keep-list("liked", !AppState.liked-kept); }
+                }
             }
 
             if root.liked-shown && AppState.liked-total > 0: ListFilter {
@@ -142,6 +152,32 @@ export component LibraryView {
             if root.liked-shown: TrackList {
                 list: "liked";
                 tracks: AppState.liked-songs;
+                visible-top: -scroll.content_y - self.y;
+                visible-height: scroll.height;
+            }
+
+            if root.offline-shown: HorizontalLayout {
+                alignment: start;
+                spacing: 12px;
+
+                MaterialText {
+                    text: @tr("{n} song available offline" | "{n} songs available offline" % AppState.offline-songs.length);
+                    style: MaterialTypography.title_medium;
+                    color: MaterialPalette.on_surface_variant;
+                    vertical-alignment: center;
+                }
+
+                FilledButton {
+                    icon: AppIcons.play;
+                    text: @tr("Play all");
+                    enabled: AppState.offline-songs.length > 0;
+                    clicked => { AppState.play-list("offline", 0); }
+                }
+            }
+
+            if root.offline-shown: TrackList {
+                list: "offline";
+                tracks: AppState.offline-songs;
                 visible-top: -scroll.content_y - self.y;
                 visible-height: scroll.height;
             }

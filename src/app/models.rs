@@ -177,6 +177,8 @@ impl Controller {
                 liked: self.liked.contains(&s.video_id),
                 in_playlist: self.playlists.known.contains(&s.video_id),
                 online: true,
+                offline: self.offline.cached.contains(&s.video_id),
+                kept: self.offline.kept.contains(&s.video_id),
                 artist_id: s.artist_id.as_deref().unwrap_or_default().into(),
                 album_id: s.album_id.as_deref().unwrap_or_default().into(),
             },
@@ -215,6 +217,8 @@ impl Controller {
             id: card.id.as_str().into(),
             title: card.title.as_str().into(),
             subtitle: card.subtitle.as_str().into(),
+            keepable: self.cache.is_some() && card.kind != model::CardKind::Artist,
+            kept: self.offline.lists.contains(&card.id),
             cover: self.art(card.thumbnail.as_deref(), size),
             kind: match card.kind {
                 model::CardKind::Album => CardKind::Album,
@@ -284,14 +288,24 @@ impl Controller {
         });
     }
 
-    /// Likes or playlists changed: update the hearts and badges.
+    /// Likes, playlists or the cache changed: update the hearts, badges and marks.
     pub(super) fn apply_status(&self) {
         update_rows(&self.bound.tracks, |row| {
-            let liked = self.liked.contains(row.id.as_str());
-            let in_playlist = self.playlists.known.contains(row.id.as_str());
-            let changed = (row.liked, row.in_playlist) != (liked, in_playlist);
-            row.liked = liked;
-            row.in_playlist = in_playlist;
+            let id = row.id.as_str();
+            let new = (
+                self.liked.contains(id),
+                self.playlists.known.contains(id),
+                self.offline.cached.contains(id),
+                self.offline.kept.contains(id),
+            );
+            let changed = (row.liked, row.in_playlist, row.offline, row.kept) != new;
+            (row.liked, row.in_playlist, row.offline, row.kept) = new;
+            changed
+        });
+        update_rows(&self.bound.cards, |row| {
+            let kept = self.offline.lists.contains(row.id.as_str());
+            let changed = row.kept != kept;
+            row.kept = kept;
             changed
         });
     }

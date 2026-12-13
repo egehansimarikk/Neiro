@@ -155,11 +155,36 @@ export component PlayerBar inherits Rectangle {
                     overflow: elide;
                 }
 
-                MaterialText {
-                    text: PlayerState.current.artist;
-                    style: MaterialTypography.body_medium;
-                    color: MaterialPalette.on_surface_variant;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: 6px;
+
+                    if PlayerState.has-track && (PlayerState.current.offline || PlayerState.current.kept): VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+
+                        TooltipArea {
+                            width: 16px;
+                            height: 16px;
+                            tooltip: !PlayerState.current.kept ? @tr("Cached on this computer")
+                                : PlayerState.current.offline ? @tr("Kept offline")
+                                : @tr("Waiting to be downloaded");
+
+                            Icon {
+                                width: 16px;
+                                source: PlayerState.current.kept ? AppIcons.offline-kept : AppIcons.offline-cached;
+                                colorize: PlayerState.current.kept && PlayerState.current.offline ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
+                            }
+                        }
+                    }
+
+                    MaterialText {
+                        text: PlayerState.current.artist;
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
+                    }
                 }
             }
 

@@ -18,6 +18,7 @@
 pub mod api;
 pub mod auth;
 mod clients;
+mod download;
 mod innertube;
 mod json;
 mod lyrics;

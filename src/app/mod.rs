@@ -11,8 +11,10 @@ mod desktop;
 mod identity;
 mod listing;
 mod models;
+mod offline;
 mod playback;
 mod playlists;
+mod prefetch;
 mod profiles;
 mod settings;
 mod system;
@@ -44,7 +46,7 @@ use crate::{
         update::Outcome,
     },
     shutdown,
-    storage::{AppPaths, Cache, Store, Writer},
+    storage::{AppPaths, Cache, Store, TrackRecord, Writer},
     ui::{
         AppState, AppWindow, AuthState, BrowserState, EqState, LoadState, NoticeKind, Page,
         PlayerState, PlaylistState, SearchFilter, UpdateState, artwork::Artwork,
@@ -53,7 +55,7 @@ use crate::{
     ytm::{
         self, Library, Locale, YtMusic,
         auth::DeviceCode,
-        model::{Account, Feed, Item, Lyrics, Radio},
+        model::{Account, Feed, Item, Lyrics, Radio, Song},
     },
 };
 
@@ -65,6 +67,7 @@ use self::{
     desktop::Desktop,
     identity::Identity,
     models::{Bound, External, Tracks},
+    offline::Offline,
     playback::Playback,
     playlists::{Created, Playlists},
     settings::Settings,
@@ -173,6 +176,19 @@ enum Msg {
     Tray(tray::Event),
     ImportDone(Option<Profile>),
     CacheSize(u64),
+    /// Tracks were stored, evicted, pinned or unpinned: look again.
+    CacheChanged,
+    /// What the cache index says, and the bytes the caches take.
+    Offline {
+        records: Vec<TrackRecord>,
+        bytes: u64,
+    },
+    /// The songs of a list that is to be kept offline.
+    ListToKeep {
+        epoch: u64,
+        id: String,
+        result: Result<Vec<Song>, String>,
+    },
     /// Show a notice.
     Failed(NoticeKind, String),
     UpdateChecked(Checked),
@@ -206,6 +222,7 @@ struct Controller {
     saved: Settings,
     writer: Option<Writer<Settings>>,
     cache: Option<Cache>,
+    offline: Offline,
     mpris: Mpris,
     /// The tray icon and the window's modes.
     desktop: Desktop,
@@ -369,7 +386,9 @@ impl Controller {
             // The receiver only disappears when the app is closing.
             let _ = icon.send(Msg::Tray(event));
         });
+        let offline = Offline::start(&runtime, &yt, &tx, cache.as_ref());
         Ok(Self {
+            offline,
             window: window.as_weak(),
             runtime,
             yt,
@@ -417,6 +436,7 @@ impl Controller {
     fn start(&mut self, window: &AppWindow, open: Vec<Source>) {
         self.theme.set_brand_now();
         self.apply_settings(window);
+        self.request_offline();
         self.refresh_devices(window);
 
         let eq = window.global::<EqState>();
@@ -460,6 +480,7 @@ impl Controller {
         self.sync_mpris();
         self.sync_desktop();
         self.sync_visualizer();
+        self.sync_offline();
         self.save_settings();
         if self.notice_until.is_some_and(|t| t <= Instant::now()) {
             self.notice_until = None;
@@ -521,6 +542,9 @@ impl Controller {
             Msg::Tray(event) => self.on_tray(event),
             Msg::ImportDone(profile) => self.on_import_done(profile),
             Msg::CacheSize(bytes) => self.on_cache_size(bytes),
+            Msg::CacheChanged => self.request_offline(),
+            Msg::Offline { records, bytes } => self.on_offline(records, bytes),
+            Msg::ListToKeep { epoch, id, result } => self.on_list_to_keep(epoch, id, result),
             Msg::Failed(kind, detail) => {
                 // A failed import is over; another may be started.
                 if matches!(
@@ -704,6 +728,12 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     });
 
     on!(app, on_clear_cache, |c| { c.clear_cache() });
+    on!(app, on_keep_track, |c, id: SharedString, keep: bool| {
+        c.keep_track(&id, keep)
+    });
+    on!(app, on_keep_list, |c, id: SharedString, keep: bool| {
+        c.keep_list(&id, keep)
+    });
     on!(app, on_open_support, |c| { c.open_support() });
     on!(app, on_set_mini, |c, mini: bool| { c.set_mini(mini) });
 

@@ -1,5 +1,5 @@
-import { MaterialPalette, MaterialTypography, MaterialText, StateLayerArea, Icon } from "@material";
-import { TrackData, AppIcons, PlaylistState } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, StateLayerArea, Icon, PopupMenu } from "@material";
+import { AppState, TrackData, AppIcons, PlaylistState } from "../state.slint";
 import { Cover } from "cover.slint";
 import { TipIconButton, TooltipArea } from "tooltip.slint";
 
@@ -22,6 +22,16 @@ export component TrackRow {
     callback clicked();
     callback like-clicked();
 
+    // Where the context menu was asked for.
+    property <length> menu-x;
+    property <length> menu-y;
+
+    function open-menu(x: length, y: length) {
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+
     height: root.compact ? 56px : 64px;
     accessible-role: list-item;
     accessible-label: root.track.title + " — " + root.track.artist + (root.marked ? " — " + root.status : "");
@@ -31,6 +41,18 @@ export component TrackRow {
         border_radius: 12px;
         color: MaterialPalette.on_surface;
         clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if root.track.online && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.open-menu(self.mouse-x, self.mouse-y);
+            }
+        }
+        key-pressed(event) => {
+            if root.track.online && event.text == Key.Menu {
+                root.open-menu(48px, root.height / 2);
+                return accept;
+            }
+            reject
+        }
 
         Rectangle {
             border-radius: 12px;
@@ -132,6 +154,26 @@ export component TrackRow {
                         }
                     }
 
+                    if root.track.offline || root.track.kept: VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+
+                        TooltipArea {
+                            width: 14px;
+                            height: 14px;
+                            tooltip: !root.track.kept ? @tr("Cached on this computer")
+                                : root.track.offline ? @tr("Kept offline")
+                                : @tr("Waiting to be downloaded");
+                            clicked => { root.clicked(); }
+
+                            Icon {
+                                width: 14px;
+                                source: root.track.kept ? AppIcons.offline-kept : AppIcons.offline-cached;
+                                colorize: root.track.kept && root.track.offline ? MaterialPalette.primary : MaterialPalette.on_surface_variant;
+                            }
+                        }
+                    }
+
                     MaterialText {
                         text: root.track.artist;
                         style: MaterialTypography.body_small;
@@ -183,6 +225,24 @@ export component TrackRow {
                 color: MaterialPalette.on_surface_variant;
                 horizontal-alignment: right;
                 vertical-alignment: center;
+            }
+        }
+    }
+
+    menu := PopupMenu {
+        x: min(root.menu-x, root.width - self.width);
+        y: root.menu-y;
+        width: 240px;
+        items: [
+            { text: root.track.kept ? @tr("Don't keep offline") : @tr("Keep offline"), enabled: AppState.cache-mb >= 0 },
+            { text: @tr("Add to playlists…"), enabled: true },
+        ];
+        activated(index) => {
+            menu.close();
+            if index == 0 {
+                AppState.keep-track(root.track.id, !root.track.kept);
+            } else {
+                PlaylistState.open(root.track.id);
             }
         }
     }

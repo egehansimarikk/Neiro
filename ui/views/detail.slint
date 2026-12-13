@@ -97,6 +97,13 @@ export component DetailView {
                             enabled: AppState.detail-songs.length > 0;
                             clicked => { AppState.play-list("detail", -1); }
                         }
+
+                        if AppState.detail-can-keep: TonalButton {
+                            icon: AppState.detail-kept ? AppIcons.offline-kept : AppIcons.offline-cached;
+                            text: AppState.detail-kept ? @tr("Kept offline") : @tr("Keep offline");
+                            enabled: AppState.detail-kept || AppState.detail-total > 0;
+                            clicked => { AppState.keep-list(AppState.detail-id, !AppState.detail-kept); }
+                        }
                     }
                 }
             }

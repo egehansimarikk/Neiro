@@ -1,5 +1,5 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea } from "@material";
-import { CardData, CardKind, AppIcons } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, StateLayerArea, Icon, PopupMenu } from "@material";
+import { AppState, CardData, CardKind, AppIcons } from "../state.slint";
 import { Cover } from "cover.slint";
 import { TipFilledIconButton } from "tooltip.slint";
 
@@ -13,6 +13,16 @@ export component MediaCard {
 
     property <bool> is-artist: root.card.kind == CardKind.artist;
 
+    // Where the context menu was asked for.
+    property <length> menu-x;
+    property <length> menu-y;
+
+    function open-menu(x: length, y: length) {
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+
     width: root.size;
     accessible-role: button;
     accessible-label: root.card.title;
@@ -23,6 +33,18 @@ export component MediaCard {
         border_radius: 12px;
         color: MaterialPalette.on_surface;
         clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if root.card.keepable && event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.open-menu(self.mouse-x, self.mouse-y);
+            }
+        }
+        key-pressed(event) => {
+            if root.card.keepable && event.text == Key.Menu {
+                root.open-menu(12px, 12px);
+                return accept;
+            }
+            reject
+        }
 
         VerticalLayout {
             padding: 6px;
@@ -35,6 +57,23 @@ export component MediaCard {
                     source: root.card.cover;
                     round: root.is-artist;
                     radius: 10px;
+                }
+
+                if root.card.kept: Rectangle {
+                    x: 8px;
+                    y: 8px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: MaterialPalette.secondary_container;
+                    accessible-role: image;
+                    accessible-label: @tr("Kept offline");
+
+                    Icon {
+                        width: 16px;
+                        source: AppIcons.offline-kept;
+                        colorize: MaterialPalette.on_secondary_container;
+                    }
                 }
 
                 if !root.is-artist: Rectangle {
@@ -66,6 +105,19 @@ export component MediaCard {
                 color: MaterialPalette.on_surface_variant;
                 horizontal-alignment: root.is-artist ? center : left;
             }
+        }
+    }
+
+    menu := PopupMenu {
+        x: min(root.menu-x, root.width - self.width);
+        y: root.menu-y;
+        width: 220px;
+        items: [
+            { text: root.card.kept ? @tr("Don't keep offline") : @tr("Keep offline"), enabled: true },
+        ];
+        activated(index) => {
+            menu.close();
+            AppState.keep-list(root.card.id, !root.card.kept);
         }
     }
 }

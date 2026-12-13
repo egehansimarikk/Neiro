@@ -2,6 +2,7 @@
 
 use std::{
     fs::File,
+    io::{self, Read, Seek, SeekFrom},
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -19,7 +20,7 @@ use symphonia::core::{
 };
 
 use super::{
-    Error, Remote, Source, TrackInfo,
+    CachedFile, Error, Remote, Source, TrackInfo,
     http::{Abort, HttpSource, OnComplete},
     resample::StereoResampler,
 };
@@ -79,14 +80,8 @@ pub fn open(
         }
         Source::Url(url) => http(url.clone(), None, abort)?,
         Source::Remote(remote) => {
-            if let Some(path) = remote.cached() {
-                let cached = File::open(&path)
-                    .map_err(|source| Error::OpenFile { path, source })
-                    .and_then(|cached| {
-                        let (media, byte_len) = file(cached);
-                        probe(media, byte_len, &Hint::new(), ctx.out_rate)
-                    });
-                match cached {
+            if let Some(copy) = remote.cached() {
+                match probe_cached(copy, ctx.out_rate) {
                     Ok(decoded) => return Ok(decoded),
                     Err(err) => {
                         tracing::warn!(%err, "unreadable cached stream; downloading it again");
@@ -94,8 +89,20 @@ pub fn open(
                     }
                 }
             }
-            let url = resolve(remote, ctx, abort.as_ref())?;
-            http(url, Some(remote.keeper()), abort)?
+            let online = resolve(remote, ctx, abort.as_ref())
+                .and_then(|url| http(url, Some(remote.keeper()), abort));
+            match online {
+                Ok(stream) => stream,
+                Err(Error::Interrupted) => return Err(Error::Interrupted),
+                // Offline, or YouTube said no: any copy is better than silence.
+                Err(err) => {
+                    let Some(copy) = remote.fallback() else {
+                        return Err(err);
+                    };
+                    tracing::info!(%err, "no stream; playing the cached copy");
+                    return probe_cached(copy, ctx.out_rate);
+                }
+            }
         }
     };
     probe(media, byte_len, &hint, ctx.out_rate)
@@ -104,6 +111,37 @@ pub fn open(
 fn file(file: File) -> (Box<dyn MediaSource>, Option<u64>) {
     let len = file.byte_len();
     (Box::new(file), len)
+}
+
+/// A cached stream as symphonia reads it.
+struct CachedMedia(Box<dyn CachedFile>);
+
+impl Read for CachedMedia {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for CachedMedia {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl MediaSource for CachedMedia {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.0.size())
+    }
+}
+
+fn probe_cached(copy: Box<dyn CachedFile>, out_rate: u32) -> Result<Box<dyn PcmSource>, Error> {
+    let len = copy.size();
+    let media = Box::new(CachedMedia(copy));
+    probe(media, Some(len), &Hint::new(), out_rate)
 }
 
 /// `byte_len` is the file's size, which a stream may keep from `media` (see [`HttpSource`]).

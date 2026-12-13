@@ -39,14 +39,26 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 pub type ResolveFuture = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
 
+/// A complete stream on disk.
+pub trait CachedFile: std::io::Read + std::io::Seek + Send + Sync {
+    /// Its length in bytes.
+    fn size(&self) -> u64;
+}
+
 /// Looks up the HTTP URL of a [`Remote`] stream. Such URLs are signed and short-lived, so they
 /// are fetched when the track is opened, not when it is queued. It may also keep complete streams,
 /// so a replay needs no network; those methods may block (never called on the UI thread).
 pub trait Resolve: Send + Sync {
     fn resolve(&self, id: Arc<str>) -> ResolveFuture;
 
-    /// A complete copy on disk.
-    fn cached(&self, _id: &str) -> Option<PathBuf> {
+    /// A complete copy on disk, to be played instead of asking the network.
+    fn cached(&self, _id: &str) -> Option<Box<dyn CachedFile>> {
+        None
+    }
+
+    /// Any copy at all, such as one of lower quality than `cached` would give: played when the
+    /// stream cannot be had.
+    fn fallback(&self, _id: &str) -> Option<Box<dyn CachedFile>> {
         None
     }
 
@@ -76,8 +88,12 @@ impl Remote {
         self.resolver.resolve(Arc::clone(&self.id))
     }
 
-    fn cached(&self) -> Option<PathBuf> {
+    fn cached(&self) -> Option<Box<dyn CachedFile>> {
         self.resolver.cached(&self.id)
+    }
+
+    fn fallback(&self) -> Option<Box<dyn CachedFile>> {
+        self.resolver.fallback(&self.id)
     }
 
     fn discard(&self) {

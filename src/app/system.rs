@@ -147,13 +147,14 @@ impl Controller {
             return;
         };
         self.covers.forget_requests();
+        self.offline.look_again();
         let tx = self.tx.clone();
         self.runtime.spawn_blocking(move || {
             if let Err(err) = cache.clear() {
                 // The receiver only disappears when the app is closing.
                 let _ = tx.send(Msg::Failed(NoticeKind::Request, err.to_string()));
             }
-            let _ = tx.send(Msg::CacheSize(cache.usage()));
+            let _ = tx.send(Msg::CacheChanged);
         });
     }
 }

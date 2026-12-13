@@ -353,7 +353,7 @@ export component AudioSettingsView {
 
             if AppState.cache-mb >= 0: SettingsCard {
                 MaterialText {
-                    text: @tr("Storage");
+                    text: @tr("Storage & cache");
                     style: MaterialTypography.title_large;
                     color: MaterialPalette.on_surface;
                 }
@@ -361,18 +361,63 @@ export component AudioSettingsView {
                 SettingRow {
                     icon: AppIcons.album;
                     title: @tr("Cache");
-                    subtitle: @tr("{} MB of artwork, audio and pages", AppState.cache-mb);
+                    subtitle: @tr("{0} MB of artwork, audio and pages, {1} MB kept offline", AppState.cache-mb, AppState.kept-mb);
+                }
+
+                SettingRow {
+                    icon: AppIcons.tune;
+                    title: @tr("Maximum audio cache size");
+                    subtitle: @tr("The songs not played for longest go first; kept ones stay");
+
+                    LevelSlider {
+                        width: 160px;
+                        y: (parent.height - self.height) / 2;
+                        label: @tr("Maximum audio cache size");
+                        minimum: 1;
+                        maximum: 20;
+                        step: 1;
+                        value: AppState.cache-limit-mb / 512;
+                        edited(v) => { AppState.cache-limit-mb = round(v) * 512; }
+                    }
+
+                    MaterialText {
+                        width: 72px;
+                        text: AppState.cache-limit-mb < 1024 ? @tr("{} MB", AppState.cache-limit-mb) : @tr("{} GB", AppState.cache-limit-mb / 1024);
+                        style: MaterialTypography.label_large;
+                        color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.queue;
+                    title: @tr("Auto-Prefetch");
+                    subtitle: @tr("Download the next songs in the queue before they play");
 
                     VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
-                        TextButton {
+                        Switch {
+                            checked <=> AppState.prefetch;
+                        }
+                    }
+                }
+
+                SettingRow {
+                    icon: AppIcons.close;
+                    title: @tr("Clear Unpinned Cache");
+                    subtitle: @tr("Songs kept offline are not removed");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        TonalButton {
                             text: @tr("Clear");
                             clicked => { AppState.clear-cache(); }
                         }
                     }
                 }
-
             }
 
             SettingsCard {

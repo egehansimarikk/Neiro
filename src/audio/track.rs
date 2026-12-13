@@ -471,4 +471,44 @@ mod tests {
             }
         );
     }
+
+    /// Lookup always fails, as without a network; a sealed copy is all there is.
+    struct Offline(std::path::PathBuf, crate::storage::CacheKey);
+
+    impl Resolve for Offline {
+        fn resolve(&self, _id: Arc<str>) -> ResolveFuture {
+            Box::pin(async { Err("unreachable".to_owned()) })
+        }
+
+        fn fallback(&self, _id: &str) -> Option<Box<dyn crate::audio::CachedFile>> {
+            let reader = crate::storage::BlockReader::open(&self.0, self.1.clone()).ok()?;
+            Some(Box::new(reader))
+        }
+    }
+
+    #[test]
+    fn plays_the_sealed_copy_when_there_is_no_stream() {
+        let dir = crate::storage::test_dir("offline-track");
+        let key = crate::storage::CacheKey::load_or_create(&dir.join("cache.key")).unwrap();
+        let sealed = key.seal(include_bytes!("testdata/fragmented.m4a")).unwrap();
+        std::fs::write(dir.join("copy"), sealed).unwrap();
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let ctx = OpenContext {
+            client: reqwest::Client::new(),
+            runtime: runtime.handle().clone(),
+            out_rate: 48_000,
+        };
+        let (tx, _rx) = crossbeam::channel::unbounded();
+        let resolver = Arc::new(Offline(dir.join("copy"), key));
+        let source = Source::Remote(Remote::new("a", resolver));
+        let mut track = Track::spawn(1, source, 0.0, ctx, tx).unwrap();
+        let (out, _) = drain(&mut track);
+        assert!(!out.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

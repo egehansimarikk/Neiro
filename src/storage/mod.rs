@@ -1,5 +1,6 @@
 //! Persistence: XDG directories, private files (sign-in), the settings database and the LRU cache.
 
+mod blocks;
 pub mod cache;
 mod db;
 pub mod paths;
@@ -8,7 +9,8 @@ mod token;
 
 use std::path::PathBuf;
 
-pub use cache::{Cache, Kind as CacheKind};
+pub use blocks::{BlockReader, CacheKey};
+pub use cache::{Cache, Kind as CacheKind, TrackMeta, TrackRecord};
 pub use db::{Store, Writer};
 pub use paths::{AppPaths, UserDirs};
 pub use private::PrivateFile;

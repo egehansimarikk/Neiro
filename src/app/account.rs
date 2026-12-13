@@ -63,6 +63,8 @@ impl Controller {
     }
 
     pub(super) fn on_restored(&mut self, signed_in: bool) {
+        self.offline.ready = true;
+        self.request_offline();
         self.set_auth(|auth| auth.set_signed_in(signed_in));
         self.show_browser_link();
         if signed_in {
@@ -220,6 +222,8 @@ impl Controller {
     }
 
     pub(super) fn sign_out(&mut self) {
+        // Nothing may be downloading while what was kept is deleted.
+        self.offline.stop();
         let yt = Arc::clone(&self.yt);
         self.spawn(async move {
             if let Err(err) = yt.sign_out().await {
@@ -230,6 +234,8 @@ impl Controller {
     }
 
     pub(super) fn on_signed_out(&mut self) {
+        self.offline.ready = true;
+        self.request_offline();
         self.set_auth(|auth| auth.set_signed_in(self.yt.session().is_signed_in()));
         self.liked.clear();
         self.clear_library();

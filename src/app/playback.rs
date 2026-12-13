@@ -1,17 +1,19 @@
 //! The play queue, the audio engine and everything about the current track: transport, radio,
 //! lyrics, artwork theming.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
+use crossbeam::channel::Sender;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
     audio::{
-        DeviceInfo, Engine, EngineEvent, OutputInfo, Remote, Resolve, ResolveFuture, Source,
-        TrackInfo,
+        CachedFile, DeviceInfo, Engine, EngineEvent, OutputInfo, Remote, Resolve, ResolveFuture,
+        Source, TrackInfo,
         eq::{BAND_COUNT, BAND_LABELS, EqSettings, Preset},
     },
     player::{PlayQueue, RepeatMode},
+    storage::{BlockReader, TrackMeta},
     ui::{self, AppWindow, EqBand, EqState, LyricLine, LyricsState, NoticeKind, PlayerState},
     ytm::{
         YtMusic,
@@ -22,7 +24,8 @@ use crate::{
 use super::{
     Controller, Msg,
     covers::{LARGE, ROW},
-    models::Entry,
+    models::{Entry, Tracks},
+    offline::meta_of,
 };
 
 const WAVEFORM_BARS: usize = 96;
@@ -35,25 +38,39 @@ const MAX_FAILURES: usize = 3;
 /// Ask for more of the radio when this few songs are left.
 const RADIO_LOW_WATER: usize = 5;
 
-/// Hands YouTube stream lookup to the engine's track threads.
-struct Resolver(Arc<YtMusic>);
+/// Hands YouTube stream lookup and the disk cache to the engine's track threads.
+struct Resolver {
+    yt: Arc<YtMusic>,
+    meta: TrackMeta,
+    tx: Sender<Msg>,
+}
+
+fn boxed(copy: Option<BlockReader>) -> Option<Box<dyn CachedFile>> {
+    copy.map(|c| Box::new(c) as Box<dyn CachedFile>)
+}
 
 impl Resolve for Resolver {
     fn resolve(&self, id: Arc<str>) -> ResolveFuture {
-        let yt = Arc::clone(&self.0);
+        let yt = Arc::clone(&self.yt);
         Box::pin(async move { yt.stream_url(&id).await.map_err(|e| e.to_string()) })
     }
 
-    fn cached(&self, id: &str) -> Option<PathBuf> {
-        self.0.cached_audio(id)
+    fn cached(&self, id: &str) -> Option<Box<dyn CachedFile>> {
+        boxed(self.yt.cached_audio(id))
+    }
+
+    fn fallback(&self, id: &str) -> Option<Box<dyn CachedFile>> {
+        boxed(self.yt.offline_audio(id))
     }
 
     fn store(&self, id: &str, bytes: &[u8]) {
-        self.0.store_audio(id, bytes);
+        self.yt.store_audio(id, &self.meta, bytes);
+        // The receiver only disappears when the app is closing.
+        let _ = self.tx.send(Msg::CacheChanged);
     }
 
     fn discard(&self, id: &str) {
-        self.0.discard_audio(id);
+        self.yt.discard_audio(id);
     }
 }
 
@@ -96,6 +113,23 @@ impl Playback {
 
     pub fn is_ended(&self) -> bool {
         self.ended
+    }
+
+    /// The current track has been asked for and not opened yet.
+    pub fn is_opening(&self) -> bool {
+        self.playing
+            && self
+                .current_token
+                .is_some_and(|t| !self.infos.contains_key(&t))
+    }
+
+    /// The current song once it has opened, with its engine token; a retry of it is left out.
+    pub fn opened_song<'a>(&self, tracks: &'a Tracks) -> Option<(u64, &'a Song)> {
+        let token = self.current_token?;
+        if self.retried || !self.infos.contains_key(&token) {
+            return None;
+        }
+        Some((token, tracks.song(*self.queue.current()?)?))
     }
 
     pub fn position(&self) -> f64 {
@@ -148,7 +182,11 @@ impl Controller {
         match self.tracks.get(index)? {
             Entry::Song(song) => Some(Source::Remote(Remote::new(
                 &song.video_id,
-                Arc::new(Resolver(Arc::clone(&self.yt))),
+                Arc::new(Resolver {
+                    yt: Arc::clone(&self.yt),
+                    meta: meta_of(song),
+                    tx: self.tx.clone(),
+                }),
             ))),
             Entry::External(e) => Some(e.source.clone()),
         }

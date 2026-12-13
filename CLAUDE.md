@@ -16,6 +16,7 @@ do not quietly work around it.
 | Audio + artwork cache, cached player JS | `$XDG_CACHE_HOME/neiro` (fallback `~/.cache/neiro`) |
 | OAuth tokens (M3) | `$XDG_CONFIG_HOME/neiro/oauth.json`, mode `0600` |
 | Browser session (playlist changes, optional) | `$XDG_CONFIG_HOME/neiro/browser.json`, mode `0600`, deleted on sign-out |
+| Key for cached audio | `$XDG_CONFIG_HOME/neiro/cache.key`, mode `0600` |
 | Account name + picture address | `$XDG_CACHE_HOME/neiro/account.json`, mode `0600`, deleted on sign-out |
 | Downloaded updates (M4) | `$XDG_CACHE_HOME/neiro/updates/` |
 | Source + releases | `github.com/egehansimarikk/Neiro` |
@@ -68,7 +69,8 @@ src/
                    (playlist memberships, "Add to playlists" and "New playlist" dialogs), account.rs (sign-in, likes), identity.rs (account name/avatar),
                    models.rs (tracks, Slint models),
                    covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
-                   browser.rs (connecting a browser session for playlist changes),
+                   offline.rs (what is cached or kept offline, the audio limit), prefetch.rs
+                   (background download worker), browser.rs (connecting a browser session for playlist changes),
                    system.rs (MPRIS state and commands, cache size), desktop.rs (tray, close to
                    tray, mini player), visualizer.rs (spectrum timer), profiles.rs (AutoEQ import),
                    update.rs (update check and dialog)
@@ -92,6 +94,7 @@ src/
                                playlist writes
                    auth.rs     OAuth2 device flow, refresh, sign-out; the browser session and its
                                SAPISIDHASH header
+                   download.rs (a whole stream, for caching ahead)
                    model.rs, parse.rs (WEB_REMIX, account menu), tv.rs (TV tiles and shelves),
                    personal.rs (signed-in rows from the library, pure logic), json.rs
                    lyrics.rs   LRCLIB fallback and `.lrc` parser
@@ -102,7 +105,8 @@ src/
                    install.rs (install-type detection), update.rs (release check, download,
                    verify, install)
   storage/         paths.rs (XDG), private.rs (0600 JSON files), token.rs (OAuth file), db.rs (redb settings + writer thread),
-                   cache.rs (size-bounded LRU: covers, audio, metadata)
+                   cache.rs (size-bounded LRU: covers, audio, metadata), cache/tracks.rs (track
+                   records, keep offline), blocks.rs (encrypted audio file format)
 ui/
   main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
   state.slint      shared structs + globals (AppState, PlayerState, EqState)
@@ -202,7 +206,9 @@ types from the domain modules.
 | Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration, **Matroska only**: fragmented MP4 without one global `sidx` states a length of 0 or of the first fragment); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made WebM, AAC/M4A, Ogg |
 | Test audio | `Source::Synth` (generated tones, `audio/test_synth.rs`) exists only under `cfg(test)`. The app plays `Source::Remote` (video id, URL resolved on the track thread), `Url` and `File`. | engine tests without network or media files |
 | Storage | `redb` (pure Rust) rather than SQLite. | no C dependency |
-| Caches (M4) | `cache.redb` indexes one file per entry under `covers/` (200 MiB), `audio/` (1 GiB) and `metadata/` (32 MiB), least recently used evicted first. Metadata = Home (1 h), Explore and pages (6 h), lyrics (30 d), keyed by language; an expired answer still serves when the request fails. **Personal feeds, pages and library are never cached.** The one exception (owner decision) is the account's name and picture, removed on sign-out. A stream is cached only once downloaded completely; copies fetched with the account are keyed apart, and a signed-in account only replays those until it is known not to get Premium streams. | replay and startup without the network; no personal data left behind after sign-out |
+| Caches (M4; audio reworked 2026-12-13, owner request) | `cache.redb` indexes one file per entry under `covers/` (200 MiB), `audio/` (2 GiB by default, 512 MiB to 10 GiB in Settings) and `metadata/` (32 MiB), least recently used evicted first. Metadata = Home (1 h), Explore and pages (6 h), lyrics (30 d), keyed by language; an expired answer still serves when the request fails. **Personal feeds, pages and library are never cached.** Exceptions (owner decisions): the account's name and picture, and a record per cached or kept track (title, artists, album, artwork address, size, bitrate, plays, pinned, kept lists). Sign-out deletes both, and all cached audio, kept tracks too. A stream is cached only once downloaded completely; copies fetched with the account are keyed apart, and a signed-in account only replays those until it is known not to get Premium streams, or when no stream can be had. | replay and offline playback; no personal data left behind after sign-out |
+| Audio cache files | 64 KiB blocks sealed with XChaCha20-Poly1305 (`storage/blocks.rs`); key in `$XDG_CONFIG_HOME/neiro/cache.key` (0600, made on first use). It detects damage and keeps copied files from being playable; it is no protection against whoever can read the home directory. Plain files of 0.1.4 are removed when first asked for. | owner request |
+| Keep offline and prefetch | Kept tracks are never evicted or cleared, and may exceed the limit. Keeping a playlist, album, mix or the liked songs keeps the songs it lists then; later additions are not picked up. The worker (`app/prefetch.rs`) downloads the next 3 queued songs (Settings: Auto-Prefetch), then kept tracks that are missing, and drops a download the queue no longer wants. Kept and cached tracks are listed in Library → Offline, also signed out. **Downloading ahead and offline playback are not verified live** | owner request |
 | One instance holds storage (M4) | A second Neiro cannot lock the databases: it runs without saved settings, cache or automatic update checks. | redb takes an exclusive lock |
 | MPRIS name (M4) | Ask whether `org.mpris.MediaPlayer2.neiro` is owned before claiming it; else use `.instance<pid>`. | zbus requests names with "replace existing", so a second instance silently stole the first one's media keys |
 | EQ profiles (M4) | An AutoEQ parametric file (≤10 filters) replaces the ten fixed bands while active; its gains are not fitted to the sliders, which are disabled meanwhile. The file is picked with the XDG desktop portal (over the zbus that MPRIS brings). | exact correction; no file-dialog dependency |
@@ -354,7 +360,8 @@ M4: `mpris-server` 0.11.0 (`tokio`; brings zbus 6), `futures-util` 0.3 (signal s
 features); `tokio` also has `fs`, `io-util`. CI-only tools (not crate deps): `cargo-deb`,
 `cargo-generate-rpm`.
 After M4: `ksni` 0.3.8 (Unlicense, `tokio`; brings zbus 5 beside MPRIS's zbus 6), `realfft` 3.5
-(already used by `rubato`); for the browser session `sha1` 0.11, `aes` 0.9, `cbc` 0.2, `pbkdf2` 0.13.
+(already used by `rubato`); for the browser session `sha1` 0.11, `aes` 0.9, `cbc` 0.2, `pbkdf2` 0.13;
+for the audio cache `chacha20poly1305` 0.10.
 Add a dependency only in the milestone that uses it. Prefer pure-Rust crates; ask before adding
 anything that links a C library not listed here.
 

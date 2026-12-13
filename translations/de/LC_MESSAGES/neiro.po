@@ -387,14 +387,8 @@ msgstr "Profil entfernen"
 msgid "An imported profile is active. Choose a preset to use the sliders."
 msgstr "Ein importiertes Profil ist aktiv. Wähle eine Voreinstellung, um die Regler zu nutzen."
 
-msgid "Storage"
-msgstr "Speicher"
-
 msgid "Cache"
 msgstr "Cache"
-
-msgid "{} MB of artwork, audio and pages"
-msgstr "{} MB an Covern, Audio und Seiten"
 
 msgid "Clear"
 msgstr "Leeren"
@@ -668,3 +662,56 @@ msgstr "Neiro unterstützen"
 
 msgid "Support development on Kreosus"
 msgstr "Entwicklung auf Kreosus unterstützen"
+
+msgid "Cached on this computer"
+msgstr "Auf diesem Computer zwischengespeichert"
+
+msgid "Kept offline"
+msgstr "Offline behalten"
+
+msgid "Waiting to be downloaded"
+msgstr "Wartet auf den Download"
+
+msgid "Don't keep offline"
+msgstr "Nicht mehr offline behalten"
+
+msgid "Keep offline"
+msgstr "Offline behalten"
+
+msgid "Offline"
+msgstr "Offline"
+
+msgid "Storage & cache"
+msgstr "Speicher und Cache"
+
+msgid "{0} MB of artwork, audio and pages, {1} MB kept offline"
+msgstr "{0} MB Cover, Audio und Seiten, davon {1} MB offline behalten"
+
+msgid "Maximum audio cache size"
+msgstr "Maximale Größe des Audio-Caches"
+
+msgid "The songs not played for longest go first; kept ones stay"
+msgstr "Am längsten nicht gespielte Titel werden zuerst entfernt; behaltene bleiben"
+
+msgid "{} MB"
+msgstr "{} MB"
+
+msgid "{} GB"
+msgstr "{} GB"
+
+msgid "Auto-Prefetch"
+msgstr "Automatisch vorladen"
+
+msgid "Download the next songs in the queue before they play"
+msgstr "Die nächsten Titel der Warteschlange vor dem Abspielen herunterladen"
+
+msgid "Clear Unpinned Cache"
+msgstr "Nicht behaltene Daten löschen"
+
+msgid "Songs kept offline are not removed"
+msgstr "Offline behaltene Titel werden nicht entfernt"
+
+msgid "{n} song available offline"
+msgid_plural "{n} songs available offline"
+msgstr[0] "{n} Titel offline verfügbar"
+msgstr[1] "{n} Titel offline verfügbar"

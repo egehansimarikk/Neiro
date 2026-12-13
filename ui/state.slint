@@ -12,6 +12,8 @@ export struct TrackData {
     liked: bool,
     in-playlist: bool, // in one of the account's playlists
     online: bool, // a YouTube song, not an opened file
+    offline: bool, // its audio is on disk
+    kept: bool, // kept offline: never evicted
     artist-id: string, // page ids, empty when unknown
     album-id: string,
 }
@@ -24,6 +26,8 @@ export struct CardData {
     subtitle: string,
     cover: image,
     kind: CardKind,
+    keepable: bool, // can be kept offline
+    kept: bool,
 }
 
 // `server` rows are titled by YouTube; the others are put together from the account's collection.
@@ -134,6 +138,8 @@ export global AppIcons {
     out property <image> mini-player: @image-url("icons/picture_in_picture.svg");
     out property <image> full-window: @image-url("icons/open_in_full.svg");
     out property <image> window: @image-url("icons/web_asset.svg");
+    out property <image> offline-kept: @image-url("icons/offline_pin.svg");
+    out property <image> offline-cached: @image-url("icons/download_done.svg");
 }
 
 // Navigation, content and settings.
@@ -197,7 +203,7 @@ export global AppState {
 
     callback search-changed(query: string, filter: SearchFilter);
     callback play-track(id: string); // the song, then its radio
-    callback play-list(list: string, index: int); // "detail" or "liked", from this row on
+    callback play-list(list: string, index: int); // "detail", "liked" or "offline", from this row on
     callback list-changed(list: string); // its filter or sort
     callback play-card(id: string, shuffle: bool);
     callback open-page(id: string);
@@ -224,6 +230,17 @@ export global AppState {
 
     // Space used by the artwork, audio and metadata caches; negative when there is no cache.
     in property <int> cache-mb: -1;
+    in property <int> kept-mb;
+    in-out property <int> cache-limit-mb: 2048;
+    in-out property <bool> prefetch: true;
+    // What plays without the network, and keeping things that way.
+    in property <[TrackData]> offline-songs;
+    in property <string> detail-id;
+    in property <bool> detail-can-keep;
+    in property <bool> detail-kept;
+    in property <bool> liked-kept;
+    callback keep-track(id: string, keep: bool);
+    callback keep-list(id: string, keep: bool); // a page or tile id, or "liked"
     callback clear-cache();
     callback open-support(); // the donation page, in the web browser
 }

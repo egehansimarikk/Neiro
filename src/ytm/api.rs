@@ -15,6 +15,7 @@ use super::{
     Error,
     auth::{BrowserCookie, BrowserLink, BrowserSession, Session},
     clients::{ANDROID_MUSIC, TV, WEB_REMIX},
+    download,
     innertube::{Auth, InnerTube, Locale, PlaylistWrite},
     json::str_at,
     lyrics,
@@ -28,7 +29,10 @@ use super::{
     stream::{self, Cache, Streams},
     tv,
 };
-use crate::storage::{AppPaths, Cache as DiskCache, CacheKind, PrivateFile, TokenStore};
+use crate::storage::{
+    AppPaths, BlockReader, Cache as DiskCache, CacheKey, CacheKind, PrivateFile, TokenStore,
+    TrackMeta,
+};
 
 /// Extra Home sections to load after the first response.
 const HOME_CONTINUATIONS: usize = 3;
@@ -84,8 +88,12 @@ pub struct YtMusic {
     remembered: Mutex<Remembered>,
     /// Anonymous feeds, pages and lyrics (never the account's), and complete audio streams.
     disk: Option<DiskCache>,
+    /// What cached audio is sealed with; without it no audio is cached.
+    audio_key: Option<CacheKey>,
     /// Videos that failed to play: their cached copy is not to be trusted.
     distrusted: Mutex<HashSet<String>>,
+    /// Videos whose cached copy was handed out to be played.
+    from_disk: Mutex<HashSet<String>>,
 }
 
 fn body(key: &str, value: &str) -> Map<String, Value> {
@@ -237,6 +245,11 @@ impl YtMusic {
             .build()?;
         let token_store = TokenStore::new(paths.oauth_file());
         let session = Arc::new(Session::new(http.clone(), token_store));
+        let audio_key = disk.as_ref().and_then(|_| {
+            CacheKey::load_or_create(&paths.cache_key_file())
+                .inspect_err(|err| tracing::warn!(?err, "audio will not be cached"))
+                .ok()
+        });
         Ok(Self {
             innertube: InnerTube::new(http.clone(), Arc::clone(&session), locale),
             session,
@@ -247,7 +260,9 @@ impl YtMusic {
             account_file: PrivateFile::new(paths.account_file()),
             remembered: Mutex::default(),
             disk,
+            audio_key,
             distrusted: Mutex::default(),
+            from_disk: Mutex::default(),
         })
     }
 
@@ -1014,6 +1029,12 @@ impl YtMusic {
         let forget = move || {
             this.forget_account();
             this.forget_browser();
+            // What was kept says what the account listens to.
+            if let Some(disk) = &this.disk
+                && let Err(err) = disk.forget_tracks()
+            {
+                tracing::warn!(%err, "could not delete the cached tracks");
+            }
         };
         if let Err(err) = tokio::task::spawn_blocking(forget).await {
             tracing::warn!(%err, "could not forget the account");
@@ -1081,12 +1102,8 @@ impl YtMusic {
 
     /// Look up the URL of the song that comes next, so that it starts without waiting.
     pub async fn prefetch_stream(self: &Arc<Self>, video_id: &str) {
-        let (this, id) = (Arc::clone(self), video_id.to_owned());
-        let on_disk = tokio::task::spawn_blocking(move || {
-            !this.distrusted().contains(&id) && this.audio_path(&id).is_some()
-        });
         // A cached song is played from the disk: nothing to ask for.
-        if on_disk.await.unwrap_or(false) {
+        if self.has_audio(video_id).await {
             return;
         }
         if let Err(err) = self.stream_url(video_id).await {
@@ -1097,43 +1114,85 @@ impl YtMusic {
     /// Playing failed: the URL expired (or the network changed), or the cached copy is damaged.
     pub fn forget_stream(&self, video_id: &str) {
         self.streams.forget(video_id);
-        self.distrusted().insert(video_id.to_owned());
+        // Only a copy that was played is suspect; a kept one survives a failing network.
+        if lock(&self.from_disk).remove(video_id) {
+            lock(&self.distrusted).insert(video_id.to_owned());
+        }
     }
 
-    fn distrusted(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.distrusted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Whether playing this video would find a copy on disk.
+    pub async fn has_audio(self: &Arc<Self>, video_id: &str) -> bool {
+        self.find_audio(video_id, self.account_only()).await
+    }
+
+    /// Like [`YtMusic::has_audio`], counting copies only good enough for when offline.
+    pub async fn has_any_audio(self: &Arc<Self>, video_id: &str) -> bool {
+        self.find_audio(video_id, false).await
+    }
+
+    async fn find_audio(self: &Arc<Self>, video_id: &str, account_only: bool) -> bool {
+        let (this, id) = (Arc::clone(self), video_id.to_owned());
+        let found = tokio::task::spawn_blocking(move || {
+            !lock(&this.distrusted).contains(&id) && this.open_audio(&id, account_only).is_some()
+        });
+        found.await.unwrap_or(false)
     }
 
     // The four below touch the disk: call them off the UI thread.
 
-    pub fn cached_audio(&self, video_id: &str) -> Option<PathBuf> {
-        if self.distrusted().remove(video_id) {
+    pub fn cached_audio(&self, video_id: &str) -> Option<BlockReader> {
+        if lock(&self.distrusted).remove(video_id) {
             self.discard_audio(video_id);
             return None;
         }
-        self.audio_path(video_id)
+        let copy = self.open_audio(video_id, self.account_only())?;
+        lock(&self.from_disk).insert(video_id.to_owned());
+        Some(copy)
     }
 
-    fn audio_path(&self, video_id: &str) -> Option<PathBuf> {
-        let disk = self.disk.as_ref()?;
-        let account_only =
-            self.session.is_signed_in() && self.remembered().gets_premium != Some(false);
-        audio_keys(video_id, account_only)
-            .iter()
-            .find_map(|key| disk.path(CacheKind::Audio, key))
+    /// Any copy, for when there is no stream to be had.
+    pub fn offline_audio(&self, video_id: &str) -> Option<BlockReader> {
+        let copy = self.open_audio(video_id, false)?;
+        lock(&self.from_disk).insert(video_id.to_owned());
+        Some(copy)
     }
 
-    pub fn store_audio(&self, video_id: &str, bytes: &[u8]) {
-        let key = if self.streams.is_account(video_id) {
+    /// Whether only the account's copies are good enough while online.
+    fn account_only(&self) -> bool {
+        self.session.is_signed_in() && self.remembered().gets_premium != Some(false)
+    }
+
+    /// The first readable copy; unreadable ones are removed.
+    fn open_audio(&self, video_id: &str, account_only: bool) -> Option<BlockReader> {
+        let (disk, key) = (self.disk.as_ref()?, self.audio_key.as_ref()?);
+        audio_keys(video_id, account_only).iter().find_map(|name| {
+            let path = disk.path(CacheKind::Audio, name)?;
+            BlockReader::open(&path, key.clone())
+                .inspect_err(|err| {
+                    tracing::warn!(%err, video_id, "removing an unreadable cached stream");
+                    disk.remove(CacheKind::Audio, name);
+                })
+                .ok()
+        })
+    }
+
+    pub fn store_audio(&self, video_id: &str, meta: &TrackMeta, bytes: &[u8]) {
+        let (Some(disk), Some(key)) = (&self.disk, &self.audio_key) else {
+            return;
+        };
+        let name = if self.streams.is_account(video_id) {
             account_audio_key(video_id)
         } else {
             video_id.to_owned()
         };
-        if let Some(disk) = &self.disk
-            && let Err(err) = disk.write(CacheKind::Audio, &key, bytes)
-        {
+        let stored = key
+            .seal(bytes)
+            .map_err(|err| err.to_string())
+            .and_then(|sealed| {
+                disk.store_track(video_id, meta, &name, &sealed, bytes.len() as u64)
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = stored {
             tracing::debug!(%err, "could not cache the stream");
         }
     }
@@ -1145,6 +1204,22 @@ impl YtMusic {
             }
         }
     }
+
+    /// The whole stream of a video, in memory, to be cached ahead of playing it. Dropping the
+    /// future stops the download.
+    pub async fn download_audio(self: &Arc<Self>, video_id: &str) -> Result<Vec<u8>, Error> {
+        let url = self.stream_url(video_id).await?;
+        let result = download::whole(&self.http, &url).await;
+        // Only a refusal says something about the URL; a network that is down does not.
+        if matches!(result, Err(Error::Status { .. })) {
+            self.streams.forget(video_id);
+        }
+        result
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

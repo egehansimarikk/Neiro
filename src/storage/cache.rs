@@ -5,7 +5,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -16,10 +19,15 @@ use sha2::{Digest as _, Sha256};
 use super::{Error, hex};
 use crate::shutdown;
 
+mod tracks;
+pub use tracks::{TrackMeta, TrackRecord};
+
 /// `<kind>/<sha-256 of the key>` → (bytes, last used in ms, stored in ms).
 const ENTRIES: TableDefinition<&str, (u64, u64, u64)> = TableDefinition::new("entries");
 /// Every this many writes the index is made durable (the others are cheap, buffered commits).
 const DURABLE_EVERY: u32 = 32;
+/// The most the audio may take, until the settings say otherwise.
+const DEFAULT_AUDIO_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -44,7 +52,7 @@ impl Kind {
         const MIB: u64 = 1024 * 1024;
         match self {
             Kind::Covers => 200 * MIB,
-            Kind::Audio => 1024 * MIB,
+            Kind::Audio => DEFAULT_AUDIO_LIMIT,
             Kind::Metadata => 32 * MIB,
         }
     }
@@ -56,6 +64,8 @@ struct State {
     totals: HashMap<Kind, u64>,
     /// Reads not yet written to the index: id → last use.
     touched: HashMap<String, u64>,
+    /// Entries of tracks kept offline: never evicted, and not removed by clearing.
+    protected: HashSet<String>,
     writes: u32,
 }
 
@@ -64,6 +74,10 @@ struct Inner {
     db: Database,
     state: Mutex<State>,
     budget: fn(Kind) -> u64,
+    /// The chosen size of the audio cache; 0 leaves it to `budget`.
+    audio_limit: AtomicU64,
+    /// Temporary files are numbered, as two threads may store the same stream.
+    temps: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -130,14 +144,36 @@ impl Cache {
         }
         write.commit()?;
         sweep(root, &known);
-        Ok(Self {
+        let cache = Self {
             inner: Arc::new(Inner {
                 root: root.to_owned(),
                 db,
                 state: Mutex::new(state),
                 budget,
+                audio_limit: AtomicU64::new(0),
+                temps: AtomicU64::new(0),
             }),
-        })
+        };
+        cache.load_tracks(&known)?;
+        Ok(cache)
+    }
+
+    fn budget(&self, kind: Kind) -> u64 {
+        match (kind, self.inner.audio_limit.load(Ordering::Relaxed)) {
+            (Kind::Audio, limit) if limit > 0 => limit,
+            _ => (self.inner.budget)(kind),
+        }
+    }
+
+    /// The most the audio may take. Takes effect with the next write, or [`Cache::trim`].
+    pub fn set_audio_limit(&self, bytes: u64) {
+        self.inner.audio_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Whether `key` is stored, without counting as a use.
+    #[cfg(test)]
+    fn contains(&self, kind: Kind, key: &str) -> bool {
+        self.entry(&id(kind, key)).is_some()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -178,17 +214,20 @@ impl Cache {
         ))
     }
 
-    /// Store `bytes`, evicting the least recently used entries beyond the kind's budget.
+    /// Store `bytes`, evicting the least recently used entries beyond the kind's budget. An
+    /// entry that does not fit beside the protected ones is not kept.
     pub fn write(&self, kind: Kind, key: &str, bytes: &[u8]) -> Result<(), Error> {
         let size = bytes.len() as u64;
-        let budget = (self.inner.budget)(kind);
+        let budget = self.budget(kind);
+        let id = id(kind, key);
+        let protected = self.state().protected.contains(&id);
         // While closing, an entry (and perhaps an eviction) is not worth waiting for.
-        if size > budget || shutdown::closing() {
+        if (size > budget && !protected) || shutdown::closing() {
             return Ok(());
         }
-        let id = id(kind, key);
         let path = self.inner.root.join(&id);
-        let temp = path.with_extension("part");
+        let number = self.inner.temps.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("{number}.part"));
         let fail = |source| Error::Cache {
             path: path.clone(),
             source,
@@ -212,22 +251,12 @@ impl Cache {
             let old = table.insert(id.as_str(), (size, now, now))?;
             total = (total + size).saturating_sub(old.map_or(0, |v| v.value().0));
             if total > budget {
-                let mut entries = Vec::new();
-                for entry in table.iter()? {
-                    let (k, v) = entry?;
-                    if k.value().starts_with(kind.dir()) && k.value() != id {
-                        entries.push((v.value().1, v.value().0, k.value().to_owned()));
-                    }
-                }
-                entries.sort_unstable();
-                // Go a little below the budget, so the next write need not evict again.
-                for (_, old_size, old_id) in entries {
-                    if total <= budget / 10 * 9 {
-                        break;
-                    }
-                    table.remove(old_id.as_str())?;
-                    remove_file(&self.inner.root.join(&old_id));
-                    total = total.saturating_sub(old_size);
+                total = self.evict(&mut table, &state.protected, kind, Some(&id), total, budget)?;
+                // Only protected entries are left beside it: the limit comes first.
+                if total > budget && !protected {
+                    table.remove(id.as_str())?;
+                    remove_file(&path);
+                    total = total.saturating_sub(size);
                 }
             }
         }
@@ -236,8 +265,75 @@ impl Cache {
         Ok(())
     }
 
+    /// Remove the least recently used entries of `kind` until it is a little below `budget`, so
+    /// the next write need not evict again. Returns what is left.
+    fn evict(
+        &self,
+        table: &mut redb::Table<'_, &str, (u64, u64, u64)>,
+        protected: &HashSet<String>,
+        kind: Kind,
+        keep: Option<&str>,
+        mut total: u64,
+        budget: u64,
+    ) -> Result<u64, Error> {
+        let mut entries = Vec::new();
+        for entry in table.iter()? {
+            let (k, v) = entry?;
+            let k = k.value();
+            if k.starts_with(kind.dir()) && Some(k) != keep && !protected.contains(k) {
+                entries.push((v.value().1, v.value().0, k.to_owned()));
+            }
+        }
+        entries.sort_unstable();
+        for (_, size, id) in entries {
+            if total <= budget / 10 * 9 {
+                break;
+            }
+            table.remove(id.as_str())?;
+            remove_file(&self.inner.root.join(&id));
+            total = total.saturating_sub(size);
+        }
+        Ok(total)
+    }
+
+    /// Evict down to the budgets now, after the audio limit was lowered.
+    pub fn trim(&self) -> Result<(), Error> {
+        let mut state = self.state();
+        let budget = self.budget(Kind::Audio);
+        let total = state.totals.get(&Kind::Audio).copied().unwrap_or(0);
+        if total <= budget {
+            return Ok(());
+        }
+        let write = self.inner.db.begin_write()?;
+        let total = {
+            let mut table = write.open_table(ENTRIES)?;
+            flush_touched(&mut table, &mut state.touched)?;
+            self.evict(
+                &mut table,
+                &state.protected,
+                Kind::Audio,
+                None,
+                total,
+                budget,
+            )?
+        };
+        write.commit()?;
+        state.totals.insert(Kind::Audio, total);
+        Ok(())
+    }
+
     pub fn remove(&self, kind: Kind, key: &str) {
-        let id = id(kind, key);
+        self.remove_id(kind, id(kind, key));
+    }
+
+    fn remove_ids(&self, kind: Kind, ids: &[String]) -> Result<(), Error> {
+        for id in ids {
+            self.remove_id(kind, id.clone());
+        }
+        Ok(())
+    }
+
+    fn remove_id(&self, kind: Kind, id: String) {
         let mut state = self.state();
         state.touched.remove(&id);
         let removed = (|| -> Result<u64, Error> {
@@ -296,26 +392,36 @@ impl Cache {
         self.state().totals.values().sum()
     }
 
-    /// Delete everything, including files a crash left outside the index.
+    /// Delete everything but the tracks kept offline, including files a crash left outside the
+    /// index.
     pub fn clear(&self) -> Result<(), Error> {
         let mut state = self.state();
+        let mut kept = HashMap::new();
+        let mut totals = HashMap::new();
         let write = self.inner.db.begin_write()?;
-        write.delete_table(ENTRIES)?;
-        write.open_table(ENTRIES)?;
-        write.commit()?;
-        state.totals.clear();
-        state.touched.clear();
-        for kind in Kind::ALL {
-            let path = self.inner.root.join(kind.dir());
-            let fail = |source| Error::Cache {
-                path: path.clone(),
-                source,
-            };
-            for entry in fs::read_dir(&path).map_err(fail)? {
-                remove_file(&entry.map_err(fail)?.path());
+        {
+            let table = write.open_table(ENTRIES)?;
+            for id in &state.protected {
+                if let Some(entry) = table.get(id.as_str())?.map(|v| v.value()) {
+                    kept.insert(id.clone(), entry);
+                    *totals.entry(Kind::Audio).or_default() += entry.0;
+                }
             }
         }
-        Ok(())
+        write.delete_table(ENTRIES)?;
+        {
+            let mut table = write.open_table(ENTRIES)?;
+            for (id, entry) in &kept {
+                table.insert(id.as_str(), entry)?;
+            }
+        }
+        write.commit()?;
+        state.totals = totals;
+        state.touched.clear();
+        let known: HashSet<String> = kept.into_keys().collect();
+        sweep(&self.inner.root, &known);
+        drop(state);
+        self.prune_tracks()
     }
 }
 

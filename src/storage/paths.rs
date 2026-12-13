@@ -83,6 +83,11 @@ impl AppPaths {
         self.cache_dir.join("account.json")
     }
 
+    /// The key the cached audio is sealed with (mode 0600).
+    pub fn cache_key_file(&self) -> PathBuf {
+        self.config_dir.join("cache.key")
+    }
+
     /// Cached player scripts and the prepared signature solver.
     pub fn player_cache_dir(&self) -> PathBuf {
         self.cache_dir.join("player")
