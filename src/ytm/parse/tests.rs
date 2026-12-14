@@ -234,6 +234,32 @@ fn reads_a_watch_queue_without_duplicate_versions() {
 }
 
 #[test]
+fn a_radio_prefers_album_audio_and_names_its_automix() {
+    let video = |id: &str, kind: &str| {
+        json!({"playlistPanelVideoRenderer": {
+            "videoId": id,
+            "title": {"runs": [{"text": id}]},
+            "navigationEndpoint": {"watchEndpoint": {"watchEndpointMusicSupportedConfigs":
+                {"watchEndpointMusicConfig": {"musicVideoType": kind}}}}
+        }})
+    };
+    let root = json!({"playlistPanelRenderer": {"contents": [
+        {"playlistPanelVideoWrapperRenderer": {
+            "primaryRenderer": video("vid00000020", "MUSIC_VIDEO_TYPE_OMV"),
+            "counterpart": [{"counterpartRenderer":
+                video("vid00000021", "MUSIC_VIDEO_TYPE_ATV")}]
+        }},
+        {"automixPreviewVideoRenderer": {"content": {"automixPlaylistVideoRenderer": {
+            "navigationEndpoint": {"watchPlaylistEndpoint": {"playlistId": "RDAMPLtest"}}
+        }}}}
+    ]}});
+    let radio = radio(&root);
+    assert_eq!(radio.songs.len(), 1);
+    assert_eq!(radio.songs[0].video_id, "vid00000021");
+    assert_eq!(radio.automix.as_deref(), Some("RDAMPLtest"));
+}
+
+#[test]
 fn reads_both_kinds_of_lyrics() {
     let watch = json!({"tabs": [
         {"tabRenderer": {"endpoint": browse("MPLYtest", "MUSIC_PAGE_TYPE_TRACK_LYRICS")}}

@@ -20,7 +20,7 @@ pub use super::output::DeviceInfo;
 use super::{
     Error, Source,
     decode::OpenContext,
-    dsp::{CoeffSet, volume_curve},
+    dsp::{DspParams, volume_curve},
     eq::EqSettings,
     output::{self, Output, Shared},
     spectrum::Tap,
@@ -262,6 +262,10 @@ struct Mixer {
     host: cpal::Host,
     output: Option<Output>,
     producer: Option<Producer<f32>>,
+    /// DSP settings on their way to the callback.
+    params: Option<Producer<DspParams>>,
+    /// `eq` has not reached the callback yet.
+    eq_pending: bool,
     device: Option<String>,
     rate: u32,
     next_output_attempt: Instant,
@@ -299,6 +303,8 @@ impl Mixer {
             host: cpal::default_host(),
             output: None,
             producer: None,
+            params: None,
+            eq_pending: false,
             device: None,
             rate: 48_000,
             next_output_attempt: Instant::now(),
@@ -334,6 +340,9 @@ impl Mixer {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.check_output();
+            if self.eq_pending {
+                self.publish_eq();
+            }
             self.preload();
             self.pump();
         }
@@ -465,20 +474,21 @@ impl Mixer {
         let write = self.shared.write_pos.load(Ordering::Relaxed);
         self.shared.read_pos.store(write, Ordering::Release);
         self.shared.discard_until.store(write, Ordering::Release);
-        let opened = output::open(&self.host, self.device.as_deref(), &self.shared).or_else(
+        let device = self.device.as_deref();
+        let opened = output::open(&self.host, device, &self.shared, &self.eq).or_else(
             // A saved or selected device that is unplugged must not mean silence.
             |err| match self.device {
                 Some(_) => {
                     tracing::warn!(%err, "using the default output instead");
-                    output::open(&self.host, None, &self.shared)
+                    output::open(&self.host, None, &self.shared, &self.eq)
                 }
                 None => Err(err),
             },
         );
         match opened {
-            Ok((out, producer, tap)) => {
+            Ok((out, ports)) => {
                 // The handle is gone only while shutting down.
-                let _ = self.taps.send(tap);
+                let _ = self.taps.send(ports.tap);
                 let rate_changed = out.rate != self.rate;
                 self.rate = out.rate;
                 tracing::info!(device = %out.device, host = out.host, rate = out.rate, channels = out.channels, "audio output open");
@@ -489,8 +499,9 @@ impl Mixer {
                     channels: out.channels,
                 }));
                 self.output = Some(out);
-                self.producer = Some(producer);
-                self.publish_eq();
+                self.producer = Some(ports.samples);
+                self.params = Some(ports.params);
+                self.eq_pending = false;
                 if rate_changed {
                     self.restart_tracks();
                 }
@@ -505,6 +516,7 @@ impl Mixer {
     fn reopen_output(&mut self) {
         self.output = None;
         self.producer = None;
+        self.params = None;
         self.last_written = None;
         self.open_output();
     }
@@ -519,6 +531,7 @@ impl Mixer {
             self.emit(EngineEvent::OutputError("output stream failed".into()));
             self.output = None;
             self.producer = None;
+            self.params = None;
             // A vanished device falls back to the default one.
             self.device = None;
         }
@@ -541,10 +554,14 @@ impl Mixer {
         self.last_written = None;
     }
 
-    fn publish_eq(&self) {
-        self.shared
-            .params
-            .publish(&CoeffSet::from_settings(&self.eq, self.rate));
+    /// Hand the settings to the callback; with the ring full, the next tick tries again.
+    fn publish_eq(&mut self) {
+        let Some(params) = &mut self.params else {
+            // The next output is opened with them.
+            self.eq_pending = false;
+            return;
+        };
+        self.eq_pending = params.push(DspParams::new(&self.eq, self.rate)).is_err();
     }
 
     // ── Track flow ──────────────────────────────────────────────────────────

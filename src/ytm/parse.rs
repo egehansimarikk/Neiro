@@ -512,6 +512,30 @@ pub fn more_songs(root: &Value) -> (Vec<Song>, Option<Continuation>) {
     (songs(root), next)
 }
 
+/// Whether a queue row is the album's audio rather than a music video.
+fn is_album_audio(row: &Value) -> bool {
+    let kind = "/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs\
+                /watchEndpointMusicConfig/musicVideoType";
+    str_at(row, kind) == Some("MUSIC_VIDEO_TYPE_ATV")
+}
+
+/// A wrapper offers the audio and the video version of a song: the album audio if either is
+/// that, else the primary one.
+fn preferred_version(wrapper: &Value) -> Option<&Value> {
+    let primary = at(wrapper, "/primaryRenderer/playlistPanelVideoRenderer")?;
+    if is_album_audio(primary) {
+        return Some(primary);
+    }
+    let audio = wrapper
+        .get("counterpart")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| at(c, "/counterpartRenderer/playlistPanelVideoRenderer"))
+        .find(|row| is_album_audio(row));
+    Some(audio.unwrap_or(primary))
+}
+
 /// A watch queue: first `next` response or a continuation of it.
 pub fn radio(root: &Value) -> Radio {
     let Some(panel) =
@@ -520,24 +544,30 @@ pub fn radio(root: &Value) -> Radio {
         return Radio::default();
     };
     let mut songs = Vec::new();
+    let mut automix = None;
     walk(panel, &mut |key, v| match key {
-        // A wrapper offers the audio and the video version: take the primary one only.
+        // One of the two versions only.
         "playlistPanelVideoWrapperRenderer" => {
-            songs
-                .extend(at(v, "/primaryRenderer/playlistPanelVideoRenderer").and_then(panel_video));
+            songs.extend(preferred_version(v).and_then(panel_video));
             true
         }
         "playlistPanelVideoRenderer" => {
             songs.extend(panel_video(v));
             true
         }
-        // "Autoplay" preview rows are not part of the queue.
-        "automixPreviewVideoRenderer" => true,
+        // The "Autoplay" preview is not part of the queue, but names what would play next.
+        "automixPreviewVideoRenderer" => {
+            automix = find(v, "watchPlaylistEndpoint")
+                .and_then(|e| str_at(e, "/playlistId"))
+                .map(str::to_owned);
+            true
+        }
         _ => false,
     });
     Radio {
         songs,
         continuation: continuation(panel),
+        automix,
     }
 }
 

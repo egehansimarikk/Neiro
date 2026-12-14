@@ -138,6 +138,8 @@ pub struct Page {
 pub struct Radio {
     pub songs: Vec<Song>,
     pub continuation: Option<Continuation>,
+    /// The playlist YouTube would autoplay after a queue that ends.
+    pub automix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

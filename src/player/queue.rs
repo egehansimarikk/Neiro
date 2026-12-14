@@ -1,5 +1,7 @@
 //! Play queue with shuffle and repeat. Items are kept in their original order; `order` is the
-//! play order (identity or a shuffle) and `cursor` points into it.
+//! play order (identity or a shuffle) and `cursor` points into it. Items appended after the
+//! queue was made (the radio) stay apart from those it was made of: they play after them, also
+//! shuffled, and can be told apart and taken out again.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum RepeatMode {
@@ -31,6 +33,8 @@ impl RepeatMode {
 #[derive(Debug, Clone)]
 pub struct PlayQueue<T> {
     items: Vec<T>,
+    /// The first `base` items are what was asked for; the rest were appended.
+    base: usize,
     order: Vec<usize>,
     cursor: Option<usize>,
     shuffle: bool,
@@ -49,6 +53,7 @@ impl<T> PlayQueue<T> {
     pub fn new(seed: u64) -> Self {
         Self {
             items: Vec::new(),
+            base: 0,
             order: Vec::new(),
             cursor: None,
             shuffle: false,
@@ -61,6 +66,7 @@ impl<T> PlayQueue<T> {
     /// starting item plays first and the rest follow in random order.
     pub fn replace(&mut self, items: Vec<T>, start: usize) {
         self.items = items;
+        self.base = self.items.len();
         if self.items.is_empty() {
             self.order.clear();
             self.cursor = None;
@@ -82,6 +88,42 @@ impl<T> PlayQueue<T> {
         self.order.extend(added);
         if self.cursor.is_none() && !self.order.is_empty() {
             self.cursor = Some(0);
+        }
+    }
+
+    /// Whether the item at a play-order position was appended.
+    pub fn is_appended(&self, position: usize) -> bool {
+        self.order.get(position).is_some_and(|&i| i >= self.base)
+    }
+
+    /// The position from which everything to the end was appended, if the queue ends that way.
+    pub fn appended_from(&self) -> Option<usize> {
+        let kept = (0..self.order.len())
+            .rev()
+            .take_while(|&p| self.is_appended(p))
+            .count();
+        (kept > 0).then(|| self.order.len() - kept)
+    }
+
+    /// Take out the appended items that have not played yet.
+    pub fn remove_upcoming_appended(&mut self) {
+        let Some(cursor) = self.cursor else { return };
+        let mut drop = vec![false; self.items.len()];
+        for &i in &self.order[cursor + 1..] {
+            drop[i] = i >= self.base;
+        }
+        // Where each remaining item moves to.
+        let mut moved = Vec::with_capacity(drop.len());
+        let mut next = 0;
+        for &dropped in &drop {
+            moved.push(next);
+            next += usize::from(!dropped);
+        }
+        let mut dropped = drop.iter();
+        self.items.retain(|_| !dropped.next().is_some_and(|&d| d));
+        self.order.retain(|&i| !drop[i]);
+        for i in &mut self.order {
+            *i = moved[*i];
         }
     }
 
@@ -186,9 +228,11 @@ impl<T> PlayQueue<T> {
     fn rebuild_order(&mut self, start: usize) {
         let n = self.items.len();
         if self.shuffle {
-            let mut rest: Vec<usize> = (0..n).filter(|&i| i != start).collect();
+            let mut rest: Vec<usize> = (0..self.base).filter(|&i| i != start).collect();
+            let mut appended: Vec<usize> = (self.base..n).filter(|&i| i != start).collect();
             self.shuffle_indices(&mut rest);
-            self.order = std::iter::once(start).chain(rest).collect();
+            self.shuffle_indices(&mut appended);
+            self.order = std::iter::once(start).chain(rest).chain(appended).collect();
             self.cursor = Some(0);
         } else {
             self.order = (0..n).collect();
@@ -322,6 +366,34 @@ mod tests {
         let mut empty: PlayQueue<u8> = PlayQueue::default();
         empty.append(vec![7]);
         assert_eq!(empty.current(), Some(&7));
+    }
+
+    #[test]
+    fn appended_items_can_be_told_apart_and_taken_out() {
+        let mut q = queue(3);
+        assert_eq!(q.appended_from(), None);
+        q.append(vec![3, 4, 5]);
+        assert_eq!(q.appended_from(), Some(3));
+        // Shuffling again keeps them last.
+        q.set_shuffle(true);
+        assert_eq!(q.appended_from(), Some(3));
+        q.set_shuffle(false);
+
+        // While one of them plays, only those still to come go.
+        q.jump_to(3);
+        q.remove_upcoming_appended();
+        assert_eq!(q.current(), Some(&3));
+        assert_eq!(q.in_play_order().copied().collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert!(q.is_appended(3) && !q.is_appended(2));
+
+        let mut q = queue(2);
+        q.append(vec![2, 3]);
+        q.set_shuffle(true);
+        q.remove_upcoming_appended();
+        let mut left: Vec<usize> = q.in_play_order().copied().collect();
+        left.sort_unstable();
+        assert_eq!(left, [0, 1]);
+        assert_eq!(q.current(), Some(&0));
     }
 
     #[test]

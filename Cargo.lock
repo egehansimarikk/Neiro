@@ -3352,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "neiro"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "aes",
  "anyhow",
@@ -3386,6 +3386,7 @@ dependencies = [
  "tar",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

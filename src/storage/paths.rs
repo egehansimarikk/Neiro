@@ -16,6 +16,9 @@ pub struct AppPaths {
     pub config_dir: PathBuf,
     /// `$XDG_CACHE_HOME/neiro`: audio, artwork and player-script caches.
     pub cache_dir: PathBuf,
+    /// `$XDG_CONFIG_HOME/koondsp/profiles`: sound presets shared with Kōon DSP, where it keeps
+    /// them.
+    pub shared_presets_dir: PathBuf,
 }
 
 /// The user's own base directories: what Neiro's are under, and where other programs (the web
@@ -65,6 +68,7 @@ impl AppPaths {
         Ok(Self {
             config_dir: base(&env, "XDG_CONFIG_HOME", ".config")?.join(APP_DIR),
             cache_dir: base(&env, "XDG_CACHE_HOME", ".cache")?.join(APP_DIR),
+            shared_presets_dir: base(&env, "XDG_CONFIG_HOME", ".config")?.join("koondsp/profiles"),
         })
     }
 
@@ -144,6 +148,10 @@ mod tests {
         .unwrap();
         assert_eq!(paths.config_dir, PathBuf::from("/cfg/neiro"));
         assert_eq!(paths.cache_dir, PathBuf::from("/cache/neiro"));
+        assert_eq!(
+            paths.shared_presets_dir,
+            PathBuf::from("/cfg/koondsp/profiles")
+        );
     }
 
     #[test]
@@ -169,6 +177,7 @@ mod tests {
         let paths = AppPaths {
             config_dir: root.join("config/neiro"),
             cache_dir: root.join("cache/neiro"),
+            shared_presets_dir: root.join("config/koondsp/profiles"),
         };
         paths.ensure_dirs().unwrap();
         assert!(paths.config_dir.is_dir());

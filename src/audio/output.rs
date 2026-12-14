@@ -1,7 +1,7 @@
 //! cpal output (PipeWire host when available, ALSA otherwise) and the real-time callback.
 //!
-//! The callback obeys CLAUDE.md constraint 3: it reads the `rtrb` consumer, atomics and the
-//! sequence-locked coefficients, runs [`Dsp`] on stack data, writes the device buffer and, while
+//! The callback obeys CLAUDE.md constraint 3: it reads two `rtrb` consumers (samples and DSP
+//! parameters) and atomics, runs [`Dsp`] on memory made beforehand, writes the device buffer and, while
 //! the visualizer watches, pushes into the tap's `rtrb` ring. No allocation, no locks, no logging,
 //! no I/O.
 
@@ -16,6 +16,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use super::{
     Error,
     dsp::{AtomicF32, Dsp, DspParams},
+    eq::EqSettings,
     spectrum::Tap,
 };
 
@@ -25,6 +26,8 @@ const PREFERRED_RATE: u32 = 48_000;
 const RING_SECS: f32 = 0.5;
 /// Mono samples the visualizer's ring holds (170 ms at 48 kHz); a full ring drops new ones.
 const TAP_SAMPLES: usize = 8192;
+/// Parameter sets in flight to the callback; it empties the ring every time it runs.
+const PARAM_SETS: usize = 8;
 
 /// State shared by the engine handle (UI thread), the mixer thread and the callback.
 pub struct Shared {
@@ -42,7 +45,6 @@ pub struct Shared {
     pub stream_failed: AtomicBool,
     /// Someone is reading the tap: copy the output into it.
     pub tapping: AtomicBool,
-    pub params: DspParams,
 }
 
 impl Shared {
@@ -57,7 +59,6 @@ impl Shared {
             active: AtomicBool::new(false),
             stream_failed: AtomicBool::new(false),
             tapping: AtomicBool::new(false),
-            params: DspParams::new(),
         }
     }
 }
@@ -93,13 +94,21 @@ pub fn list_devices(host: &cpal::Host) -> Vec<DeviceInfo> {
         .collect()
 }
 
-/// Open `device_id` (or the default device) and start the callback. Returns the output, the
-/// producer side of a fresh sample ring and the reading side of a fresh visualizer tap.
+/// What the mixer holds of an open output's rings.
+pub struct Ports {
+    pub samples: Producer<f32>,
+    pub params: Producer<DspParams>,
+    /// The reading side of the visualizer's tap.
+    pub tap: Tap,
+}
+
+/// Open `device_id` (or the default device) and start the callback with `eq` applied.
 pub fn open(
     host: &cpal::Host,
     device_id: Option<&str>,
     shared: &Arc<Shared>,
-) -> Result<(Output, Producer<f32>, Tap), Error> {
+    eq: &EqSettings,
+) -> Result<(Output, Ports), Error> {
     let err = |e: &dyn std::fmt::Display| Error::Output(e.to_string());
     let device = match device_id {
         Some(id) => host
@@ -147,10 +156,15 @@ pub fn open(
     let (producer, consumer) = RingBuffer::<f32>::new(capacity);
     let (tap, tapped) = RingBuffer::<f32>::new(TAP_SAMPLES);
 
+    let (params, updates) = RingBuffer::<DspParams>::new(PARAM_SETS);
+    let mut dsp = Dsp::new(rate);
+    dsp.apply(DspParams::new(eq, rate));
+
     let mut state = Callback {
         consumer,
+        updates,
         tap,
-        dsp: Dsp::new(rate),
+        dsp,
         read_pos: shared.read_pos.load(Ordering::Acquire),
         starving: true,
     };
@@ -176,10 +190,13 @@ pub fn open(
             device: name,
             host: host.id().name(),
         },
-        producer,
-        Tap {
-            samples: tapped,
-            rate,
+        Ports {
+            samples: producer,
+            params,
+            tap: Tap {
+                samples: tapped,
+                rate,
+            },
         },
     ))
 }
@@ -187,6 +204,7 @@ pub fn open(
 /// What the callback keeps between calls. Created before the stream starts; never reallocated.
 struct Callback {
     consumer: Consumer<f32>,
+    updates: Consumer<DspParams>,
     tap: Producer<f32>,
     dsp: Dsp,
     read_pos: u64,
@@ -199,12 +217,13 @@ struct Callback {
 fn render(data: &mut [f32], channels: usize, cb: &mut Callback, shared: &Shared) {
     let Callback {
         consumer,
+        updates,
         tap,
         dsp,
         read_pos,
         starving,
     } = cb;
-    dsp.refresh(&shared.params);
+    dsp.refresh(updates);
 
     // Drop stale audio after a seek or skip; fade the new audio in.
     let until = shared.discard_until.load(Ordering::Acquire);
@@ -260,6 +279,7 @@ fn render(data: &mut [f32], channels: usize, cb: &mut Callback, shared: &Shared)
     for s in &mut data[written * channels..] {
         *s = 0.0;
     }
+    dsp.settle();
     shared.read_pos.store(*read_pos, Ordering::Release);
 }
 
@@ -277,6 +297,7 @@ mod tests {
     fn callback(consumer: Consumer<f32>) -> Callback {
         Callback {
             consumer,
+            updates: RingBuffer::new(1).1,
             tap: RingBuffer::new(8).0,
             dsp: Dsp::new(48_000),
             read_pos: 0,

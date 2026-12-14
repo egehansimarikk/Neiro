@@ -20,10 +20,10 @@
     </p>
     <ul>
       <li>Material 3 interface whose colours follow the album cover</li>
-      <li>Gapless playback, crossfade and a 10-band equalizer with AutoEQ import</li>
+      <li>Gapless playback, crossfade and a parametric equalizer with AutoEQ import and effects</li>
       <li>Synced lyrics, radio, search and your library and playlists</li>
       <li>Media keys and desktop media widgets, with an optional system tray icon</li>
-      <li>English and Turkish interface</li>
+      <li>English, Turkish and German interface</li>
     </ul>
     <p>
       Neiro is an unofficial client. It is not affiliated with or endorsed by Google or YouTube, and
@@ -49,6 +49,26 @@
   </screenshots>
 
   <releases>
+    <release version="0.1.6" date="2026-12-14">
+      <description>
+        <ul>
+          <li>Autoplay radio: music goes on when a playlist or album ends</li>
+          <li xml:lang="tr">Otomatik radyo: çalma listesi veya albüm bitince müzik devam eder</li>
+          <li>Parametric equalizer with compressor, tube warmth and reverb</li>
+          <li xml:lang="tr">Kompresör, lamba sıcaklığı ve yankı içeren parametrik ekolayzer</li>
+          <li>Sound presets shared with Kōon DSP</li>
+          <li xml:lang="tr">Ses ön ayarları Kōon DSP ile ortak</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.5" date="2026-12-13">
+      <description>
+        <ul>
+          <li>Encrypted audio cache, downloading ahead and offline playback</li>
+          <li xml:lang="tr">Şifreli ses önbelleği, önceden indirme ve çevrimdışı çalma</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-08">
       <description>
         <ul>

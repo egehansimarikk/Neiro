@@ -4,6 +4,7 @@ mod blocks;
 pub mod cache;
 mod db;
 pub mod paths;
+pub mod presets;
 mod private;
 mod token;
 

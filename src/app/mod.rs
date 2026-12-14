@@ -15,8 +15,8 @@ mod offline;
 mod playback;
 mod playlists;
 mod prefetch;
-mod profiles;
 mod settings;
+mod sound;
 mod system;
 mod update;
 mod visualizer;
@@ -38,7 +38,7 @@ use tokio::runtime::Handle;
 use crate::{
     audio::{
         Engine, Source,
-        eq::{MAX_GAIN_DB, MIN_GAIN_DB, Preset, Profile},
+        eq::{MAX_GAIN_DB, MIN_GAIN_DB, Profile},
     },
     linux::{
         mpris::{self, Mpris},
@@ -46,10 +46,10 @@ use crate::{
         update::Outcome,
     },
     shutdown,
-    storage::{AppPaths, Cache, Store, TrackRecord, Writer},
+    storage::{AppPaths, Cache, Store, TrackRecord, Writer, presets::PresetDir},
     ui::{
-        AppState, AppWindow, AuthState, BrowserState, EqState, LoadState, NoticeKind, Page,
-        PlayerState, PlaylistState, SearchFilter, UpdateState, artwork::Artwork,
+        AppState, AppWindow, AuthState, BrowserState, EffectParam, EqState, LoadState, NoticeKind,
+        Page, PlayerState, PlaylistState, SearchFilter, UpdateState, artwork::Artwork,
         theme::ThemeEngine,
     },
     ytm::{
@@ -71,6 +71,7 @@ use self::{
     playback::Playback,
     playlists::{Created, Playlists},
     settings::Settings,
+    sound::{Listed, Sound},
     update::{Checked, UpdateFailure, UpdateFlow},
     visualizer::Visualizer,
 };
@@ -114,7 +115,7 @@ enum Msg {
     },
     /// Songs to add to the queue.
     Radio {
-        generation: u64,
+        request: u64,
         result: Result<Radio, String>,
     },
     Lyrics {
@@ -174,7 +175,15 @@ enum Msg {
     /// Something the media controls asked for.
     Media(mpris::Command),
     Tray(tray::Event),
-    ImportDone(Option<Profile>),
+    ImportDone(Option<(Profile, Vec<Listed>)>),
+    /// The shared presets as they are now.
+    Presets(Vec<Listed>),
+    PresetSaved {
+        name: String,
+        presets: Vec<Listed>,
+    },
+    /// The old profiles are shared presets now; some under another name.
+    PresetsMigrated(Vec<(String, String)>),
     CacheSize(u64),
     /// Tracks were stored, evicted, pinned or unpinned: look again.
     CacheChanged,
@@ -227,9 +236,10 @@ struct Controller {
     /// The tray icon and the window's modes.
     desktop: Desktop,
     visualizer: Visualizer,
-    /// Imported EQ profiles.
-    profiles: Vec<Profile>,
-    importing: bool,
+    /// The equalizer panel and the shared presets.
+    sound: Sound,
+    /// EQ profiles of 0.1.5 and earlier that have not been moved to the shared presets yet.
+    legacy_profiles: Vec<Profile>,
     update: UpdateFlow,
     notice_until: Option<Instant>,
     started: Instant,
@@ -298,6 +308,7 @@ pub fn run(
         writer,
         cache,
         UpdateFlow::new(paths.updates_dir(), exe, store),
+        PresetDir::new(paths.shared_presets_dir.clone()),
     )?));
 
     wire_callbacks(&window, &controller);
@@ -369,6 +380,7 @@ impl Controller {
         writer: Option<Writer<Settings>>,
         cache: Option<Cache>,
         update: UpdateFlow,
+        presets: PresetDir,
     ) -> anyhow::Result<Self> {
         let (tx, rx) = channel::unbounded();
         let seed = std::time::SystemTime::now()
@@ -412,8 +424,8 @@ impl Controller {
             mpris,
             desktop: Desktop::new(tray),
             visualizer: Visualizer::new(window),
-            profiles: Vec::new(),
-            importing: false,
+            sound: Sound::new(presets),
+            legacy_profiles: Vec::new(),
             update,
             notice_until: None,
             started: Instant::now(),
@@ -443,6 +455,7 @@ impl Controller {
         eq.set_min_gain(MIN_GAIN_DB);
         eq.set_max_gain(MAX_GAIN_DB);
         self.refresh_eq(window);
+        self.watch_presets();
 
         // Home is asked for once the saved sign-in is known, so it is asked only once.
         window
@@ -505,7 +518,7 @@ impl Controller {
                 radio_after,
                 result,
             } => self.on_collection(generation, shuffle, radio_after, result),
-            Msg::Radio { generation, result } => self.on_radio(generation, result),
+            Msg::Radio { request, result } => self.on_radio(request, result),
             Msg::Lyrics { video_id, lyrics } => self.on_lyrics(&video_id, lyrics),
             Msg::Cover { url, art } => self.on_cover(&url, art),
             Msg::Library(result) => self.on_library(result),
@@ -540,7 +553,19 @@ impl Controller {
             } => self.on_account(generation, &account),
             Msg::Media(command) => self.on_media_command(command),
             Msg::Tray(event) => self.on_tray(event),
-            Msg::ImportDone(profile) => self.on_import_done(profile),
+            Msg::ImportDone(imported) => {
+                self.on_import_done(imported);
+                self.show_preset_names();
+            }
+            Msg::Presets(presets) => {
+                self.on_presets(presets);
+                self.show_preset_names();
+            }
+            Msg::PresetSaved { name, presets } => {
+                self.on_preset_saved(name, presets);
+                self.show_preset_names();
+            }
+            Msg::PresetsMigrated(renamed) => self.on_presets_migrated(renamed),
             Msg::CacheSize(bytes) => self.on_cache_size(bytes),
             Msg::CacheChanged => self.request_offline(),
             Msg::Offline { records, bytes } => self.on_offline(records, bytes),
@@ -551,7 +576,7 @@ impl Controller {
                     kind,
                     NoticeKind::ImportFormat | NoticeKind::ImportTooMany | NoticeKind::ImportFailed
                 ) {
-                    self.importing = false;
+                    self.sound.importing = false;
                 }
                 self.notice(kind, "", &detail);
             }
@@ -698,6 +723,10 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(app, on_list_changed, |c, list: SharedString| {
         c.list_changed(&list)
     });
+    on!(app, on_autoplay_changed, |c, on: bool| {
+        c.set_autoplay(on)
+    });
+    on!(player, on_clear_radio, |c| { c.clear_radio() });
     on!(app, on_play_card, |c, id: SharedString, shuffle: bool| {
         c.play_card(&id, shuffle)
     });
@@ -831,32 +860,30 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
         }
     });
 
-    // Equalizer
+    // Equalizer and effects
     on!(eq, on_set_band, |c, band: i32, gain: f32| {
-        let result = usize::try_from(band)
-            .map_err(|_| crate::audio::Error::NoSuchBand(usize::MAX))
-            .and_then(|b| c.player.eq.set_band(b, gain));
-        match result {
-            Ok(()) => c.eq_changed(),
-            Err(err) => tracing::warn!(%err, "ignored EQ edit"),
+        c.set_band(band, gain)
+    });
+    on!(
+        eq,
+        on_set_band_shape,
+        |c, band: i32, kind: i32, frequency: f32, q: f32| {
+            c.set_band_shape(band, kind, frequency, q)
         }
+    );
+    on!(eq, on_set_effect, |c, param: EffectParam, value: f32| {
+        c.set_effect(param, value)
     });
     on!(eq, on_select_preset, |c, index: i32| {
-        if let Some(preset) = usize::try_from(index).ok().and_then(Preset::from_index) {
-            c.player.eq.apply_preset(preset);
-            c.eq_changed();
-        }
+        c.select_preset(index)
     });
     on!(eq, on_set_preamp, |c, db: f32| {
         c.player.eq.set_preamp(db);
-        c.player.engine.set_eq(&c.player.eq);
-        if let Some(w) = c.window() {
-            w.global::<EqState>().set_preamp(c.player.eq.preamp_db);
-        }
+        c.eq_changed();
     });
     on!(eq, on_set_enabled, |c, enabled: bool| {
         c.player.eq.enabled = enabled;
-        c.player.engine.set_eq(&c.player.eq);
+        c.eq_changed();
     });
     on!(eq, on_import_profile, |c, title: SharedString| {
         c.import_profile(title.into())
@@ -864,9 +891,11 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(eq, on_select_profile, |c, index: i32| {
         c.select_profile(index)
     });
-    on!(eq, on_remove_profile, |c, index: i32| {
-        c.remove_profile(index)
+    on!(eq, on_save_preset, |c| { c.save_preset(None) });
+    on!(eq, on_save_preset_as, |c, name: SharedString| {
+        c.save_preset(Some(name.into()))
     });
+    on!(eq, on_delete_preset, |c| { c.delete_preset() });
 }
 
 #[cfg(test)]

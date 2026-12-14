@@ -25,6 +25,10 @@ Shown with the Turkish interface. Artwork, lyrics and the account picture are bl
 
 ![Neiro's Now Playing view with the cover, spectrum visualizer and lyrics](assets/screenshots/now-playing.png)
 
+### Equalizer and DSP
+
+![Neiro's equalizer with the response curve, ten bands, band settings and effects](assets/screenshots/equalizer.png)
+
 ## Features
 
 ### Material You interface
@@ -33,11 +37,11 @@ Shown with the Turkish interface. Artwork, lyrics and the account picture are bl
   Wayland and X11.
 - The whole palette is derived from the current album cover (HCT colour science from
   `material-colors`) and cross-fades when the track changes.
-- Dark (default), light and system modes. English and Turkish, switchable at runtime.
+- Dark (default), light and system modes. English, Turkish and German, switchable at runtime.
 - A **Now Playing** view over the whole window (click the album cover): blurred artwork behind,
   large cover and controls, and lyrics that follow the song line by line; click a line to jump there.
 - A **mini player** (420×120), kept on top where the desktop allows it.
-- A spectrum visualizer in the player bar and the Now Playing view, which can be switched off.
+- A spectrum visualizer in the Now Playing view, which can be switched off.
 
 ### Audio engine
 
@@ -50,14 +54,42 @@ Shown with the Turkish interface. Artwork, lyrics and the account picture are bl
 - Gapless playback, crossfade from 0 to 12 s, seeking, output device selection with hot-plug rescan.
 - Live telemetry: codec, sample rates, bitrate, buffer and underruns.
 
-### DSP and equalizer
+### Equalizer and DSP
 
-- 10-band biquad EQ (low shelf, eight peaking bands, high shelf), preamp and soft clipper, running
-  in the real-time callback without locks or allocation.
-- Presets: *Flat*, *V-Shape IEM*, *Bass Boost*, *Vocal*.
+- 10-band parametric equalizer: each band a peaking, low-shelf or high-shelf filter with its own
+  frequency, Q and gain, a preamp, and a graph of the combined response.
+- Optional soft-knee compressor, tube warmth and algorithmic reverb, ported from Kōon DSP.
+- One switch bypasses all processing. A soft clipper at the end keeps boosts from clipping hard.
+- Everything runs in the real-time callback without locks or allocation.
+- Built-in presets: *Flat*, *V-Shape IEM*, *Bass Boost*, *Vocal*.
 - Import of [AutoEQ](https://github.com/jaakkopasanen/AutoEq) `ParametricEQ.txt` and
-  `FixedBandEQ.txt` profiles. A parametric profile (up to 10 filters) replaces the fixed bands while
-  it is active.
+  `FixedBandEQ.txt` corrections (up to 32 filters).
+
+### Presets shared with Kōon DSP
+
+Neiro reads and writes the profiles of [Kōon DSP](https://github.com/egehansimarikk/koondsp), TOML
+files in `~/.config/koondsp/profiles/`, and creates the folder if it is missing. Save or import a
+preset in one app and it appears in the other; a preset you have loaded and not edited follows changes
+to its file. Your own edits are written only when you choose **Save**. Effects that only Kōon DSP has
+(graphic EQ, convolver, crossfeed and others) are not applied by Neiro, but saving keeps them.
+
+Kōon DSP processes all system sound, so with both running, the same preset is applied twice.
+
+### Offline playback
+
+- Downloaded songs are cached on disk, encrypted with XChaCha20-Poly1305 in 64 KiB blocks, and replay
+  without asking the network. The least recently played are evicted first (2 GiB by default, 512 MiB
+  to 10 GiB). Signing out deletes them.
+- **Keep offline** for songs, playlists, albums, mixes and liked songs; kept tracks are never evicted.
+- The next three songs in the queue are downloaded ahead.
+- Library → Offline lists what plays without the network.
+
+### Autoplay radio
+
+- A single song is followed by its radio, and playlists, albums and lists go on with one when two
+  songs are left. Radio songs are marked in Up next and can be cleared, and the whole thing can be
+  switched off.
+- Songs already queued or among the last 50 played are not repeated.
 
 ### YouTube Music
 
@@ -102,6 +134,7 @@ Shown with the Turkish interface. Artwork, lyrics and the account picture are bl
 |---|---|
 | `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`) and, if connected, the browser session (`browser.json`), both mode `0600` |
 | `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, account name, player script, downloaded updates |
+| `$XDG_CONFIG_HOME/koondsp/profiles` | Sound presets, shared with Kōon DSP |
 
 ## Architecture
 
@@ -119,10 +152,10 @@ Shown with the Turkish interface. Artwork, lyrics and the account picture are bl
  │  EQ coefficients, device │ ◀──────────── │  rubato resample              │
  └────────────┬─────────────┘  chunk ring   └───────────────────────────────┘
               │                  (rtrb)
-              │ sample ring (rtrb, 0.5 s) + coefficients (seqlock)
+              │ sample ring (rtrb, 0.5 s) + DSP settings (rtrb)
               ▼
  ┌──────────────────────────────────────────────────────────────────────────┐
- │  Real-time cpal callback: biquad EQ → preamp / volume → soft clip        │
+ │  Real-time cpal callback: preamp → EQ → effects → volume → soft clip     │
  │  no locks, no allocation, no I/O; copies to the visualizer's rtrb ring   │
  └─────────────────────────────────────┬────────────────────────────────────┘
                                        ▼

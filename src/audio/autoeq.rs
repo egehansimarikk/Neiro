@@ -8,14 +8,14 @@
 //! ```
 
 use super::eq::{
-    BAND_COUNT, BandFilter, EqSettings, FilterKind, MAX_PROFILE_GAIN_DB, Profile, SHELF_Q,
+    BandFilter, EqSettings, FilterKind, MAX_BANDS, MAX_PROFILE_GAIN_DB, Profile, SHELF_Q,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("not a parametric EQ file")]
     NotParametric,
-    #[error("more than {BAND_COUNT} filters")]
+    #[error("more than {MAX_BANDS} filters")]
     TooManyFilters,
     #[error("line {0}: unsupported or malformed filter")]
     BadLine(usize),
@@ -65,12 +65,7 @@ fn filter(words: &[&str], line: usize) -> Result<Option<BandFilter>, Error> {
     if !in_range {
         return Err(bad);
     }
-    Ok(Some(BandFilter {
-        kind,
-        frequency_hz,
-        q,
-        gain_db,
-    }))
+    Ok(Some(BandFilter::new(kind, frequency_hz, q, gain_db)))
 }
 
 pub fn parse(name: &str, text: &str) -> Result<Profile, Error> {
@@ -89,7 +84,7 @@ pub fn parse(name: &str, text: &str) -> Result<Profile, Error> {
     if filters.is_empty() {
         return Err(Error::NotParametric);
     }
-    if filters.len() > BAND_COUNT {
+    if filters.len() > MAX_BANDS {
         return Err(Error::TooManyFilters);
     }
     let mut profile = Profile {
@@ -105,7 +100,7 @@ pub fn parse(name: &str, text: &str) -> Result<Profile, Error> {
 /// A preamp that cancels the largest boost, for files that give none.
 fn headroom(profile: &Profile) -> f32 {
     let mut eq = EqSettings::default();
-    eq.apply_profile(profile.clone());
+    eq.apply_profile(profile);
     let peak = (0..200)
         .map(|i| 20.0 * 1_000f64.powf(f64::from(i) / 199.0))
         .map(|f| eq.response_db(f, 48_000.0))
@@ -175,8 +170,8 @@ mod tests {
             parse("T", "Filter 1: ON PK Fc nan Hz Gain 1 dB Q 1"),
             Err(Error::BadLine(1))
         );
-        let eleven = "Filter 1: ON PK Fc 100 Hz Gain 1 dB Q 1\n".repeat(11);
-        assert_eq!(parse("T", &eleven), Err(Error::TooManyFilters));
+        let many = "Filter 1: ON PK Fc 100 Hz Gain 1 dB Q 1\n".repeat(MAX_BANDS + 1);
+        assert_eq!(parse("T", &many), Err(Error::TooManyFilters));
     }
 
     #[test]

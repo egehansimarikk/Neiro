@@ -60,7 +60,31 @@ export struct LyricLine {
 export struct EqBand {
     label: string, // "31", "1k", …
     gain: float,   // dB
+    frequency: float, // Hz
+    q: float,
+    kind: int, // 0 peaking, 1 low shelf, 2 high shelf, 3 low pass, 4 high pass, 5 band pass, 6 notch
+    uses-gain: bool,
 }
+
+// The settings of the effects after the equalizer.
+export struct EffectsData {
+    compressor: bool,
+    threshold: float, // dB
+    ratio: float,
+    attack: float, // ms
+    release: float, // ms
+    makeup: float, // dB
+    tube: bool,
+    drive: float, // 0..1, as are the ones below
+    warmth: float,
+    reverb: bool,
+    size: float,
+    damping: float,
+    mix: float,
+}
+
+// One value of `EffectsData`; switches are set with 0 or 1.
+export enum EffectParam { compressor, threshold, ratio, attack, release, makeup, tube, drive, warmth, reverb, size, damping, mix }
 
 export enum Page { home, explore, library, audio, detail }
 
@@ -78,7 +102,7 @@ export struct PlaylistChoice {
 
 export enum LyricsState { none, loading, synced, plain }
 
-export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, update-latest, update-managed, update-unavailable, update-check-failed, playlist-failed, playlist-create-failed }
+export enum NoticeKind { none, playback, request, import-format, import-too-many, import-failed, preset-failed, update-latest, update-managed, update-unavailable, update-check-failed, playlist-failed, playlist-create-failed }
 
 export enum SignInState { requesting, waiting, failed }
 
@@ -233,6 +257,9 @@ export global AppState {
     in property <int> kept-mb;
     in-out property <int> cache-limit-mb: 2048;
     in-out property <bool> prefetch: true;
+    // Go on with a radio when the queue runs out.
+    in-out property <bool> autoplay-radio: true;
+    callback autoplay-changed(on: bool);
     // What plays without the network, and keeping things that way.
     in property <[TrackData]> offline-songs;
     in property <string> detail-id;
@@ -262,6 +289,8 @@ export global PlayerState {
     in property <image> backdrop; // the current artwork, blurred
     in property <[TrackData]> queue;
     in property <int> queue-index;
+    in property <int> radio-start: -1; // the queue's rows from here on were added by the radio
+    callback clear-radio();
     in property <LyricsState> lyrics-state;
     in property <[LyricLine]> lyrics;
     in property <int> lyric-index: -1;
@@ -307,28 +336,37 @@ export global TrayText {
 }
 
 export global EqState {
+    // The master switch: off bypasses the equalizer, preamp and effects.
     in-out property <bool> enabled: true;
     in property <[EqBand]> bands;
     in-out property <float> preamp: 0; // dB
-    // Index into `preset-names`; the last entry is "Custom".
-    in-out property <int> preset: 0;
-    out property <[string]> preset-names: [@tr("Flat"), @tr("V-Shape IEM"), @tr("Bass Boost"), @tr("Vocal"), @tr("Custom")];
+    // The built-in preset in use, or -1.
+    in property <int> preset: 0;
+    out property <[string]> builtin-names: [@tr("Flat"), @tr("V-Shape IEM"), @tr("Bass Boost"), @tr("Vocal")];
+    // Presets shared with Kōon DSP; `profile` is the loaded one, or -1.
+    in property <[string]> presets;
+    in property <int> profile: -1;
+    in property <string> profile-name;
+    in property <bool> modified; // edited since it was loaded or saved
+    in property <bool> foreign; // uses effects only Kōon DSP applies
     in property <float> min-gain: -12;
     in property <float> max-gain: 12;
-    // SVG path of the total frequency response, in a 1000×200 viewbox (y = 100 is 0 dB).
+    // SVG path of the equalizer's frequency response, in a 1000×200 viewbox (y = 100 is 0 dB).
     in property <string> response-path;
-    // Imported parametric profiles (AutoEQ); `profile` is the active one, or -1.
-    in property <[string]> profiles;
-    in property <int> profile: -1;
+    in property <EffectsData> effects;
 
+    callback select-preset(index: int);
     callback select-profile(index: int);
     callback import-profile(dialog-title: string);
-    callback remove-profile(index: int);
+    callback save-preset();
+    callback save-preset-as(name: string);
+    callback delete-preset();
 
     callback set-band(index: int, gain: float);
-    callback select-preset(index: int);
+    callback set-band-shape(index: int, kind: int, frequency: float, q: float);
     callback set-preamp(db: float);
     callback set-enabled(enabled: bool);
+    callback set-effect(param: EffectParam, value: float);
 }
 
 // The "Add to playlists" and "New playlist" dialogs.

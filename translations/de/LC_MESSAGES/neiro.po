@@ -16,17 +16,11 @@ msgstr "Parametrisch, 10 Bänder"
 msgid "Reset"
 msgstr "Zurücksetzen"
 
-msgid "Enable equalizer"
-msgstr "Equalizer aktivieren"
-
 msgid "Preamp"
 msgstr "Vorverstärker"
 
 msgid "Frequency response"
 msgstr "Frequenzgang"
-
-msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
-msgstr "Ziehe ein Band, scrolle darüber oder setze es per Doppelklick auf 0 dB zurück."
 
 msgid "Play"
 msgstr "Abspielen"
@@ -369,9 +363,6 @@ msgstr "Neu starten"
 msgid "That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt."
 msgstr "Diese Datei ist kein parametrischer EQ. Wähle ParametricEQ.txt oder FixedBandEQ.txt von AutoEQ."
 
-msgid "That EQ has more than 10 filters."
-msgstr "Dieser EQ hat mehr als 10 Filter."
-
 msgid "Couldn't import the EQ profile: {}"
 msgstr "Das EQ-Profil konnte nicht importiert werden: {}"
 
@@ -380,12 +371,6 @@ msgstr "AutoEQ importieren…"
 
 msgid "Choose an AutoEQ ParametricEQ.txt file"
 msgstr "Wähle eine ParametricEQ.txt-Datei von AutoEQ"
-
-msgid "Remove profile"
-msgstr "Profil entfernen"
-
-msgid "An imported profile is active. Choose a preset to use the sliders."
-msgstr "Ein importiertes Profil ist aktiv. Wähle eine Voreinstellung, um die Regler zu nutzen."
 
 msgid "Cache"
 msgstr "Cache"
@@ -715,3 +700,108 @@ msgid "{n} song available offline"
 msgid_plural "{n} songs available offline"
 msgstr[0] "{n} Titel offline verfügbar"
 msgstr[1] "{n} Titel offline verfügbar"
+
+msgid "A room around the music"
+msgstr "Ein Raum um die Musik"
+
+msgid "Attack"
+msgstr "Attack"
+
+msgid "Autoplay"
+msgstr "Autoplay"
+
+msgid "Autoplay Radio"
+msgstr "Autoplay-Radio"
+
+msgid "Band {0}: {1} Hz, Q {2}, {3} dB"
+msgstr "Band {0}: {1} Hz, Q {2}, {3} dB"
+
+msgid "Clear radio queue"
+msgstr "Radio-Warteschlange leeren"
+
+msgid "Compressor"
+msgstr "Kompressor"
+
+msgid "Couldn't change the shared preset: {}"
+msgstr "Die gemeinsame Voreinstellung konnte nicht geändert werden: {}"
+
+msgid "Damping"
+msgstr "Dämpfung"
+
+msgid "Delete"
+msgstr "Löschen"
+
+msgid "Delete “{}”? Kōon DSP loses it too."
+msgstr "„{}“ löschen? Auch Kōon DSP verliert sie."
+
+msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB. Presets are shared with Kōon DSP; if it runs too, the same correction is applied twice."
+msgstr "Zieh an einem Band, scrolle darüber oder doppelklicke, um es auf 0 dB zurückzusetzen. Die Voreinstellungen teilt sich Neiro mit Kōon DSP; läuft es auch, wird dieselbe Korrektur doppelt angewendet."
+
+msgid "Drive"
+msgstr "Ansteuerung"
+
+msgid "Equalizer & DSP"
+msgstr "Equalizer & DSP"
+
+msgid "Evens out loud and quiet passages (soft knee)"
+msgstr "Gleicht laute und leise Stellen aus (Soft Knee)"
+
+msgid "Frequency"
+msgstr "Frequenz"
+
+msgid "Gentle saturation with even harmonics"
+msgstr "Sanfte Sättigung mit geraden Obertönen"
+
+msgid "High shelf"
+msgstr "High-Shelf"
+
+msgid "Low shelf"
+msgstr "Low-Shelf"
+
+msgid "Makeup"
+msgstr "Makeup"
+
+msgid "Mix"
+msgstr "Mischung"
+
+msgid "Peaking"
+msgstr "Glocke"
+
+msgid "Play similar songs when the queue runs out"
+msgstr "Spielt ähnliche Songs, wenn die Warteschlange endet"
+
+msgid "Preset name"
+msgstr "Name der Voreinstellung"
+
+msgid "Ratio"
+msgstr "Verhältnis"
+
+msgid "Release"
+msgstr "Release"
+
+msgid "Reverb"
+msgstr "Hall"
+
+msgid "Room size"
+msgstr "Raumgröße"
+
+msgid "Save as…"
+msgstr "Speichern unter…"
+
+msgid "Sound processing (off: bypass)"
+msgstr "Klangbearbeitung (aus: Bypass)"
+
+msgid "That EQ has more than 32 filters."
+msgstr "Dieser EQ hat mehr als 32 Filter."
+
+msgid "This preset has effects that only Kōon DSP applies."
+msgstr "Diese Voreinstellung enthält Effekte, die nur Kōon DSP anwendet."
+
+msgid "Threshold"
+msgstr "Schwellwert"
+
+msgid "Tube warmth"
+msgstr "Röhrenwärme"
+
+msgid "Warmth"
+msgstr "Wärme"

@@ -140,11 +140,18 @@ component UpNext {
     property <int> current: PlayerState.queue-index;
     property <length> pitch: 60px;
     property <length> overscan: 240px;
+    // An "Autoplay" header sits above the first of the rows the radio added.
+    property <int> radio-start: PlayerState.radio-start;
+    property <length> header: root.radio-start >= 0 ? 32px : 0px;
+
+    pure function top(row: int) -> length {
+        row * root.pitch + (root.radio-start >= 0 && row >= root.radio-start ? root.header : 0px)
+    }
 
     function reveal-current() {
         if root.shown && root.current >= 0 {
-            scroll.content_y = -clamp(root.current * root.pitch - (scroll.visible_height - root.pitch) / 2,
-                0px, max(0px, PlayerState.queue.length * root.pitch - scroll.visible_height));
+            scroll.content_y = -clamp(root.top(root.current) - (scroll.visible_height - root.pitch) / 2,
+                0px, max(0px, PlayerState.queue.length * root.pitch + root.header - scroll.visible_height));
         }
     }
 
@@ -155,14 +162,25 @@ component UpNext {
     scroll := ScrollView {
         width: 100%;
         height: 100%;
-        content_height: PlayerState.queue.length * root.pitch;
+        content_height: PlayerState.queue.length * root.pitch + root.header;
+
+        if root.radio-start >= 0: MaterialText {
+            x: 8px;
+            y: root.radio-start * root.pitch;
+            width: parent.width - 16px;
+            height: 32px;
+            text: @tr("Autoplay");
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.primary;
+            vertical-alignment: center;
+        }
 
         for track[i] in PlayerState.queue: Rectangle {
-            y: i * root.pitch;
+            y: root.top(i);
             width: parent.width;
             height: 56px;
 
-            if (i + 1) * root.pitch > -scroll.content_y - root.overscan && i * root.pitch < -scroll.content_y + scroll.visible_height + root.overscan: TrackRow {
+            if self.y + root.pitch > -scroll.content_y - root.overscan && self.y < -scroll.content_y + scroll.visible_height + root.overscan: TrackRow {
                 width: 100%;
                 compact: true;
                 show-album: false;

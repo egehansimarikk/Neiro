@@ -139,6 +139,23 @@ export component AudioSettingsView {
                 }
 
                 SettingRow {
+                    icon: AppIcons.queue;
+                    title: @tr("Autoplay Radio");
+                    subtitle: @tr("Play similar songs when the queue runs out");
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+
+                        Switch {
+                            checked <=> AppState.autoplay-radio;
+                            accessible-label: @tr("Autoplay Radio");
+                            checked_state_changed(on) => { AppState.autoplay-changed(on); }
+                        }
+                    }
+                }
+
+                SettingRow {
                     icon: AppIcons.playlist-play;
                     title: @tr("Crossfade");
                     subtitle: @tr("Blend the end of a song into the next one");

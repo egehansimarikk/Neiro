@@ -93,6 +93,7 @@ pub(super) async fn collection(yt: &YtMusic, id: &str) -> Result<Radio, ytm::Err
     Ok(Radio {
         songs: yt.page(id).await?.songs,
         continuation: None,
+        ..Radio::default()
     })
 }
 

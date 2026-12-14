@@ -4,9 +4,9 @@
 //!
 //! ```text
 //! Source ─► track thread ─► chunk ring ─► mixer thread ─► sample ring ─► cpal callback ─► device
-//!          (http / file,      (rtrb,       (gapless +       (rtrb,         (EQ, preamp,
+//!          (http / file,      (rtrb,       (gapless +       (rtrb,         (preamp, EQ, effects,
 //!           symphonia,         per track)   crossfade,       f32 stereo)    volume, soft clip)
-//!           resample)                       coefficients)                        │
+//!           resample)                       DSP settings, rtrb)                  │
 //!                                                                    tap ring (rtrb, mono)
 //!                                                                                ▼
 //!                                                                     spectrum (UI timer)
@@ -24,9 +24,11 @@ mod decode;
 mod dsp;
 mod engine;
 pub mod eq;
+pub mod fx;
 mod http;
 mod output;
 mod resample;
+pub mod shared;
 pub mod spectrum;
 #[cfg(test)]
 mod test_synth;

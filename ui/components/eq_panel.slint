@@ -1,14 +1,287 @@
-import { MaterialPalette, MaterialTypography, MaterialText, Switch, TextButton, ScrollView } from "@material";
-import { EqState, AppIcons } from "../state.slint";
+import { MaterialPalette, MaterialTypography, MaterialText, Switch, TextButton, TonalButton, OutlineButton, TextField, ScrollView, StateLayerArea, Elevation } from "@material";
+import { EqState, EffectParam, AppIcons } from "../state.slint";
 import { EqSlider, LevelSlider } from "eq_slider.slint";
 import { Chip } from "chip.slint";
 import { TooltipArea } from "tooltip.slint";
 
-// 10-band equalizer with presets and preamp. `compact` fits the 380px side drawer.
+// A labelled slider with its value written out beside it.
+component Knob {
+    in property <string> label;
+    in property <string> readout;
+    in property <float> value <=> slider.value;
+    in property <float> minimum <=> slider.minimum;
+    in property <float> maximum <=> slider.maximum;
+    in property <float> step <=> slider.step;
+    in property <bool> enabled <=> slider.enabled;
+
+    callback edited <=> slider.edited;
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        MaterialText {
+            width: 84px;
+            text: root.label;
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.on_surface;
+            vertical-alignment: center;
+        }
+
+        slider := LevelSlider {
+            horizontal-stretch: 1;
+            label: root.label;
+        }
+
+        MaterialText {
+            width: 72px;
+            text: root.readout;
+            style: MaterialTypography.label_large;
+            color: MaterialPalette.on_surface_variant;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A switch with its tooltip.
+component Toggle {
+    in property <string> label;
+    in-out property <bool> checked;
+
+    callback toggled(on: bool);
+
+    tip := TooltipArea {
+        width: 100%;
+        height: 100%;
+        tooltip: root.label;
+
+        toggle := Switch {
+            width: 100%;
+            height: 100%;
+            checked <=> root.checked;
+            accessible-label: root.label;
+            checked_state_changed(on) => {
+                tip.dismiss();
+                root.toggled(on);
+            }
+        }
+    }
+
+    min-width: toggle.min-width;
+    min-height: toggle.min-height;
+}
+
+// An effect that can be switched on; its settings show while it is.
+component EffectCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> on;
+
+    callback toggled(on: bool);
+
+    border-radius: 16px;
+    background: MaterialPalette.surface_container;
+    height: inner.preferred-height;
+
+    inner := VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+
+                MaterialText {
+                    text: root.title;
+                    style: MaterialTypography.title_medium;
+                    color: MaterialPalette.on_surface;
+                }
+
+                MaterialText {
+                    text: root.subtitle;
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+
+                Toggle {
+                    label: root.title;
+                    checked: root.on;
+                    toggled(on) => { root.toggled(on); }
+                }
+            }
+        }
+
+        // `@children` cannot be conditional: the settings are folded away instead.
+        Rectangle {
+            visible: root.on;
+            height: root.on ? settings.preferred-height : 0px;
+
+            settings := VerticalLayout {
+                spacing: 4px;
+                @children
+            }
+        }
+    }
+}
+
+component MenuRow inherits StateLayerArea {
+    in property <string> text;
+    in property <bool> selected;
+
+    height: 40px;
+    color: MaterialPalette.on_surface;
+    accessible-role: button;
+    accessible-label: root.text;
+
+    Rectangle {
+        background: root.selected ? MaterialPalette.secondary_container : transparent;
+    }
+
+    MaterialText {
+        x: 16px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.text;
+        style: MaterialTypography.label_large;
+        color: root.selected ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Built-in presets and the ones shared with Kōon DSP.
+component PresetMenu {
+    private property <int> rows: EqState.builtin-names.length + EqState.presets.length;
+    private property <string> current: EqState.profile >= 0 ? EqState.profile-name
+        : EqState.preset >= 0 ? EqState.builtin-names[EqState.preset]
+        : @tr("Custom");
+
+    min-width: 180px;
+    height: 40px;
+
+    HorizontalLayout {
+        alignment: start;
+
+        // Rebuilt for every label: a text's preferred width is not measured again.
+        for label in [root.current + (EqState.modified ? " •" : "")]: OutlineButton {
+            icon: AppIcons.expand-more;
+            text: label;
+            clicked => { menu.show(); }
+        }
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: 260px;
+        height: min(root.rows * 40px, 320px) + 16px;
+        close-policy: close-on-click;
+
+        Elevation {
+            level: 2;
+            width: 100%;
+            height: 100%;
+            border_radius: 12px;
+            background: MaterialPalette.surface_container_high;
+
+            ScrollView {
+                y: 8px;
+                height: parent.height - 16px;
+                content_height: root.rows * 40px;
+
+                for name[i] in EqState.builtin-names: MenuRow {
+                    y: i * 40px;
+                    width: parent.width;
+                    text: name;
+                    selected: EqState.preset == i;
+                    clicked => { EqState.select-preset(i); }
+                }
+
+                for name[i] in EqState.presets: MenuRow {
+                    y: (EqState.builtin-names.length + i) * 40px;
+                    width: parent.width;
+                    text: name;
+                    selected: EqState.profile == i;
+                    clicked => { EqState.select-profile(i); }
+                }
+            }
+        }
+    }
+}
+
+// Frequency response of preamp and filters, 20 Hz – 20 kHz, ±15 dB.
+component ResponseGraph inherits Rectangle {
+    border-radius: 16px;
+    background: MaterialPalette.surface_container;
+    clip: true;
+    accessible-role: image;
+    accessible-label: @tr("Frequency response");
+
+    // ±12, ±6 and 0 dB.
+    for db in [12, 6, 0, -6, -12]: Rectangle {
+        y: parent.height * (100 - db * 95 / 15) / 200;
+        height: 1px;
+        background: db == 0 ? MaterialPalette.outline_variant : MaterialPalette.outline_variant.with-alpha(0.4);
+    }
+
+    // 100 Hz, 1 kHz, 10 kHz: a third of a decade apart on the logarithmic axis.
+    for line in [{ at: 0.233, label: "100" }, { at: 0.566, label: "1k" }, { at: 0.9, label: "10k" }]: Rectangle {
+        x: parent.width * line.at;
+        width: 1px;
+        background: MaterialPalette.outline_variant.with-alpha(0.4);
+
+        MaterialText {
+            x: 4px;
+            y: parent.height - self.height - 2px;
+            text: line.label;
+            style: MaterialTypography.label_small;
+            color: MaterialPalette.on_surface_variant;
+        }
+    }
+
+    // Path scales its viewbox uniformly; keep the 5:1 viewbox aspect and stretch
+    // horizontally so the axis always spans the full width.
+    Path {
+        x: 0;
+        width: self.height * 5;
+        height: 100%;
+        transform-origin: { x: 0, y: 0 };
+        transform-scale-x: parent.width / self.width;
+        viewbox-width: 1000;
+        viewbox-height: 200;
+        commands: EqState.response-path;
+        stroke: EqState.enabled ? MaterialPalette.primary : MaterialPalette.outline;
+        stroke-width: 2.5px;
+    }
+}
+
+// Equalizer and effects. `compact` fits the 380px side drawer.
 export component EqPanel {
     in property <bool> compact;
 
-    property <int> custom-index: EqState.preset-names.length - 1;
+    private property <int> selected: 0;
+    private property <int> band: clamp(root.selected, 0, EqState.bands.length - 1);
+    private property <bool> naming;
+    private property <bool> confirm-delete;
+    private property <length> slider-width: root.compact ? 30px : 44px;
+    // Ten bands fill the width; a longer shared preset scrolls.
+    private property <bool> scrolls: EqState.bands.length > 10;
+
+    function save-as() {
+        if name-field.text != "" {
+            EqState.save-preset-as(name-field.text);
+            root.naming = false;
+        }
+    }
 
     VerticalLayout {
         spacing: 16px;
@@ -21,7 +294,7 @@ export component EqPanel {
                 horizontal-stretch: 1;
 
                 MaterialText {
-                    text: @tr("Equalizer");
+                    text: @tr("Equalizer & DSP");
                     style: root.compact ? MaterialTypography.title_medium : MaterialTypography.title_large;
                     color: MaterialPalette.on_surface;
                 }
@@ -47,169 +320,326 @@ export component EqPanel {
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
-                tip := TooltipArea {
-                    min-width: toggle.min-width;
-                    min-height: toggle.min-height;
-                    tooltip: @tr("Enable equalizer");
-
-                    toggle := Switch {
-                        width: 100%;
-                        height: 100%;
-                        checked <=> EqState.enabled;
-                        accessible-label: tip.tooltip;
-                        checked_state_changed(on) => {
-                            tip.dismiss();
-                            EqState.set-enabled(on);
-                        }
-                    }
+                Toggle {
+                    label: @tr("Sound processing (off: bypass)");
+                    checked <=> EqState.enabled;
+                    toggled(on) => { EqState.set-enabled(on); }
                 }
             }
         }
 
-        ScrollView {
-            height: 40px;
-            vertical_scrollbar_policy: always_off;
-            content_width: chips.preferred-width;
-            content_height: self.visible_height;
-
-            chips := HorizontalLayout {
-                spacing: 8px;
-                height: 32px;
-
-                for name[i] in EqState.preset-names: Chip {
-                    // "Custom" only appears once the user has edited a band.
-                    visible: i != root.custom-index || EqState.preset == root.custom-index;
-                    width: self.visible ? self.preferred-width : 0px;
-                    text: name;
-                    selected: EqState.preset == i;
-                    clicked => { EqState.select-preset(i); }
-                }
-            }
-        }
-
-        // Imported headphone corrections.
         HorizontalLayout {
             spacing: 8px;
+
+            PresetMenu {
+                horizontal-stretch: 1;
+            }
+        }
+
+        HorizontalLayout {
             alignment: start;
 
             TextButton {
                 text: @tr("Import AutoEQ…");
                 clicked => { EqState.import-profile(@tr("Choose an AutoEQ ParametricEQ.txt file")); }
             }
-
-            if EqState.profile >= 0: TextButton {
-                text: @tr("Remove profile");
-                clicked => { EqState.remove-profile(EqState.profile); }
-            }
         }
 
-        if EqState.profiles.length > 0: ScrollView {
-            height: 40px;
-            vertical_scrollbar_policy: always_off;
-            content_width: profile-chips.preferred-width;
-            content_height: self.visible_height;
+        // On a row of their own: all four do not fit the drawer.
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
 
-            profile-chips := HorizontalLayout {
-                spacing: 8px;
-                height: 32px;
-                alignment: start;
+            if EqState.profile >= 0 && EqState.modified: TextButton {
+                text: @tr("Save");
+                clicked => { EqState.save-preset(); }
+            }
 
-                for name[i] in EqState.profiles: Chip {
-                    text: name;
-                    selected: EqState.profile == i;
-                    clicked => { EqState.select-profile(i); }
+            TextButton {
+                text: @tr("Save as…");
+                clicked => {
+                    root.naming = !root.naming;
+                    root.confirm-delete = false;
                 }
             }
+
+            if EqState.profile >= 0 && !root.confirm-delete: TextButton {
+                text: @tr("Delete");
+                clicked => { root.confirm-delete = true; }
+            }
         }
 
-        HorizontalLayout {
-            spacing: 12px;
+        if root.confirm-delete && EqState.profile >= 0: VerticalLayout {
+            spacing: 4px;
 
             MaterialText {
-                text: @tr("Preamp");
-                style: MaterialTypography.label_large;
-                color: MaterialPalette.on_surface;
-                vertical-alignment: center;
-            }
-
-            LevelSlider {
-                horizontal-stretch: 1;
-                label: @tr("Preamp");
-                minimum: EqState.min-gain;
-                maximum: EqState.max-gain;
-                step: 0.5;
-                value: EqState.preamp;
-                enabled: EqState.enabled;
-                edited(v) => { EqState.set-preamp(v); }
-            }
-
-            MaterialText {
-                width: 64px;
-                text: (EqState.preamp > 0 ? "+" : "") + EqState.preamp.to-fixed(1) + " dB";
-                style: MaterialTypography.label_large;
+                text: @tr("Delete “{}”? Kōon DSP loses it too.", EqState.profile-name);
+                style: MaterialTypography.body_small;
                 color: MaterialPalette.on_surface_variant;
-                horizontal-alignment: right;
-                vertical-alignment: center;
+                wrap: word-wrap;
             }
-        }
-
-        // Frequency response of the whole chain, 20 Hz – 20 kHz, ±15 dB.
-        Rectangle {
-            height: root.compact ? 72px : 96px;
-            border-radius: 16px;
-            background: MaterialPalette.surface_container;
-            clip: true;
-            accessible-role: image;
-            accessible-label: @tr("Frequency response");
-
-            Rectangle {
-                y: parent.height / 2;
-                height: 1px;
-                background: MaterialPalette.outline_variant;
-            }
-
-            // Path scales its viewbox uniformly; keep the 5:1 viewbox aspect and stretch
-            // horizontally so the 20 Hz – 20 kHz axis always spans the full width.
-            Path {
-                x: 0;
-                width: self.height * 5;
-                height: 100%;
-                transform-origin: { x: 0, y: 0 };
-                transform-scale-x: parent.width / self.width;
-                viewbox-width: 1000;
-                viewbox-height: 200;
-                commands: EqState.response-path;
-                stroke: EqState.enabled ? MaterialPalette.primary : MaterialPalette.outline;
-                stroke-width: 2.5px;
-            }
-        }
-
-        Rectangle {
-            min-height: root.compact ? 220px : 280px;
-            vertical-stretch: 1;
-            border-radius: 16px;
-            background: MaterialPalette.surface_container;
 
             HorizontalLayout {
-                padding: root.compact ? 8px : 20px;
-                alignment: space-around;
+                alignment: start;
+                spacing: 4px;
 
-                for band[i] in EqState.bands: EqSlider {
-                    width: root.compact ? 30px : 44px;
-                    value: band.gain;
-                    label: band.label;
-                    minimum: EqState.min-gain;
-                    maximum: EqState.max-gain;
-                    enabled: EqState.enabled && EqState.profile < 0;
-                    edited(v) => { EqState.set-band(i, v); }
+                TonalButton {
+                    text: @tr("Delete");
+                    clicked => {
+                        root.confirm-delete = false;
+                        EqState.delete-preset();
+                    }
                 }
+
+                TextButton {
+                    text: @tr("Cancel");
+                    clicked => { root.confirm-delete = false; }
+                }
+            }
+        }
+
+        // Kept in place while hidden, so that its text is still there to be read.
+        Rectangle {
+            visible: root.naming;
+            height: root.naming ? 56px : 0px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                name-field := TextField {
+                    horizontal-stretch: 1;
+                    label: @tr("Preset name");
+                    accepted => { root.save-as(); }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    TonalButton {
+                        text: @tr("Save");
+                        enabled: name-field.text != "";
+                        clicked => { root.save-as(); }
+                    }
+                }
+            }
+        }
+
+        if EqState.foreign: MaterialText {
+            text: @tr("This preset has effects that only Kōon DSP applies.");
+            style: MaterialTypography.body_small;
+            color: MaterialPalette.on_surface_variant;
+            wrap: word-wrap;
+        }
+
+        Knob {
+            label: @tr("Preamp");
+            readout: (EqState.preamp > 0 ? "+" : "") + EqState.preamp.to-fixed(1) + " dB";
+            minimum: EqState.min-gain;
+            maximum: EqState.max-gain;
+            step: 0.5;
+            value: EqState.preamp;
+            enabled: EqState.enabled;
+            edited(v) => { EqState.set-preamp(v); }
+        }
+
+        ResponseGraph {
+            height: root.compact ? 96px : 160px;
+        }
+
+        Rectangle {
+            height: root.compact ? 240px : 300px;
+            border-radius: 16px;
+            background: MaterialPalette.surface_container;
+
+            scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content_width: root.scrolls ? EqState.bands.length * (root.slider-width + 8px) + 16px : self.visible_width;
+                content_height: self.visible_height;
+
+                HorizontalLayout {
+                    width: scroll.content_width;
+                    height: scroll.visible_height;
+                    padding: root.compact ? 8px : 16px;
+                    alignment: space-around;
+
+                    for band[i] in EqState.bands: Rectangle {
+                        width: root.slider-width;
+                        border-radius: 8px;
+                        background: i == root.band ? MaterialPalette.secondary_container.with-alpha(0.6) : transparent;
+
+                        EqSlider {
+                            width: 100%;
+                            height: 100%;
+                            value: band.gain;
+                            label: band.label;
+                            minimum: EqState.min-gain;
+                            maximum: EqState.max-gain;
+                            enabled: EqState.enabled;
+                            picked => { root.selected = i; }
+                            edited(v) => {
+                                root.selected = i;
+                                EqState.set-band(i, v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // The selected band.
+        for band in [EqState.bands[root.band]]: VerticalLayout {
+            spacing: 8px;
+
+            MaterialText {
+                text: @tr("Band {0}: {1} Hz, Q {2}, {3} dB", root.band + 1, round(band.frequency), band.q.to-fixed(2), band.gain.to-fixed(1));
+                style: MaterialTypography.title_small;
+                color: MaterialPalette.on_surface;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+
+                for name[kind] in [@tr("Peaking"), @tr("Low shelf"), @tr("High shelf")]: Chip {
+                    text: name;
+                    selected: band.kind == kind;
+                    clicked => { EqState.set-band-shape(root.band, kind, band.frequency, band.q); }
+                }
+            }
+
+            // Frequency and Q are logarithmic: 20 Hz to 20 kHz, 0.1 to 10.
+            Knob {
+                label: @tr("Frequency");
+                readout: band.frequency >= 1000 ? (band.frequency / 1000).to-fixed(2) + " kHz" : round(band.frequency) + " Hz";
+                minimum: 0;
+                maximum: 1;
+                step: 0.002;
+                value: log(max(band.frequency, 20) / 20, 1000);
+                enabled: EqState.enabled;
+                edited(v) => { EqState.set-band-shape(root.band, band.kind, round(20 * pow(1000, v)), band.q); }
+            }
+
+            Knob {
+                label: "Q";
+                readout: band.q.to-fixed(2);
+                minimum: 0;
+                maximum: 1;
+                step: 0.005;
+                value: log(max(band.q, 0.1) / 0.1, 100);
+                enabled: EqState.enabled;
+                edited(v) => { EqState.set-band-shape(root.band, band.kind, band.frequency, 0.1 * pow(100, v)); }
+            }
+        }
+
+        EffectCard {
+            title: @tr("Compressor");
+            subtitle: @tr("Evens out loud and quiet passages (soft knee)");
+            on: EqState.effects.compressor;
+            toggled(on) => { EqState.set-effect(EffectParam.compressor, on ? 1 : 0); }
+
+            Knob {
+                label: @tr("Threshold");
+                readout: round(EqState.effects.threshold) + " dB";
+                minimum: -60;
+                maximum: 0;
+                step: 1;
+                value: EqState.effects.threshold;
+                edited(v) => { EqState.set-effect(EffectParam.threshold, v); }
+            }
+
+            Knob {
+                label: @tr("Ratio");
+                readout: EqState.effects.ratio.to-fixed(1) + ":1";
+                minimum: 1;
+                maximum: 20;
+                step: 0.5;
+                value: EqState.effects.ratio;
+                edited(v) => { EqState.set-effect(EffectParam.ratio, v); }
+            }
+
+            Knob {
+                label: @tr("Attack");
+                readout: round(EqState.effects.attack) + " ms";
+                minimum: 1;
+                maximum: 200;
+                step: 1;
+                value: EqState.effects.attack;
+                edited(v) => { EqState.set-effect(EffectParam.attack, v); }
+            }
+
+            Knob {
+                label: @tr("Release");
+                readout: round(EqState.effects.release) + " ms";
+                minimum: 10;
+                maximum: 1000;
+                step: 10;
+                value: EqState.effects.release;
+                edited(v) => { EqState.set-effect(EffectParam.release, v); }
+            }
+
+            Knob {
+                label: @tr("Makeup");
+                readout: EqState.effects.makeup.to-fixed(1) + " dB";
+                minimum: 0;
+                maximum: 24;
+                step: 0.5;
+                value: EqState.effects.makeup;
+                edited(v) => { EqState.set-effect(EffectParam.makeup, v); }
+            }
+        }
+
+        EffectCard {
+            title: @tr("Tube warmth");
+            subtitle: @tr("Gentle saturation with even harmonics");
+            on: EqState.effects.tube;
+            toggled(on) => { EqState.set-effect(EffectParam.tube, on ? 1 : 0); }
+
+            Knob {
+                label: @tr("Drive");
+                readout: round(EqState.effects.drive * 100) + " %";
+                value: EqState.effects.drive;
+                edited(v) => { EqState.set-effect(EffectParam.drive, v); }
+            }
+
+            Knob {
+                label: @tr("Warmth");
+                readout: round(EqState.effects.warmth * 100) + " %";
+                value: EqState.effects.warmth;
+                edited(v) => { EqState.set-effect(EffectParam.warmth, v); }
+            }
+        }
+
+        EffectCard {
+            title: @tr("Reverb");
+            subtitle: @tr("A room around the music");
+            on: EqState.effects.reverb;
+            toggled(on) => { EqState.set-effect(EffectParam.reverb, on ? 1 : 0); }
+
+            Knob {
+                label: @tr("Room size");
+                readout: round(EqState.effects.size * 100) + " %";
+                value: EqState.effects.size;
+                edited(v) => { EqState.set-effect(EffectParam.size, v); }
+            }
+
+            Knob {
+                label: @tr("Damping");
+                readout: round(EqState.effects.damping * 100) + " %";
+                value: EqState.effects.damping;
+                edited(v) => { EqState.set-effect(EffectParam.damping, v); }
+            }
+
+            Knob {
+                label: @tr("Mix");
+                readout: round(EqState.effects.mix * 100) + " %";
+                value: EqState.effects.mix;
+                edited(v) => { EqState.set-effect(EffectParam.mix, v); }
             }
         }
 
         MaterialText {
-            text: EqState.profile >= 0
-                ? @tr("An imported profile is active. Choose a preset to use the sliders.")
-                : @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB.");
+            text: @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB. Presets are shared with Kōon DSP; if it runs too, the same correction is applied twice.");
             style: MaterialTypography.body_small;
             color: MaterialPalette.on_surface_variant;
             wrap: word-wrap;

@@ -22,8 +22,9 @@ export component Notice {
                 text: AppState.notice == NoticeKind.playback
                     ? @tr("Couldn't play “{}”: {}", AppState.notice-title, AppState.notice-detail)
                     : AppState.notice == NoticeKind.import-format ? @tr("That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt.")
-                    : AppState.notice == NoticeKind.import-too-many ? @tr("That EQ has more than 10 filters.")
+                    : AppState.notice == NoticeKind.import-too-many ? @tr("That EQ has more than 32 filters.")
                     : AppState.notice == NoticeKind.import-failed ? @tr("Couldn't import the EQ profile: {}", AppState.notice-detail)
+                    : AppState.notice == NoticeKind.preset-failed ? @tr("Couldn't change the shared preset: {}", AppState.notice-detail)
                     : AppState.notice == NoticeKind.update-latest ? @tr("You are on the latest version.")
                     : AppState.notice == NoticeKind.update-managed ? @tr("Updates are managed by your package manager")
                     : AppState.notice == NoticeKind.update-unavailable ? @tr("Updates are unavailable for this copy of Neiro")

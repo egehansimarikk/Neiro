@@ -92,6 +92,7 @@ export component EqSlider {
     in property <bool> enabled: true;
 
     callback edited(value: float);
+    callback picked(); // touched, whether or not the value changes
 
     property <float> range: root.maximum - root.minimum;
     property <length> track-height: track-area.height;
@@ -173,6 +174,7 @@ export component EqSlider {
 
                 pointer-event(event) => {
                     if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                        root.picked();
                         root.set(root.from-y(self.mouse-y));
                     }
                 }

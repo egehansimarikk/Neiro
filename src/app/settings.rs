@@ -16,8 +16,6 @@ use super::Controller;
 
 /// Database key.
 pub(super) const KEY: &str = "settings";
-/// Imported EQ profiles kept; the oldest goes first.
-pub(super) const MAX_PROFILES: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,6 +26,7 @@ pub(super) struct Settings {
     pub output_device: Option<String>,
     pub repeat: RepeatMode,
     pub eq: EqSettings,
+    /// Imported EQ profiles of 0.1.5 and earlier, until they are moved to the shared presets.
     pub profiles: Vec<Profile>,
     /// 0 = system, 1 = English, 2 = Türkçe, 3 = Deutsch.
     pub language: i32,
@@ -45,6 +44,8 @@ pub(super) struct Settings {
     pub cache_limit_mb: i32,
     /// Download the songs coming up in the queue ahead.
     pub prefetch: bool,
+    /// Go on with a radio when the queue runs out.
+    pub autoplay_radio: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +68,7 @@ impl Default for Settings {
             start_minimized: false,
             cache_limit_mb: 2048,
             prefetch: true,
+            autoplay_radio: true,
         }
     }
 }
@@ -87,15 +89,8 @@ impl Settings {
         self.theme_mode = self.theme_mode.clamp(0, 2);
         self.cache_limit_mb = self.cache_limit_mb.clamp(512, 10 * 1024);
         self.eq.sanitize();
-        self.profiles.truncate(MAX_PROFILES);
         for profile in &mut self.profiles {
             profile.sanitize();
-        }
-        // The active profile is always one of the listed ones.
-        if let Some(active) = &self.eq.profile
-            && !self.profiles.iter().any(|p| p.name == active.name)
-        {
-            self.profiles.push(active.clone());
         }
     }
 }
@@ -117,6 +112,8 @@ impl Controller {
 
         app.set_cache_limit_mb(settings.cache_limit_mb);
         app.set_prefetch(settings.prefetch);
+        app.set_autoplay_radio(settings.autoplay_radio);
+        self.player.autoplay = settings.autoplay_radio;
         // Before anything is written to the cache.
         self.offline.limit_mb = settings.cache_limit_mb;
         if let Some(cache) = &self.cache {
@@ -136,7 +133,7 @@ impl Controller {
             self.player.restore_device(device.clone());
         }
         self.player.eq = settings.eq;
-        self.profiles = settings.profiles;
+        self.legacy_profiles = settings.profiles;
         self.player.engine.set_eq(&self.player.eq);
     }
 
@@ -149,7 +146,7 @@ impl Controller {
             output_device: self.player.device().map(str::to_owned),
             repeat: self.player.queue.repeat(),
             eq: self.player.eq.clone(),
-            profiles: self.profiles.clone(),
+            profiles: self.legacy_profiles.clone(),
             language: app.get_language(),
             theme_mode: app.get_theme_mode(),
             dynamic_color: app.get_dynamic_color(),
@@ -160,6 +157,7 @@ impl Controller {
             start_minimized: app.get_start_minimized(),
             cache_limit_mb: app.get_cache_limit_mb(),
             prefetch: app.get_prefetch(),
+            autoplay_radio: app.get_autoplay_radio(),
         }
     }
 
@@ -196,20 +194,5 @@ mod tests {
         // Settings from before the tray: the visualizer is on, the tray stays out of the way.
         assert!(settings.visualizer);
         assert!(!settings.tray && !settings.close_to_tray && !settings.start_minimized);
-    }
-
-    #[test]
-    fn an_active_profile_is_listed() {
-        let mut settings = Settings::default();
-        settings.eq.apply_profile(Profile {
-            name: "Mine".into(),
-            preamp_db: -3.0,
-            filters: Vec::new(),
-        });
-        let text = serde_json::to_string(&settings).unwrap();
-        let mut again: Settings = serde_json::from_str(&text).unwrap();
-        again.sanitize();
-        assert_eq!(again.profiles.len(), 1);
-        assert_eq!(again.eq, settings.eq);
     }
 }

@@ -1,7 +1,10 @@
-//! The play queue, the audio engine and everything about the current track: transport, radio,
-//! lyrics, artwork theming.
+//! The play queue, the audio engine and everything about the current track: transport, radio
+//! (autoplay), lyrics, artwork theming.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use crossbeam::channel::Sender;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -9,12 +12,11 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::{
     audio::{
         CachedFile, DeviceInfo, Engine, EngineEvent, OutputInfo, Remote, Resolve, ResolveFuture,
-        Source, TrackInfo,
-        eq::{BAND_COUNT, BAND_LABELS, EqSettings, Preset},
+        Source, TrackInfo, eq::EqSettings,
     },
-    player::{PlayQueue, RepeatMode},
+    player::{History, PlayQueue, RepeatMode},
     storage::{BlockReader, TrackMeta},
-    ui::{self, AppWindow, EqBand, EqState, LyricLine, LyricsState, NoticeKind, PlayerState},
+    ui::{self, AppWindow, LyricLine, LyricsState, NoticeKind, PlayerState},
     ytm::{
         YtMusic,
         model::{self, Continuation, Lyrics, Radio, Song},
@@ -35,8 +37,12 @@ const FLAT_WAVEFORM: f32 = 0.35;
 const RESTART_THRESHOLD_SECS: f64 = 3.0;
 /// Give up after this many tracks in a row could not be played.
 const MAX_FAILURES: usize = 3;
-/// Ask for more of the radio when this few songs are left.
+/// Ask for more of a running radio when this few songs are left, the current one included.
 const RADIO_LOW_WATER: usize = 5;
+/// Start a radio after a queue that was not one when this few are left.
+const AUTOPLAY_AT: usize = 2;
+/// Give up after this many answers in a row that brought nothing new.
+const MAX_DRY: u8 = 3;
 
 /// Hands YouTube stream lookup and the disk cache to the engine's track threads.
 struct Resolver {
@@ -98,8 +104,20 @@ pub(super) struct Playback {
     pub eq: EqSettings,
     /// Bumped whenever the user starts something else: late answers for it are dropped.
     pub generation: u64,
+    /// Whether the radio goes on by itself (the "Autoplay Radio" setting).
+    pub autoplay: bool,
     radio: Option<Continuation>,
+    /// The playlist YouTube would autoplay after the queue.
+    automix: Option<String>,
     radio_loading: bool,
+    /// Identifies the request that is under way; answers to older ones are dropped.
+    radio_request: u64,
+    /// The radio queue was cleared by hand: nothing is added until something else is played.
+    radio_cleared: bool,
+    radio_dry: u8,
+    /// The queue ran out while the radio was on its way: play it when it arrives.
+    radio_awaited: bool,
+    history: History,
     /// Video id the lyrics below belong to.
     lyrics_for: String,
     lyrics: Option<Lyrics>,
@@ -166,8 +184,15 @@ impl Playback {
             muted: false,
             eq: EqSettings::default(),
             generation: 0,
+            autoplay: true,
             radio: None,
+            automix: None,
             radio_loading: false,
+            radio_request: 0,
+            radio_cleared: false,
+            radio_dry: 0,
+            radio_awaited: false,
+            history: History::default(),
             lyrics_for: String::new(),
             lyrics: None,
             lyrics_loading: false,
@@ -269,6 +294,8 @@ impl Controller {
         let order: Vec<usize> = self.player.queue.in_play_order().copied().collect();
         p.set_queue(self.tracks_model(&order));
         p.set_queue_index(self.player.queue.position().map_or(-1, |i| i as i32));
+        let radio_from = self.player.queue.appended_from();
+        p.set_radio_start(radio_from.map_or(-1, |i| i as i32));
         let waveform = if current.is_some() {
             vec![FLAT_WAVEFORM; WAVEFORM_BARS]
         } else {
@@ -366,42 +393,14 @@ impl Controller {
         }
     }
 
-    pub(super) fn refresh_eq(&self, window: &AppWindow) {
-        let eq = window.global::<EqState>();
-        let settings = &self.player.eq;
-        // An imported profile has its own filters: the sliders rest at zero meanwhile.
-        let profile = settings.profile.as_ref();
-        let bands: Vec<EqBand> = (0..BAND_COUNT)
-            .map(|i| EqBand {
-                label: BAND_LABELS[i].into(),
-                gain: profile.map_or(settings.gains_db[i], |_| 0.0),
-            })
-            .collect();
-        eq.set_bands(ModelRc::new(VecModel::from(bands)));
-        eq.set_response_path(response_path(settings).into());
-        eq.set_preamp(settings.preamp_db);
-        eq.set_preset(match (profile, settings.preset) {
-            (Some(_), _) => -1,
-            (None, preset) => preset.map_or(Preset::ALL.len(), Preset::index) as i32,
-        });
-        let names: Vec<SharedString> = self
-            .profiles
-            .iter()
-            .map(|p| p.name.as_str().into())
-            .collect();
-        eq.set_profiles(ModelRc::new(VecModel::from(names)));
-        let selected = profile.and_then(|a| self.profiles.iter().position(|p| p.name == a.name));
-        eq.set_profile(selected.map_or(-1, |i| i as i32));
-        if eq.get_enabled() != settings.enabled {
-            eq.set_enabled(settings.enabled);
-        }
-    }
-
     fn on_track_changed(&mut self) {
+        if let Some(id) = self.current_song().map(|s| s.video_id.clone()) {
+            self.player.history.played(&id);
+        }
         self.request_lyrics();
         self.refresh_player();
         self.apply_artwork_theme();
-        self.extend_radio();
+        self.replenish();
     }
 
     pub(super) fn apply_artwork_theme(&mut self) {
@@ -474,34 +473,57 @@ impl Controller {
         }
     }
 
-    /// Add `songs` to the end of the queue, skipping what is already in it.
-    fn append_new(&mut self, songs: &[Song]) {
-        let queued: std::collections::HashSet<usize> =
-            self.player.queue.in_play_order().copied().collect();
-        let new: Vec<usize> = self
-            .tracks
-            .add_songs(songs)
-            .into_iter()
-            .filter(|i| !queued.contains(i))
+    /// Add the radio's `songs` to the end of the queue, skipping what is already in it and
+    /// what has played lately. Returns how many were added.
+    fn append_radio(&mut self, songs: &[Song]) -> usize {
+        let queued: HashSet<&str> = self
+            .player
+            .queue
+            .in_play_order()
+            .filter_map(|&i| Some(self.tracks.song(i)?.video_id.as_str()))
             .collect();
-        if !new.is_empty() {
+        let mut seen = HashSet::new();
+        let fresh: Vec<Song> = songs
+            .iter()
+            .filter(|s| {
+                !queued.contains(s.video_id.as_str())
+                    && !self.player.history.contains(&s.video_id)
+                    && seen.insert(s.video_id.as_str())
+            })
+            .cloned()
+            .collect();
+        let new = self.tracks.add_songs(&fresh);
+        let added = new.len();
+        if added > 0 {
             self.player.queue.append(new);
             self.send_next();
             self.refresh_player();
         }
+        added
     }
 
-    pub(super) fn on_radio(&mut self, generation: u64, result: Result<Radio, String>) {
-        if generation != self.player.generation {
+    pub(super) fn on_radio(&mut self, request: u64, result: Result<Radio, String>) {
+        if request != self.player.radio_request {
             return;
         }
         self.player.radio_loading = false;
+        let awaited = std::mem::take(&mut self.player.radio_awaited);
         match result {
             Ok(radio) => {
                 self.player.radio = radio.continuation;
-                self.append_new(&radio.songs);
+                self.player.automix = radio.automix;
+                if self.append_radio(&radio.songs) == 0 {
+                    self.player.radio_dry += 1;
+                    self.player.radio_awaited = awaited;
+                    self.replenish();
+                } else {
+                    self.player.radio_dry = 0;
+                    if awaited && self.player.queue.advance(true).is_some() {
+                        self.start_current(0.0);
+                    }
+                }
             }
-            // The song itself still plays; there is just nothing after it.
+            // What plays still plays; there is just nothing after it.
             Err(err) => tracing::warn!(%err, "could not load the radio"),
         }
     }
@@ -511,25 +533,85 @@ impl Controller {
         request: impl Future<Output = Result<Radio, crate::ytm::Error>> + Send + 'static,
     ) {
         self.player.radio_loading = true;
-        let generation = self.player.generation;
+        self.player.radio_request += 1;
+        let id = self.player.radio_request;
         self.spawn(async move {
             Msg::Radio {
-                generation,
+                request: id,
                 result: request.await.map_err(|e| e.to_string()),
             }
         });
     }
 
-    fn extend_radio(&mut self) {
-        let len = self.player.queue.in_play_order().count();
-        let position = self.player.queue.position().unwrap_or(0);
-        if self.player.radio_loading || len.saturating_sub(position) > RADIO_LOW_WATER {
+    /// Fetch what comes next, if autoplay is on and the queue is running low: more of the radio
+    /// that is playing, else a radio after the queue's last song.
+    fn replenish(&mut self) {
+        let player = &self.player;
+        if !player.autoplay
+            || player.radio_loading
+            || player.radio_cleared
+            || player.radio_dry >= MAX_DRY
+        {
             return;
         }
-        if let Some(continuation) = self.player.radio.take() {
-            let yt = Arc::clone(&self.yt);
-            self.request_radio(async move { yt.more_radio(&continuation).await });
+        let Some(position) = player.queue.position() else {
+            return;
+        };
+        let len = player.queue.in_play_order().count();
+        let left = len.saturating_sub(position);
+        if player.radio.is_some() {
+            if left <= RADIO_LOW_WATER
+                && let Some(continuation) = self.player.radio.take()
+            {
+                let yt = Arc::clone(&self.yt);
+                self.request_radio(async move { yt.more_radio(&continuation).await });
+            }
+            return;
         }
+        // A queue on repeat never ends; a lone song is still followed by its radio.
+        if left > AUTOPLAY_AT || (player.queue.repeat() != RepeatMode::Off && len > 1) {
+            return;
+        }
+        let last = len.checked_sub(1).and_then(|p| player.queue.at(p));
+        let Some(video_id) = last.and_then(|&i| Some(self.tracks.song(i)?.video_id.clone())) else {
+            return; // an opened file has no radio
+        };
+        let yt = Arc::clone(&self.yt);
+        match self.player.automix.take() {
+            Some(playlist) => self.request_radio(async move { yt.playlist_radio(&playlist).await }),
+            None => self.request_radio(async move { yt.song_radio(&video_id).await }),
+        }
+    }
+
+    pub(super) fn set_autoplay(&mut self, on: bool) {
+        self.player.autoplay = on;
+        if on {
+            self.player.radio_cleared = false;
+            self.player.radio_dry = 0;
+            self.replenish();
+        } else {
+            self.drop_radio_request();
+        }
+    }
+
+    fn drop_radio_request(&mut self) {
+        self.player.radio_request += 1;
+        self.player.radio_loading = false;
+        self.player.radio_awaited = false;
+    }
+
+    /// Take the radio's upcoming songs out of the queue, and add none until something else is
+    /// played.
+    pub(super) fn clear_radio(&mut self) {
+        self.drop_radio_request();
+        self.player.radio = None;
+        self.player.automix = None;
+        self.player.radio_cleared = true;
+        self.player.queue.remove_upcoming_appended();
+        // Positions moved: what follows is told to the engine afresh.
+        self.player.pending_next.clear();
+        self.send_next();
+        self.refresh_player();
     }
 
     // ── Starting playback ───────────────────────────────────────────────────
@@ -540,8 +622,11 @@ impl Controller {
             return;
         }
         self.player.generation += 1;
+        self.drop_radio_request();
         self.player.radio = None;
-        self.player.radio_loading = false;
+        self.player.automix = None;
+        self.player.radio_cleared = false;
+        self.player.radio_dry = 0;
         self.player.failures = 0;
         self.player.queue.set_shuffle(start.is_none());
         let start =
@@ -550,18 +635,13 @@ impl Controller {
         self.start_current(0.0);
     }
 
-    /// Play one track; a YouTube song is followed by its radio.
+    /// Play one track; with autoplay on, a YouTube song is followed by its radio.
     pub(super) fn play_track(&mut self, id: &str) {
         let Some(index) = self.tracks.index_of(id) else {
             tracing::warn!(id, "unknown track");
             return;
         };
-        let video_id = self.tracks.song(index).map(|s| s.video_id.clone());
         self.play_indices(vec![index], Some(0));
-        if let Some(video_id) = video_id {
-            let yt = Arc::clone(&self.yt);
-            self.request_radio(async move { yt.song_radio(&video_id).await });
-        }
     }
 
     /// The songs of a tile that was told to play have arrived.
@@ -586,12 +666,17 @@ impl Controller {
         let indices = self.tracks.add_songs(&radio.songs);
         self.play_indices(indices, (!shuffle).then_some(0));
         self.player.radio = radio.continuation;
+        self.player.automix = radio.automix;
         // An artist page only lists a handful of top songs: follow them with a radio.
-        if radio_after && let Some(first) = radio.songs.first() {
+        if radio_after
+            && self.player.autoplay
+            && !self.player.radio_loading
+            && let Some(first) = radio.songs.first()
+        {
             let (yt, video_id) = (Arc::clone(&self.yt), first.video_id.clone());
             self.request_radio(async move { yt.song_radio(&video_id).await });
         }
-        self.extend_radio();
+        self.replenish();
     }
 
     /// (Re)start the queue's current item at `start_secs`.
@@ -735,6 +820,7 @@ impl Controller {
                 } else {
                     self.player.ended = true;
                     self.player.playing = false;
+                    self.player.radio_awaited = self.player.radio_loading;
                     refresh = true;
                 }
             }
@@ -817,6 +903,7 @@ impl Controller {
         if self.current_index().is_none() {
             return;
         }
+        self.player.radio_awaited = false;
         if self.player.ended {
             let from = if self.player.position + 1.0 < self.duration_now() {
                 self.player.position
@@ -887,6 +974,7 @@ impl Controller {
     pub(super) fn set_repeat(&mut self, mode: RepeatMode) {
         self.player.queue.set_repeat(mode);
         self.send_next();
+        self.replenish();
         if let Some(w) = self.window() {
             w.global::<PlayerState>().set_repeat_mode(mode.as_index());
         }
@@ -916,13 +1004,6 @@ impl Controller {
             self.refresh_devices(&w);
         }
     }
-
-    pub(super) fn eq_changed(&self) {
-        self.player.engine.set_eq(&self.player.eq);
-        if let Some(w) = self.window() {
-            self.refresh_eq(&w);
-        }
-    }
 }
 
 /// "48 kHz", "44.1 kHz".
@@ -937,24 +1018,6 @@ fn khz(rate: u32) -> String {
 /// Index of the lyric line active at `position_ms` (last line whose time has passed), or -1.
 fn current_line(starts: impl Iterator<Item = u32>, position_ms: u32) -> i32 {
     starts.take_while(|&t| t <= position_ms).count() as i32 - 1
-}
-
-/// SVG path (1000×200 viewbox, 0 dB at y = 100, ±15 dB full scale) of the EQ response,
-/// sampled at log-spaced frequencies from 20 Hz to 20 kHz.
-fn response_path(eq: &EqSettings) -> String {
-    const POINTS: usize = 160;
-    const SAMPLE_RATE: f64 = 48_000.0;
-    const RANGE_DB: f64 = 15.0;
-    let mut path = String::with_capacity(POINTS * 16);
-    for i in 0..POINTS {
-        let t = i as f64 / (POINTS - 1) as f64;
-        let freq = 20.0 * 1_000f64.powf(t);
-        let db = eq.response_db(freq, SAMPLE_RATE).clamp(-RANGE_DB, RANGE_DB);
-        let (x, y) = (t * 1000.0, 100.0 - db / RANGE_DB * 95.0);
-        let cmd = if i == 0 { 'M' } else { 'L' };
-        path.push_str(&format!("{cmd} {x:.1} {y:.1} "));
-    }
-    path
 }
 
 #[cfg(test)]

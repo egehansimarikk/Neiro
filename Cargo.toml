@@ -1,6 +1,6 @@
 [package]
 name = "neiro"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.97"
 description = "Neiro (音色) — a native YouTube Music client for the Linux desktop"
@@ -38,6 +38,8 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "net", "time", "sync"
 # YouTube Music (M3): InnerTube JSON, the signature solver's JS engine, and cover decoding.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# The sound presets shared with Kōon DSP (pure Rust).
+toml = "1.2"
 rquickjs = "0.15.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 

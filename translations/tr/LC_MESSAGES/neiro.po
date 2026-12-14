@@ -16,17 +16,11 @@ msgstr "10 bantlı parametrik"
 msgid "Reset"
 msgstr "Sıfırla"
 
-msgid "Enable equalizer"
-msgstr "Ekolayzeri etkinleştir"
-
 msgid "Preamp"
 msgstr "Ön kazanç"
 
 msgid "Frequency response"
 msgstr "Frekans yanıtı"
-
-msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
-msgstr "Bir bandı sürükleyin, üzerinde kaydırın ya da 0 dB’ye sıfırlamak için çift tıklayın."
 
 msgid "Play"
 msgstr "Çal"
@@ -369,9 +363,6 @@ msgstr "Yeniden başlat"
 msgid "That file is not a parametric EQ. Choose AutoEQ's ParametricEQ.txt or FixedBandEQ.txt."
 msgstr "Bu dosya parametrik bir ekolayzer değil. AutoEQ'nun ParametricEQ.txt ya da FixedBandEQ.txt dosyasını seçin."
 
-msgid "That EQ has more than 10 filters."
-msgstr "Bu ekolayzerde 10'dan fazla filtre var."
-
 msgid "Couldn't import the EQ profile: {}"
 msgstr "Ekolayzer profili içe aktarılamadı: {}"
 
@@ -380,12 +371,6 @@ msgstr "AutoEQ içe aktar…"
 
 msgid "Choose an AutoEQ ParametricEQ.txt file"
 msgstr "Bir AutoEQ ParametricEQ.txt dosyası seçin"
-
-msgid "Remove profile"
-msgstr "Profili kaldır"
-
-msgid "An imported profile is active. Choose a preset to use the sliders."
-msgstr "İçe aktarılmış bir profil etkin. Kaydırıcıları kullanmak için bir hazır ayar seçin."
 
 msgid "Cache"
 msgstr "Önbellek"
@@ -715,3 +700,108 @@ msgid "{n} song available offline"
 msgid_plural "{n} songs available offline"
 msgstr[0] "{n} şarkı çevrimdışı kullanılabilir"
 msgstr[1] "{n} şarkı çevrimdışı kullanılabilir"
+
+msgid "A room around the music"
+msgstr "Müziğin çevresine bir oda ekler"
+
+msgid "Attack"
+msgstr "Atak"
+
+msgid "Autoplay"
+msgstr "Otomatik çalma"
+
+msgid "Autoplay Radio"
+msgstr "Otomatik Radyo"
+
+msgid "Band {0}: {1} Hz, Q {2}, {3} dB"
+msgstr "Bant {0}: {1} Hz, Q {2}, {3} dB"
+
+msgid "Clear radio queue"
+msgstr "Radyo sırasını temizle"
+
+msgid "Compressor"
+msgstr "Kompresör"
+
+msgid "Couldn't change the shared preset: {}"
+msgstr "Ortak ön ayar değiştirilemedi: {}"
+
+msgid "Damping"
+msgstr "Sönümleme"
+
+msgid "Delete"
+msgstr "Sil"
+
+msgid "Delete “{}”? Kōon DSP loses it too."
+msgstr "“{}” silinsin mi? Kōon DSP'den de silinir."
+
+msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB. Presets are shared with Kōon DSP; if it runs too, the same correction is applied twice."
+msgstr "Bir bandı sürükleyin, üzerinde kaydırın veya 0 dB'ye sıfırlamak için çift tıklayın. Ön ayarlar Kōon DSP ile ortaktır; o da çalışıyorsa aynı düzeltme iki kez uygulanır."
+
+msgid "Drive"
+msgstr "Sürüş"
+
+msgid "Equalizer & DSP"
+msgstr "Ekolayzer ve DSP"
+
+msgid "Evens out loud and quiet passages (soft knee)"
+msgstr "Yüksek ve alçak bölümleri dengeler (yumuşak diz)"
+
+msgid "Frequency"
+msgstr "Frekans"
+
+msgid "Gentle saturation with even harmonics"
+msgstr "Çift harmoniklerle hafif doygunluk"
+
+msgid "High shelf"
+msgstr "Üst raf"
+
+msgid "Low shelf"
+msgstr "Alt raf"
+
+msgid "Makeup"
+msgstr "Telafi"
+
+msgid "Mix"
+msgstr "Karışım"
+
+msgid "Peaking"
+msgstr "Tepe"
+
+msgid "Play similar songs when the queue runs out"
+msgstr "Sıra bitince benzer şarkılar çalar"
+
+msgid "Preset name"
+msgstr "Ön ayar adı"
+
+msgid "Ratio"
+msgstr "Oran"
+
+msgid "Release"
+msgstr "Bırakma"
+
+msgid "Reverb"
+msgstr "Yankı"
+
+msgid "Room size"
+msgstr "Oda boyutu"
+
+msgid "Save as…"
+msgstr "Farklı kaydet…"
+
+msgid "Sound processing (off: bypass)"
+msgstr "Ses işleme (kapalı: devre dışı)"
+
+msgid "That EQ has more than 32 filters."
+msgstr "Bu EQ'da 32'den fazla filtre var."
+
+msgid "This preset has effects that only Kōon DSP applies."
+msgstr "Bu ön ayarda yalnızca Kōon DSP'nin uyguladığı efektler var."
+
+msgid "Threshold"
+msgstr "Eşik"
+
+msgid "Tube warmth"
+msgstr "Lamba sıcaklığı"
+
+msgid "Warmth"
+msgstr "Sıcaklık"

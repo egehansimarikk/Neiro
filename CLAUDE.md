@@ -17,6 +17,7 @@ do not quietly work around it.
 | OAuth tokens (M3) | `$XDG_CONFIG_HOME/neiro/oauth.json`, mode `0600` |
 | Browser session (playlist changes, optional) | `$XDG_CONFIG_HOME/neiro/browser.json`, mode `0600`, deleted on sign-out |
 | Key for cached audio | `$XDG_CONFIG_HOME/neiro/cache.key`, mode `0600` |
+| Sound presets shared with Kōon DSP | `$XDG_CONFIG_HOME/koondsp/profiles/*.toml` (Kōon DSP's own folder and format) |
 | Account name + picture address | `$XDG_CACHE_HOME/neiro/account.json`, mode `0600`, deleted on sign-out |
 | Downloaded updates (M4) | `$XDG_CACHE_HOME/neiro/updates/` |
 | Source + releases | `github.com/egehansimarikk/Neiro` |
@@ -72,20 +73,24 @@ src/
                    offline.rs (what is cached or kept offline, the audio limit), prefetch.rs
                    (background download worker), browser.rs (connecting a browser session for playlist changes),
                    system.rs (MPRIS state and commands, cache size), desktop.rs (tray, close to
-                   tray, mini player), visualizer.rs (spectrum timer), profiles.rs (AutoEQ import),
+                   tray, mini player), visualizer.rs (spectrum timer), sound.rs (equalizer and
+                   effect edits, shared presets and their watcher, AutoEQ import),
                    update.rs (update check and dialog)
   ui/              Slint glue: generated bindings, theme engine, artwork sampling
-  player/          playback queue (order, shuffle, repeat, peek-next) — pure logic, no I/O
+  player/          playback queue (order, shuffle, repeat, peek-next, radio items kept apart) and
+                   the play history — pure logic, no I/O
   audio/           engine.rs   Engine handle (UI) + mixer thread: gapless, crossfade, seek, devices
                    track.rs    per-track thread: open → decode → resample → chunk ring (epoch-stamped)
                    decode.rs   symphonia probe/decode, trimming, downmix; PcmSource trait
                    http.rs     reqwest range streamer (tokio) behind a blocking Read + Seek
                    resample.rs rubato FFT, fixed ratio, delay-compensated
-                   dsp.rs      seqlock coefficient set, biquad chain, preamp, ramps, soft clip
+                   dsp.rs      parameter sets (rtrb), biquad chain, preamp, effects, ramps, soft clip
+                   fx/         compressor, tube warmth, reverb (ported from Kōon DSP)
+                   shared.rs   the preset file format shared with Kōon DSP (pure)
                    spectrum.rs the visualizer's tap reader and FFT bands
                    output.rs   cpal device list/open + the real-time callback
                    timeline.rs read position → (track, position) mapping for the UI
-                   eq.rs       EQ model, presets, imported profiles
+                   eq.rs       EQ and effect settings, built-in presets
                    autoeq.rs   ParametricEQ.txt / FixedBandEQ.txt parser
                    test_synth.rs generated tones for tests only
   ytm/             api.rs      YtMusic facade used by app/
@@ -106,7 +111,8 @@ src/
                    verify, install)
   storage/         paths.rs (XDG), private.rs (0600 JSON files), token.rs (OAuth file), db.rs (redb settings + writer thread),
                    cache.rs (size-bounded LRU: covers, audio, metadata), cache/tracks.rs (track
-                   records, keep offline), blocks.rs (encrypted audio file format)
+                   records, keep offline), blocks.rs (encrypted audio file format), presets.rs
+                   (the shared preset folder)
 ui/
   main.slint       AppWindow; re-exports globals Rust needs (incl. MaterialPalette)
   state.slint      shared structs + globals (AppState, PlayerState, EqState)
@@ -132,9 +138,9 @@ types from the domain modules.
 |---|---|---|
 | UI (Slint event loop, main thread) | `AppWindow`, models, `app::Controller` (`Rc<RefCell<…>>` is fine here), the visualizer's FFT (33 ms timer, microseconds a frame) | others only via channels / `invoke_from_event_loop`; network answers arrive as `app::Msg`, drained by the 100 ms tick |
 | tokio runtime (M2+) | HTTP range streaming, InnerTube, LRCLIB, cover downloads (and their blurred backdrops), MPRIS, system tray, OAuth polling/refresh, update check/download, child processes (`pkexec` waits for the user) | UI via `invoke_from_event_loop`; decoder via channels |
-| mixer thread `neiro-mixer` | cpal stream, sample-ring producer, gapless/crossfade mixing, DSP coefficient preparation, device (re)opening | UI via event channel; tracks via their chunk rings + `TrackCtl` atomics |
+| mixer thread `neiro-mixer` | cpal stream, sample- and parameter-ring producers, gapless/crossfade mixing, DSP coefficient preparation, device (re)opening | UI via event channel; tracks via their chunk rings + `TrackCtl` atomics |
 | track threads `neiro-track` (one per current / preloaded track) | source open (may block on network), symphonia decode, resampling | fill their own chunk `rtrb`; events to the UI channel |
-| cpal callback | — | sample-ring consumer + atomics + seqlocked coefficients only, and the producer of the visualizer's tap ring (see constraint 3) |
+| cpal callback | — | sample- and parameter-ring consumers + atomics only, and the producer of the visualizer's tap ring (see constraint 3) |
 | `neiro-solver` (one, big stack, started by the first challenge) | the QuickJS runtime, which keeps the prepared player loaded | fed jobs over a channel; answers back to tokio |
 | short-lived workers | colour quantization for theming | UI via `invoke_from_event_loop` |
 | `neiro-store` | writing settings to the database | fed snapshots by the UI over a channel; joined on exit |
@@ -201,7 +207,7 @@ types from the domain modules.
 | Account (M3, owner decision) | The OAuth token is sent with the TV client (library, playlists, likes, streams, account name, Home and Explore), always with a visitor id, **and to nothing else**. `WEB_REMIX` and `ANDROID_MUSIC` never get it. It cannot change playlists (see "Browser session"). | live 2026-12-07: with this token `playlist/create` and `browse/edit_playlist` answer HTTP 400 (`FAILED_PRECONDITION`) to `TVHTML5`, `ANDROID_MUSIC`, `ANDROID` and `IOS`. Do not try further clients with it |
 | Audio output | `cpal` with the `pipewire` feature (falls back to ALSA). Needs `libpipewire-0.3-dev` + `libclang` at build time. f32 at **48 kHz** when the device offers it (PipeWire advertises 192 kHz as "default"), else the device's default rate. | native PipeWire graph node; YouTube's AAC (44.1 kHz) is resampled by rubato |
 | Progressive playback | Streams start while downloading. For MP4, `HttpSource` keeps the length from symphonia's probe, which would otherwise jump to the end of the file before reading its header. | start within the first requests' bytes |
-| Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (EQ, preamp, volume, soft clip) runs **in the callback** so EQ/volume react instantly; coefficients come from the mixer through a sequence lock over atomics. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
+| Audio pipeline (M2) | Track thread → per-track chunk ring → mixer → sample ring (0.5 s) → callback. DSP (preamp, EQ, tube, reverb, compressor, volume, soft clip) runs **in the callback** so EQ/volume react instantly; the mixer sends ready-made, fixed-size `Copy` parameter sets through an `rtrb` ring (the newest wins), and each output allocates the reverb's delay lines before its stream starts. Pause/volume are atomics set by the UI handle. Seek/skip flush via `discard_until` (callback drops stale frames, fades in). | constraint 3; responsive controls; no latency from the ring |
 | Resampling (M2) | `rubato` `Fft` (fixed ratio) on the track thread, to the output rate; delay removed, tail flushed to the exact length. | quality + pure Rust |
 | Demuxer quirks (M2) | symphonia 0.6: mkv has no per-track duration (use `MediaInfo`), shifts timestamps by `CodecDelay` instead of trimming (drop negative-pts frames), ignores `DiscardPadding` (cap output at the stated duration, **Matroska only**: fragmented MP4 without one global `sidx` states a length of 0 or of the first fragment); mkv and isomp4 cannot seek after EOF (reopen the source, `decode::seek_or_reopen`). | verified with ffmpeg-made WebM, AAC/M4A, Ogg |
 | Test audio | `Source::Synth` (generated tones, `audio/test_synth.rs`) exists only under `cfg(test)`. The app plays `Source::Remote` (video id, URL resolved on the track thread), `Url` and `File`. | engine tests without network or media files |
@@ -211,7 +217,10 @@ types from the domain modules.
 | Keep offline and prefetch | Kept tracks are never evicted or cleared, and may exceed the limit. Keeping a playlist, album, mix or the liked songs keeps the songs it lists then; later additions are not picked up. The worker (`app/prefetch.rs`) downloads the next 3 queued songs (Settings: Auto-Prefetch), then kept tracks that are missing, and drops a download the queue no longer wants. Kept and cached tracks are listed in Library → Offline, also signed out. **Downloading ahead and offline playback are not verified live** | owner request |
 | One instance holds storage (M4) | A second Neiro cannot lock the databases: it runs without saved settings, cache or automatic update checks. | redb takes an exclusive lock |
 | MPRIS name (M4) | Ask whether `org.mpris.MediaPlayer2.neiro` is owned before claiming it; else use `.instance<pid>`. | zbus requests names with "replace existing", so a second instance silently stole the first one's media keys |
-| EQ profiles (M4) | An AutoEQ parametric file (≤10 filters) replaces the ten fixed bands while active; its gains are not fitted to the sliders, which are disabled meanwhile. The file is picked with the XDG desktop portal (over the zbus that MPRIS brings). | exact correction; no file-dialog dependency |
+| Shared presets (0.1.6, owner request) | Neiro's profiles **are** Kōon DSP's: TOML in `koondsp/profiles/`, not JSON in a `presets/` folder, which Kōon DSP would never read. `audio/shared.rs` rewrites only `preamp_db`, `filters` and its own three effect tables and keeps everything else. The folder is scanned every 2 s on tokio (no watcher crate). A loaded, unedited preset follows its file; edits are written only by Save / Save as. Import never replaces another preset of the same name. 0.1.5's profiles (in `neiro.redb`) are moved there on the first start and dropped from the settings only once on disk. **Not verified against a running Kōon DSP** | one preset, both apps |
+| Parametric EQ (0.1.6) | Ten bands (up to 32 from a shared preset), each with type, frequency, Q and gain; the panel offers peaking and the two shelves, and keeps the other types Kōon DSP has. An imported AutoEQ file fills the bands and stays editable. The master switch bypasses everything. The soft clipper after the volume is the clipping protection. | |
+| Effects (0.1.6) | Compressor, tube warmth and reverb are ports of `koondsp-core` (same author, GPL-3.0-or-later) with the same parameter names, so a shared preset sounds alike. Order as there: preamp, EQ, tube, reverb, compressor. Keep them in step with Kōon DSP. | |
+| Autoplay radio (0.1.6, owner request) | On by default. A lone song is followed by its `RDAMVM` radio; any other queue gets one (the queue's automix playlist if `next` named it, else the last song's radio) when 2 songs are left, unless it repeats. A running radio is extended at 5. Skips what is queued or among the last 50 played; 3 answers with nothing new end it. `PlayQueue` keeps appended items behind the rest, also when shuffled. "Clear radio queue" also stops additions until something else is played. There is no music-video / audio setting: a version pair always yields the album audio (ATV). **Not verified live** | |
 | Renderer | Slint `renderer-skia` on `backend-winit` (Wayland + X11). Default features off. First build downloads prebuilt Skia. | GPU-accelerated, best text rendering |
 | Theme default | Dark mode by default (music app), System/Light/Dark selectable. | YouTube Music look |
 | Server text | Shelf titles, subtitles and errors come from InnerTube localized with `hl=tr` / `hl=de` / `hl=en` (`gl` from the system locale); switching language reloads the feeds. | |
@@ -361,7 +370,7 @@ features); `tokio` also has `fs`, `io-util`. CI-only tools (not crate deps): `ca
 `cargo-generate-rpm`.
 After M4: `ksni` 0.3.8 (Unlicense, `tokio`; brings zbus 5 beside MPRIS's zbus 6), `realfft` 3.5
 (already used by `rubato`); for the browser session `sha1` 0.11, `aes` 0.9, `cbc` 0.2, `pbkdf2` 0.13;
-for the audio cache `chacha20poly1305` 0.10.
+for the audio cache `chacha20poly1305` 0.10; for the shared presets `toml` 1.2.
 Add a dependency only in the milestone that uses it. Prefer pure-Rust crates; ask before adding
 anything that links a C library not listed here.
 

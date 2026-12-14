@@ -1,4 +1,4 @@
-import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, TabBar, ScrollView, StateLayerArea, CircularProgressIndicator } from "@material";
+import { MaterialPalette, MaterialTypography, MaterialText, MaterialAnimations, TabBar, ScrollView, StateLayerArea, CircularProgressIndicator, Switch, TextButton } from "@material";
 import { AppState, PlayerState, AppIcons, LyricsState } from "../state.slint";
 import { Cover } from "cover.slint";
 import { TrackRow } from "track_row.slint";
@@ -196,25 +196,72 @@ component LyricsTab {
 }
 
 component QueueTab {
+    // Where the "Autoplay" header goes: rows from here on came from the radio.
+    property <int> radio-start: PlayerState.radio-start;
+    property <length> header: root.radio-start >= 0 ? 32px : 0px;
+
     VerticalLayout {
         HorizontalLayout {
-            height: 40px;
+            height: 48px;
             padding-left: 16px;
+            padding-right: 12px;
+            spacing: 8px;
 
             MaterialText {
+                horizontal-stretch: 1;
                 text: @tr("Up next");
                 style: MaterialTypography.title_small;
                 color: MaterialPalette.on_surface_variant;
                 vertical-alignment: center;
+                overflow: elide;
+            }
+
+            MaterialText {
+                text: @tr("Autoplay Radio");
+                style: MaterialTypography.label_large;
+                color: MaterialPalette.on_surface_variant;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+
+                Switch {
+                    checked <=> AppState.autoplay-radio;
+                    accessible-label: @tr("Autoplay Radio");
+                    checked_state_changed(on) => { AppState.autoplay-changed(on); }
+                }
+            }
+        }
+
+        if root.radio-start >= 0 && root.radio-start < PlayerState.queue.length: HorizontalLayout {
+            alignment: end;
+            padding-right: 8px;
+
+            TextButton {
+                text: @tr("Clear radio queue");
+                clicked => { PlayerState.clear-radio(); }
             }
         }
 
         ScrollView {
-            content_height: PlayerState.queue.length * 60px + 8px;
+            content_height: PlayerState.queue.length * 60px + root.header + 8px;
+
+            if root.radio-start >= 0: MaterialText {
+                x: 16px;
+                y: root.radio-start * 60px;
+                width: parent.width - 32px;
+                height: 32px;
+                text: @tr("Autoplay");
+                style: MaterialTypography.label_large;
+                color: MaterialPalette.primary;
+                vertical-alignment: center;
+            }
 
             for track[i] in PlayerState.queue: TrackRow {
                 x: 8px;
-                y: i * 60px;
+                y: i * 60px + (root.radio-start >= 0 && i >= root.radio-start ? root.header : 0px);
                 width: parent.width - 16px;
                 height: 56px;
                 compact: true;

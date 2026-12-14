@@ -1364,6 +1364,7 @@ mod tests {
         let paths = AppPaths {
             config_dir: dir.clone(),
             cache_dir: dir.clone(),
+            shared_presets_dir: dir.join("presets"),
         };
         let yt = Arc::new(YtMusic::new(&paths, Locale::default(), None).unwrap());
         let url = yt.stream_url(&video_id).await.unwrap();
