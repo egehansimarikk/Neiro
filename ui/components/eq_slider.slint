@@ -7,6 +7,7 @@ export component LevelSlider {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
     in property <float> step: 0.01;
+    in property <bool> wheel-enabled: true;
     in property <string> label;
     in property <bool> enabled: true;
 
@@ -72,6 +73,9 @@ export component LevelSlider {
             }
         }
         scroll-event(event) => {
+            if !root.wheel-enabled {
+                return reject;
+            }
             if event.delta-y > 0 {
                 root.set(root.value + root.step * 5);
             } else if event.delta-y < 0 {
@@ -184,14 +188,7 @@ export component EqSlider {
                     }
                 }
                 double-clicked => { root.edited(0); }
-                scroll-event(event) => {
-                    if event.delta-y > 0 {
-                        root.set(root.value + 0.5);
-                    } else if event.delta-y < 0 {
-                        root.set(root.value - 0.5);
-                    }
-                    accept
-                }
+                scroll-event => { reject }
             }
         }
 

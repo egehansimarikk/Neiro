@@ -13,6 +13,7 @@ component Knob {
     in property <float> maximum <=> slider.maximum;
     in property <float> step <=> slider.step;
     in property <bool> enabled <=> slider.enabled;
+    in property <bool> wheel-enabled <=> slider.wheel-enabled;
 
     callback edited <=> slider.edited;
 
@@ -432,6 +433,7 @@ export component EqPanel {
 
         Knob {
             label: @tr("Preamp");
+            wheel-enabled: false;
             readout: (EqState.preamp > 0 ? "+" : "") + EqState.preamp.to-fixed(1) + " dB";
             minimum: EqState.min-gain;
             maximum: EqState.max-gain;
