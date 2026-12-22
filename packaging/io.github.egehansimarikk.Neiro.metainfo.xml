@@ -61,6 +61,22 @@
   </screenshots>
 
   <releases>
+    <release version="0.1.7" date="2026-12-22">
+      <description>
+        <ul>
+          <li>More reliable seeking, buffering and crossfades when a stream stalls</li>
+          <li xml:lang="tr">Akış durakladığında daha güvenilir sarma, arabelleğe alma ve şarkılar arası geçişler</li>
+          <li>Playback keeps its position when switching devices, and sound adjustments are smoother</li>
+          <li xml:lang="tr">Ses cihazı değiştiğinde çalma konumu korunur ve ses ayarları daha yumuşak geçişlerle uygulanır</li>
+          <li>Neiro requests real-time audio priority through rtkit and a 2048-frame PipeWire buffer at 48 kHz</li>
+          <li xml:lang="tr">Neiro, rtkit üzerinden gerçek zamanlı ses önceliği ve PipeWire'dan 48 kHz'de 2048 karelik arabellek ister</li>
+          <li>Scrolling over equalizer sliders no longer changes their values</li>
+          <li xml:lang="tr">Ekolayzer sürgüleri üzerinde fare tekerleğini çevirmek artık değerleri değiştirmez</li>
+          <li>Updated screenshots and AppStream metadata</li>
+          <li xml:lang="tr">Ekran görüntüleri ve AppStream üst verileri güncellendi</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-14">
       <description>
         <ul>

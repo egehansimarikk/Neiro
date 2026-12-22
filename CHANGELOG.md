@@ -1,14 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 — 2026-12-22
 
-### Crackles and dropouts
+### Playback
 
-- The audio thread now asks for real-time priority. This needs `rtkit`, which the packages recommend.
+- HTTP reads now check the active seek epoch so a seek no longer cancels its own reads.
+  Stalled reads time out after 5 seconds so the stream can retry.
+- Playback buffers 100 ms of audio on start and after seeking. If the buffer runs dry, audio
+  fades out and playback waits for 200 ms of audio before fading back in.
+- Switching output devices preserves the playback position. A temporary glitch or a change
+  of the system default no longer reopens the output or clears the selected device.
+- If the next song stalls during a crossfade, the current song keeps playing at full volume.
+  The fade advances only while both songs have audio.
+- Each buffer flush now signals the audio callback through `flush_epoch` so it can reset DSP
+  state. Changes to preamp gain, filters and bypass are smoother.
+- Damaged packets with a known duration are replaced with silence and short fades.
+- The mixer reuses audio chunks, and a separate thread handles diagnostic I/O.
+
+### PipeWire
+
+- The audio thread requests real-time priority through `cpal`'s `realtime-dbus` feature.
+  Packages recommend `rtkit`. Building from source now requires the D-Bus development files.
 - Neiro asks PipeWire for a buffer of 2048 frames (43 ms at 48 kHz).
-- A passing glitch or a change of the default device no longer reopens the audio output or forgets the
-  selected device.
-- New library dependency: `libdbus`.
+
+### Interface
+
+- Scrolling over the equalizer's preamp and band sliders no longer changes their values.
+- Refreshed all five screenshots and updated the AppStream metadata.
 
 ## 0.1.6
 

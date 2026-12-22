@@ -176,6 +176,8 @@ Kōon DSP processes all system sound, so with both running, the same preset is a
 Download a package from [GitHub Releases](https://github.com/egehansimarikk/Neiro/releases).
 Packages are x86_64 only. Replace `<ver>` below with the release version.
 
+We recommend `rtkit` for real-time audio thread priority. Playback also works without it.
+
 The `.deb`, `.rpm` and `.tar.gz` builds need **glibc 2.39 or newer** (for example Ubuntu 24.04,
 Debian 13 or Fedora 40). The Arch package is built against current Arch libraries.
 
@@ -209,8 +211,7 @@ sudo pacman -U ./neiro-<ver>-1-x86_64.pkg.tar.zst
 
 The tarball does not pull in dependencies. You need the PipeWire client library, ALSA, `libdbus`,
 fontconfig, FreeType, the usual OpenGL/EGL and Wayland/X11 libraries, `xdg-utils` (sign-in) and
-Polkit (only for updating a root-owned install). Install `rtkit` too, so that audio playback can get
-real-time priority.
+Polkit (only for updating a root-owned install).
 
 ```sh
 tar -xzf neiro-<ver>-x86_64.tar.gz
