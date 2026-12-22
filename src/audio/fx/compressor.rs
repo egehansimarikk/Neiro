@@ -101,6 +101,11 @@ impl Compressor {
         }
     }
 
+    pub fn reset_state(&mut self) {
+        self.power = 0.0;
+        self.reduction = 0.0;
+    }
+
     /// Takes over the level and the reduction, so that the output continues where the other one
     /// was.
     pub const fn continue_from(&mut self, other: &Self) {

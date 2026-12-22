@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libclang-dev libasound2-dev \
-            libfontconfig-dev libfreetype-dev
+            libdbus-1-dev libfontconfig-dev libfreetype-dev
 
       - name: Install Rust
         run: |
@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          pacman -Syu --noconfirm rust clang pkgconf alsa-lib pipewire fontconfig freetype2 \
+          pacman -Syu --noconfirm rust clang pkgconf alsa-lib pipewire dbus fontconfig freetype2 \
             libglvnd wayland libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi libxrandr \
             polkit xdg-utils
 

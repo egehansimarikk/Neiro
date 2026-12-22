@@ -24,7 +24,7 @@ material-colors = { version = "0.5.0", features = ["quantize"] }
 # Audio engine (M2): demux/decode, DSP, lock-free ring buffer, PipeWire output.
 # Default features (MKV/WebM, Ogg, FLAC, WAV, PCM, Vorbis, tags, SIMD) + MP4/AAC + MP3.
 symphonia = { version = "0.6.1", features = ["isomp4", "aac", "mp3"] }
-cpal = { version = "0.18.2", features = ["pipewire"] }
+cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
 rtrb = "0.4.1"
 crossbeam = "0.8.5"
 biquad = "0.6.0"
@@ -77,7 +77,9 @@ license-file = ["LICENSE", "0"]
 section = "sound"
 priority = "optional"
 revision = ""
-depends = "$auto, libgl1, libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, pkexec | policykit-1, xdg-utils"
+depends = "$auto, libgl1, libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libdbus-1-3, pkexec | policykit-1, xdg-utils"
+# Grants the audio thread real-time priority.
+recommends = "rtkit"
 assets = [
     ["target/release/neiro", "usr/bin/", "755"],
     ["packaging/io.github.egehansimarikk.Neiro.desktop", "usr/share/applications/", "644"],
@@ -110,6 +112,11 @@ xdg-utils = "*"
 "libXcursor.so.1()(64bit)" = "*"
 "libXi.so.6()(64bit)" = "*"
 "libXrandr.so.2()(64bit)" = "*"
+"libdbus-1.so.3()(64bit)" = "*"
+
+# Grants the audio thread real-time priority.
+[package.metadata.generate-rpm.recommends]
+rtkit = "*"
 
 [dev-dependencies]
 tokio = { version = "1.54", features = ["macros"] }

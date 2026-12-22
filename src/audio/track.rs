@@ -48,9 +48,12 @@ impl Chunk {
 }
 
 /// Control block shared between the mixer and a track thread.
+#[derive(Default)]
 pub struct TrackCtl {
     cancel: AtomicBool,
     seek_epoch: AtomicU32,
+    // HTTP must only interrupt work superseded by another request.
+    processing_epoch: AtomicU32,
     applied_epoch: AtomicU32,
     seek_target: AtomicU64,
     eof: AtomicBool,
@@ -66,7 +69,9 @@ impl TrackCtl {
 
 impl Abort for TrackCtl {
     fn aborted(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed) || self.seek_pending()
+        self.cancel.load(Ordering::Relaxed)
+            || self.seek_epoch.load(Ordering::Acquire)
+                != self.processing_epoch.load(Ordering::Acquire)
     }
 }
 
@@ -76,7 +81,8 @@ pub struct Track {
     pub source: Source,
     ctl: Arc<TrackCtl>,
     rx: Consumer<Chunk>,
-    partial: Option<(Box<Chunk>, usize)>,
+    partial: Box<Chunk>,
+    used: Option<usize>,
     /// Track position of the next frame `pull` will return.
     next_pos: u64,
     rate: u32,
@@ -103,13 +109,8 @@ impl Track {
     ) -> Result<Self, Error> {
         let (tx, rx) = RingBuffer::<Chunk>::new(RING_CHUNKS);
         let ctl = Arc::new(TrackCtl {
-            cancel: AtomicBool::new(false),
-            seek_epoch: AtomicU32::new(0),
-            applied_epoch: AtomicU32::new(0),
-            seek_target: AtomicU64::new(0f64.to_bits()),
-            eof: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
-            info: OnceLock::new(),
+            seek_target: AtomicU64::new(start_secs.to_bits()),
+            ..TrackCtl::default()
         });
         let rate = ctx.out_rate;
         let worker = TrackWorker {
@@ -130,7 +131,8 @@ impl Track {
             source,
             ctl,
             rx,
-            partial: None,
+            partial: Box::new(Chunk::EMPTY),
+            used: None,
             next_pos: (start_secs.max(0.0) * f64::from(rate)) as u64,
             rate,
         })
@@ -145,13 +147,44 @@ impl Track {
             .seek_target
             .store(secs.max(0.0).to_bits(), Ordering::Relaxed);
         self.ctl.seek_epoch.fetch_add(1, Ordering::AcqRel);
-        self.partial = None;
+        self.used = None;
         self.next_pos = (secs.max(0.0) * f64::from(self.rate)) as u64;
     }
 
-    /// Current position in seconds (of the next frame to be mixed).
-    pub fn position_secs(&self) -> f64 {
-        self.next_pos as f64 / f64::from(self.rate)
+    /// Start or seek target when the track has not yet supplied any output.
+    pub fn requested_secs(&self) -> f64 {
+        f64::from_bits(self.ctl.seek_target.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub fn buffered(token: u64, rate: u32, frames: usize, eof: bool) -> Self {
+        let (mut tx, rx) = RingBuffer::new(RING_CHUNKS);
+        for pos in (0..frames).step_by(CHUNK_FRAMES) {
+            assert!(
+                tx.push(Chunk {
+                    frames: (frames - pos).min(CHUNK_FRAMES) as u16,
+                    pos: pos as u64,
+                    data: [0.25; CHUNK_FRAMES * 2],
+                    ..Chunk::EMPTY
+                })
+                .is_ok()
+            );
+        }
+        let ctl = Arc::new(TrackCtl::default());
+        ctl.eof.store(eof, Ordering::Release);
+        Self {
+            token,
+            source: Source::Synth {
+                seed: token,
+                duration_secs: 2.0,
+            },
+            ctl,
+            rx,
+            partial: Box::new(Chunk::EMPTY),
+            used: None,
+            next_pos: 0,
+            rate,
+        }
     }
 
     pub fn duration_frames(&self) -> Option<u64> {
@@ -168,10 +201,24 @@ impl Track {
             .map(|d| d.saturating_sub(self.next_pos))
     }
 
-    /// Decoded audio is waiting (used to start a crossfade only once the next track is ready).
-    pub fn has_audio(&mut self) -> bool {
+    /// Require 250 ms of valid PCM. A chunk may be short, especially near EOF.
+    pub fn ready_for_fade(&mut self) -> bool {
         self.drop_stale();
-        self.partial.is_some() || !self.rx.is_empty()
+        let epoch = self.ctl.seek_epoch.load(Ordering::Acquire);
+        let mut frames = self
+            .used
+            .map_or(0, |used| usize::from(self.partial.frames) - used);
+        let Ok(chunks) = self.rx.read_chunk(self.rx.slots()) else {
+            return false;
+        };
+        let (a, b) = chunks.as_slices();
+        for chunk in a.iter().chain(b).take_while(|c| c.epoch == epoch) {
+            frames += usize::from(chunk.frames);
+            if frames >= self.rate as usize / 4 {
+                return true;
+            }
+        }
+        frames >= self.rate as usize / 4
     }
 
     pub fn reached_eof(&self) -> bool {
@@ -194,25 +241,21 @@ impl Track {
         let mut start = None;
         let mut taken = 0;
         while taken < max {
-            if self.partial.is_none() {
-                match self.rx.pop() {
-                    Ok(chunk) if chunk.epoch != epoch => continue,
-                    Ok(chunk) => {
-                        // A position jump (seek landed elsewhere) ends this contiguous run.
-                        if start.is_some() && chunk.pos != self.next_pos {
-                            self.next_pos = chunk.pos;
-                            self.partial = Some((Box::new(chunk), 0));
-                            break;
-                        }
-                        self.next_pos = chunk.pos;
-                        self.partial = Some((Box::new(chunk), 0));
-                    }
-                    Err(_) => break,
+            if self.used.is_none() {
+                let Ok(chunk) = self.rx.pop() else { break };
+                if chunk.epoch != epoch {
+                    continue;
+                }
+                let jump = start.is_some() && chunk.pos != self.next_pos;
+                self.next_pos = chunk.pos;
+                *self.partial = chunk;
+                self.used = Some(0);
+                if jump {
+                    break;
                 }
             }
-            let Some((chunk, used)) = &mut self.partial else {
-                break;
-            };
+            let chunk = &self.partial;
+            let Some(used) = &mut self.used else { break };
             let frames = usize::from(chunk.frames);
             let n = (frames - *used).min(max - taken);
             start.get_or_insert(self.next_pos);
@@ -221,12 +264,15 @@ impl Track {
             taken += n;
             self.next_pos += n as u64;
             if *used >= frames {
-                self.partial = None;
+                self.used = None;
             }
         }
         match start {
             Some(pos) => Pulled::Frames { pos, frames: taken },
-            None if self.reached_eof() && !self.ctl.seek_pending() && self.rx.is_empty() => {
+            None if (self.ctl.failed.load(Ordering::Acquire)
+                || (!self.ctl.seek_pending() && self.ctl.eof.load(Ordering::Acquire)))
+                && self.rx.is_empty() =>
+            {
                 Pulled::Finished
             }
             None => Pulled::Starved,
@@ -280,10 +326,10 @@ impl TrackWorker {
             if requested != epoch {
                 epoch = requested;
                 start_secs = f64::from_bits(self.ctl.seek_target.load(Ordering::Relaxed));
-                self.ctl.applied_epoch.store(epoch, Ordering::Release);
+                self.ctl.processing_epoch.store(epoch, Ordering::Release);
             }
             match decode::open(&self.source, &self.ctx, Arc::clone(&abort)) {
-                Err(Error::Interrupted) if !self.cancelled() => {}
+                Err(_) if !self.cancelled() && self.ctl.aborted() => {}
                 other => break other?,
             }
         };
@@ -298,14 +344,18 @@ impl TrackWorker {
             match source.seek(start_secs) {
                 Ok(actual) => (actual * rate) as u64,
                 // Another seek arrived: the loop below carries it out.
-                Err(Error::Interrupted) => 0,
+                Err(_) if self.ctl.aborted() => 0,
                 Err(err) => return Err(err),
             }
         } else {
             0
         };
+        if !self.ctl.aborted() {
+            self.ctl.applied_epoch.store(epoch, Ordering::Release);
+        }
         let mut pcm = Vec::with_capacity(CHUNK_FRAMES * 8);
         let mut chunk = Box::new(Chunk::EMPTY);
+        let mut decode_errors = 0;
 
         loop {
             if self.cancelled() {
@@ -313,6 +363,9 @@ impl TrackWorker {
             }
             let requested = self.ctl.seek_epoch.load(Ordering::Acquire);
             if requested != epoch {
+                self.ctl
+                    .processing_epoch
+                    .store(requested, Ordering::Release);
                 self.ctl.eof.store(false, Ordering::Release);
                 let target = f64::from_bits(self.ctl.seek_target.load(Ordering::Relaxed));
                 pos = match decode::seek_or_reopen(
@@ -323,7 +376,7 @@ impl TrackWorker {
                     target,
                 ) {
                     Ok(actual) => (actual * rate) as u64,
-                    Err(Error::Interrupted) => continue,
+                    Err(_) if self.ctl.aborted() => continue,
                     Err(err) => return Err(err),
                 };
                 epoch = requested;
@@ -337,7 +390,13 @@ impl TrackWorker {
             }
 
             pcm.clear();
-            let more = match source.read(&mut pcm) {
+            let result = source.read(&mut pcm);
+            let errors = source.take_decode_errors();
+            if errors != 0 {
+                decode_errors += errors;
+                tracing::debug!(token = self.token, decode_errors, "track decode errors");
+            }
+            let more = match result {
                 Ok(more) => more,
                 Err(Error::Interrupted) => continue,
                 Err(_) if self.cancelled() || self.ctl.seek_pending() => continue,
@@ -379,6 +438,19 @@ mod tests {
     use super::*;
     use crate::audio::{Remote, Resolve, ResolveFuture};
 
+    #[test]
+    fn partial_storage_survives_chunk_boundaries_and_seek() {
+        let mut track = Track::buffered(1, 48000, CHUNK_FRAMES + 2, false);
+        let ptr = std::ptr::from_ref(&*track.partial);
+        let mut out = Vec::new();
+        track.pull(&mut out, 1);
+        track.pull(&mut out, CHUNK_FRAMES);
+        assert_eq!(track.used, Some(1));
+        track.seek(0.0);
+        assert_eq!(track.used, None);
+        assert_eq!(ptr, std::ptr::from_ref(&*track.partial));
+    }
+
     fn ctx(rate: u32) -> OpenContext {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -404,6 +476,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fade_requires_a_quarter_second_of_current_pcm() {
+        let mut track = Track::buffered(1, 8000, 2000, false);
+        assert!(track.ready_for_fade());
+        track.pull(&mut Vec::new(), 1);
+        assert!(!track.ready_for_fade());
+        let mut stale = Track::buffered(2, 8000, 4000, false);
+        stale.seek(1.0);
+        assert!(!stale.ready_for_fade());
+    }
+
+    #[test]
+    fn http_can_read_during_seek_until_superseded_or_cancelled() {
+        let ctl = TrackCtl::default();
+        ctl.seek_epoch.store(1, Ordering::Release);
+        assert!(ctl.aborted());
+        ctl.processing_epoch.store(1, Ordering::Release);
+        assert!(ctl.seek_pending());
+        assert!(!ctl.aborted());
+        ctl.seek_epoch.store(2, Ordering::Release);
+        assert!(ctl.aborted());
+        ctl.processing_epoch.store(2, Ordering::Release);
+        ctl.applied_epoch.store(2, Ordering::Release);
+        assert!(!ctl.seek_pending());
+        assert!(!ctl.aborted());
+        ctl.cancel.store(true, Ordering::Relaxed);
+        assert!(ctl.aborted());
     }
 
     #[test]

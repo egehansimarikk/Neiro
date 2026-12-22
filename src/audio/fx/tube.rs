@@ -204,6 +204,18 @@ impl Tube {
         }
     }
 
+    pub fn reset_state(&mut self) {
+        for channel in &mut self.channels {
+            for filter in &mut channel.outer {
+                *filter = HalfBand::new(filter.coefficients);
+            }
+            for filter in &mut channel.inner {
+                *filter = HalfBand::new(filter.coefficients);
+            }
+            channel.dc = 0.0;
+        }
+    }
+
     /// Takes over the filter memory, so that the output continues where the other one was.
     pub fn continue_from(&mut self, other: &Self) {
         for (new, old) in self.channels.iter_mut().zip(&other.channels) {

@@ -436,6 +436,53 @@ async fn fetch(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn stalled_range_resumes_at_the_first_missing_byte() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let server = async {
+            let mut held = Vec::new();
+            for (start, body) in [(0, "abcd"), (4, "efgh")] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(socket);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(stream.read_line(&mut request).await.unwrap(), 0);
+                }
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains(&format!("range: bytes={start}-"))
+                );
+                let reply = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-7/8\r\nContent-Length: {}\r\n\r\n{body}",
+                    8 - start
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                // Leave the first connection open, with four promised bytes missing.
+                held.push(stream);
+            }
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .read_timeout(Duration::from_millis(250))
+            .build()
+            .unwrap();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            cv: Condvar::new(),
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, download(client, url, Arc::clone(&shared)));
+        })
+        .await
+        .unwrap();
+        assert_eq!(shared.lock().data, b"abcdefgh");
+    }
+
     #[test]
     fn merges_ranges_and_finds_gaps() {
         let mut st = State {

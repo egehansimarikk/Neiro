@@ -30,6 +30,10 @@ pub trait PcmSource: Send {
     fn info(&self) -> &TrackInfo;
     /// Append the next block of interleaved stereo frames to `out`. `Ok(false)` at the end.
     fn read(&mut self, out: &mut Vec<f32>) -> Result<bool, Error>;
+    /// Decode failures since the last readout, including packets of unknown duration.
+    fn take_decode_errors(&mut self) -> u64 {
+        0
+    }
     /// Jump to `secs`; returns the position actually reached.
     fn seek(&mut self, secs: f64) -> Result<f64, Error>;
     /// The end of the stream has been reached.
@@ -152,12 +156,14 @@ fn probe(
     out_rate: u32,
 ) -> Result<Box<dyn PcmSource>, Error> {
     let mss = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
-    let format = symphonia::default::get_probe().probe(
-        hint,
-        mss,
-        FormatOptions::default(),
-        MetadataOptions::default(),
-    )?;
+    let format = symphonia::default::get_probe()
+        .probe(
+            hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(io_or_media)?;
     Ok(Box::new(Decoded::new(format, byte_len, out_rate)?))
 }
 
@@ -207,7 +213,57 @@ pub fn seek_or_reopen(
     }
 }
 
+#[derive(Default)]
+struct PacketLoss {
+    errors: u64,
+    fade_in: usize,
+}
+
+impl PacketLoss {
+    fn missing(
+        &mut self,
+        tb: Option<TimeBase>,
+        dur: symphonia::core::units::Duration,
+        rate: u32,
+    ) -> Option<u64> {
+        self.errors += 1;
+        // Packet duration already excludes trim. Bound untrusted metadata to one second.
+        let seconds = tb?.calc_duration(dur)?.as_secs_f64();
+        let frames = (seconds * f64::from(rate)).round() as u64;
+        (seconds <= 1.0 && (1..=384_000).contains(&frames)).then_some(frames)
+    }
+
+    fn silence(&mut self, stereo: &mut Vec<f32>, frames: usize, rate: u32) {
+        let last = stereo.last_chunk::<2>().copied().unwrap_or_default();
+        stereo.clear();
+        stereo.resize(frames * 2, 0.0);
+        self.fade_in = (rate / 500).max(1) as usize;
+        let fade = self.fade_in.min(frames);
+        for (i, pair) in stereo
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .take(fade)
+            .enumerate()
+        {
+            let gain = 1.0 - (i + 1) as f32 / fade as f32;
+            *pair = last.map(|x| x * gain);
+        }
+    }
+
+    fn resume(&mut self, stereo: &mut [f32], rate: u32) {
+        let fade = (rate / 500).max(1) as f32;
+        for pair in stereo.as_chunks_mut::<2>().0.iter_mut().take(self.fade_in) {
+            self.fade_in -= 1;
+            let gain = 1.0 - self.fade_in as f32 / fade;
+            pair[0] *= gain;
+            pair[1] *= gain;
+        }
+    }
+}
+
 struct Decoded {
+    loss: PacketLoss,
     format: Box<dyn FormatReader>,
     decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
     track_id: u32,
@@ -314,6 +370,7 @@ impl Decoded {
             source_rate,
             info,
             resampler,
+            loss: PacketLoss::default(),
             raw: Vec::new(),
             stereo: Vec::new(),
             skip_frames: 0,
@@ -360,19 +417,23 @@ impl PcmSource for Decoded {
                 continue;
             }
             let lead = self.leading_skip(packet.pts);
-            let decoded = match self.decoder.decode(&packet) {
-                Ok(buf) => buf,
+            let (frames, channels) = match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    let channels = decoded.spec().channels().count().max(1);
+                    self.raw.clear();
+                    decoded.copy_to_vec_interleaved(&mut self.raw);
+                    ((self.raw.len() / channels) as u64, Some(channels))
+                }
                 Err(SymError::DecodeError(msg)) => {
-                    tracing::debug!(msg, "skipping undecodable packet");
-                    continue;
+                    let missing = self
+                        .loss
+                        .missing(self.time_base, packet.dur, self.source_rate);
+                    tracing::debug!(msg, ?missing, "undecodable audio packet");
+                    let Some(frames) = missing else { continue };
+                    (frames, None)
                 }
                 Err(e) => return Err(io_or_media(e)),
             };
-            let channels = decoded.spec().channels().count().max(1);
-            self.raw.clear();
-            decoded.copy_to_vec_interleaved(&mut self.raw);
-
-            let frames = (self.raw.len() / channels) as u64;
             // `lead` belongs to this packet only; `skip_frames` carries over until used up.
             let lead = lead.min(frames);
             let seek_skip = self.skip_frames.min(frames - lead);
@@ -386,10 +447,16 @@ impl PcmSource for Decoded {
                 continue;
             }
             self.src_pos += keep;
-            let start = drop as usize * channels;
-            let end = start + keep as usize * channels;
-            self.stereo.clear();
-            downmix_to_stereo(&self.raw[start..end], channels, &mut self.stereo);
+            if let Some(channels) = channels {
+                let start = drop as usize * channels;
+                let end = start + keep as usize * channels;
+                self.stereo.clear();
+                downmix_to_stereo(&self.raw[start..end], channels, &mut self.stereo);
+                self.loss.resume(&mut self.stereo, self.source_rate);
+            } else {
+                self.loss
+                    .silence(&mut self.stereo, keep as usize, self.source_rate);
+            }
             match &mut self.resampler {
                 Some(r) => r.process(&self.stereo, out)?,
                 None => out.extend_from_slice(&self.stereo),
@@ -400,20 +467,29 @@ impl PcmSource for Decoded {
         }
     }
 
+    fn take_decode_errors(&mut self) -> u64 {
+        std::mem::take(&mut self.loss.errors)
+    }
+
     fn exhausted(&self) -> bool {
         self.flushed
     }
 
     fn seek(&mut self, secs: f64) -> Result<f64, Error> {
         let time = Time::try_from_secs_f64(secs.max(0.0)).unwrap_or(Time::ZERO);
-        let seeked = self.format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time,
-                track_id: Some(self.track_id),
-            },
-        )?;
+        let seeked = self
+            .format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(io_or_media)?;
         self.decoder.reset();
+        self.stereo.clear();
+        self.loss.fade_in = 0;
         if let Some(r) = &mut self.resampler {
             r.reset();
         }
@@ -492,6 +568,28 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn packet_loss_counts_unknown_durations_and_fades_known_gaps() {
+        use symphonia::core::units::Duration as Ticks;
+        let mut loss = PacketLoss::default();
+        let tb = TimeBase::try_from_recip(44100);
+        assert_eq!(loss.missing(None, Ticks::new(1024), 44100), None);
+        assert_eq!(loss.missing(tb, Ticks::new(0), 44100), None);
+        assert_eq!(loss.missing(tb, Ticks::new(90000), 44100), None);
+        assert_eq!(loss.missing(tb, Ticks::new(1024), 44100), Some(1024));
+        assert_eq!(loss.errors, 4);
+        let mut pcm = vec![1.0, -1.0];
+        loss.silence(&mut pcm, 1024, 44100);
+        assert_eq!(pcm.len(), 2048);
+        assert!(pcm[0] > 0.98 && pcm[1] == -pcm[0]);
+        assert!(pcm[174..].iter().all(|&x| x == 0.0));
+        pcm.fill(1.0);
+        loss.resume(&mut pcm[..8], 44100);
+        loss.resume(&mut pcm[8..], 44100);
+        assert!(pcm[0] < 0.02 && pcm[8] > pcm[6]);
+        assert_eq!(pcm[174], 1.0);
+    }
 
     #[test]
     fn downmixes() {

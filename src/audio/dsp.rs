@@ -94,10 +94,33 @@ fn df2t(b: Biquad) -> DirectForm2Transposed<f64> {
     DirectForm2Transposed::<f64>::new(b.into())
 }
 
+type Filters = [[DirectForm2Transposed<f64>; MAX_BANDS]; 2];
+
+fn equalize(mut x: [f64; 2], set: &mut DspParams, filters: &mut Filters, gain: f64) -> [f64; 2] {
+    if set.enabled {
+        for (sample, chain) in x.iter_mut().zip(filters) {
+            *sample *= gain;
+            for f in &mut chain[..set.count] {
+                *sample = f.run(*sample);
+            }
+        }
+        if let Some(tube) = &mut set.tube {
+            x = tube.process(x);
+        }
+    }
+    x
+}
+
 /// Per-stream DSP state, owned by the callback.
 pub struct Dsp {
     set: DspParams,
-    filters: [[DirectForm2Transposed<f64>; MAX_BANDS]; 2],
+    filters: Filters,
+    preamp: f64,
+    previous: DspParams,
+    previous_filters: Filters,
+    previous_gain: f64,
+    blend: f64,
+    blend_step: f64,
     reverb: Reverb,
     /// Progress of the reverb's move to new settings, 0 to 1.
     reverb_weight: f64,
@@ -113,6 +136,12 @@ impl Dsp {
         let rate = sample_rate.max(1);
         Self {
             set: DspParams::flat(),
+            previous: DspParams::flat(),
+            previous_filters: [[df2t(Biquad::UNITY); MAX_BANDS]; 2],
+            preamp: 1.0,
+            previous_gain: 1.0,
+            blend: 1.0,
+            blend_step: 1.0 / (f64::from(RAMP_SECS) * f64::from(rate)),
             filters: [[df2t(Biquad::UNITY); MAX_BANDS]; 2],
             reverb: Reverb::new(f64::from(rate)),
             reverb_weight: 1.0,
@@ -125,6 +154,10 @@ impl Dsp {
 
     /// Pick up the newest settings, if any arrived. Called once per callback.
     pub fn refresh(&mut self, updates: &mut Consumer<DspParams>) {
+        // Leave rapid edits in the ring until both filter banks are available again.
+        if self.blend < 1.0 {
+            return;
+        }
         let mut newest = None;
         while let Ok(set) = updates.pop() {
             newest = Some(set);
@@ -135,14 +168,20 @@ impl Dsp {
     }
 
     pub fn apply(&mut self, mut set: DspParams) {
-        // Coming out of bypass, or for a band that was not in use: no stale history.
-        let kept = if self.set.enabled { self.set.count } else { 0 };
-        for chain in &mut self.filters {
-            for (i, (filter, b)) in chain.iter_mut().zip(&set.bands).enumerate() {
-                if i >= kept {
-                    *filter = df2t(*b);
-                } else {
-                    filter.update_coefficients((*b).into());
+        if self.set.enabled != set.enabled
+            || (set.enabled && (self.set.count != set.count || self.set.bands != set.bands))
+        {
+            self.previous = self.set;
+            self.previous_filters = self.filters;
+            self.previous_gain = self.preamp;
+            self.blend = 0.0;
+            // Keep history only for unchanged bands. Old coefficients run separately.
+            for chain in &mut self.filters {
+                for (i, filter) in chain.iter_mut().enumerate().take(set.count) {
+                    if !self.set.enabled || i >= self.set.count || self.set.bands[i] != set.bands[i]
+                    {
+                        *filter = df2t(set.bands[i]);
+                    }
                 }
             }
         }
@@ -159,6 +198,23 @@ impl Dsp {
             self.reverb_weight = 0.0;
         }
         self.set = set;
+    }
+
+    /// Forget the previous audio while keeping the current settings and delay storage.
+    pub fn reset_state(&mut self) {
+        self.blend = 1.0;
+        for filter in self.filters.iter_mut().flatten() {
+            filter.reset_state();
+        }
+        self.reverb.reset_state();
+        if let Some(tube) = &mut self.set.tube {
+            tube.reset_state();
+        }
+        if let Some(compressor) = &mut self.set.compressor {
+            compressor.reset_state();
+        }
+        self.gain = 0.0;
+        self.tapped = 0.0;
     }
 
     /// Clear state that has decayed to nearly nothing, which processors handle very slowly.
@@ -190,16 +246,18 @@ impl Dsp {
     #[inline]
     pub fn frame(&mut self, l: f32, r: f32, target_gain: f32) -> (f32, f32) {
         self.gain += (target_gain - self.gain) * self.ramp;
-        let mut x = [f64::from(l), f64::from(r)];
-        if self.set.enabled {
-            for (sample, chain) in x.iter_mut().zip(&mut self.filters) {
-                *sample *= self.set.preamp;
-                for f in &mut chain[..self.set.count] {
-                    *sample = f.run(*sample);
-                }
-            }
-            if let Some(tube) = &mut self.set.tube {
-                x = tube.process(x);
+        let input = [f64::from(l), f64::from(r)];
+        self.preamp += (self.set.preamp - self.preamp) * f64::from(self.ramp);
+        let mut x = equalize(input, &mut self.set, &mut self.filters, self.preamp);
+        if self.blend < 1.0 {
+            let old = equalize(
+                input,
+                &mut self.previous,
+                &mut self.previous_filters,
+                self.previous_gain,
+            );
+            for i in 0..2 {
+                x[i] = old[i] + self.blend * (x[i] - old[i]);
             }
         }
         // Runs while bypassed too, so that a tail fades out instead of stopping.
@@ -211,8 +269,22 @@ impl Dsp {
                 self.reverb.finish_change();
             }
         }
+        let dry = x;
         if let Some(compressor) = &mut self.set.compressor {
             x = compressor.process(x);
+        }
+        if self.blend < 1.0 {
+            if self.previous.enabled != self.set.enabled {
+                let old = self
+                    .previous
+                    .compressor
+                    .as_mut()
+                    .map_or(dry, |c| c.process(dry));
+                for i in 0..2 {
+                    x[i] = old[i] + self.blend * (x[i] - old[i]);
+                }
+            }
+            self.blend = (self.blend + self.blend_step).min(1.0);
         }
         let [l, r] = x;
         self.tapped = (l + r) as f32 * 0.5;
@@ -285,6 +357,48 @@ mod tests {
             last = dsp.frame(0.5, 0.5, 0.0);
         }
         assert!(last.0.abs() < 1e-4);
+    }
+
+    #[test]
+    fn live_preamp_filter_and_bypass_changes_are_smooth() {
+        let mut dsp = Dsp::new(48000);
+        let mut set = DspParams::flat();
+        set.count = 1;
+        set.enabled = true;
+        dsp.apply(set);
+        run(&mut dsp, 4800, 0.4);
+        set.preamp = 0.5;
+        dsp.apply(set);
+        assert!((dsp.frame(0.4, 0.4, 1.0).0 - 0.4).abs() < 0.001);
+        run(&mut dsp, 4800, 0.4);
+        set.bands[0].b0 = 0.25;
+        dsp.apply(set);
+        assert!((dsp.frame(0.4, 0.4, 1.0).0 - 0.2).abs() < 0.001);
+        assert!((run(&mut dsp, 480, 0.4).0 - 0.05).abs() < 0.001);
+        set.enabled = false;
+        dsp.apply(set);
+        assert!((dsp.frame(0.4, 0.4, 1.0).0 - 0.05).abs() < 0.001);
+        assert!((run(&mut dsp, 480, 0.4).0 - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn reset_forgets_audio_and_preserves_settings() {
+        let mut eq = EqSettings::default();
+        eq.apply_preset(Preset::BassBoost);
+        eq.effects.tube.enabled = true;
+        eq.effects.compressor.enabled = true;
+        eq.effects.reverb.enabled = true;
+        let mut dsp = Dsp::new(48_000);
+        let mut clean = Dsp::new(48_000);
+        for (chain, input) in [(&mut dsp, 0.8), (&mut clean, 0.0)] {
+            chain.apply(DspParams::new(&eq, 48_000));
+            run(chain, 12000, input);
+        }
+        dsp.reset_state();
+        clean.set_gain(0.0);
+        for _ in 0..12000 {
+            assert_eq!(dsp.frame(0.1, 0.0, 1.0), clean.frame(0.1, 0.0, 1.0));
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@
 
 pub mod autoeq;
 mod decode;
+mod diag;
 mod dsp;
 mod engine;
 pub mod eq;

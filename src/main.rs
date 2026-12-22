@@ -13,6 +13,7 @@ use anyhow::Context as _;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
+    // NEIRO_AUDIO_DIAG=1 also starts the audio engine’s periodic diagnostics worker.
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("neiro=info")),

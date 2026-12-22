@@ -309,7 +309,7 @@ impl Reverb {
         });
     }
 
-    fn clear(&mut self) {
+    pub fn reset_state(&mut self) {
         self.delays.time = 0;
         self.low = [0.0; LINES];
         self.cuts
@@ -325,7 +325,7 @@ impl Reverb {
             None => self.current.silent(),
         };
         if self.next.is_on && !self.current.is_on {
-            self.clear();
+            self.reset_state();
             self.current = self.next.silent();
         }
     }
