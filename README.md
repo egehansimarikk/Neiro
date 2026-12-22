@@ -15,19 +15,28 @@ relies on private APIs that can change or stop working without notice.
 
 ## Screenshots
 
-Shown with the Turkish interface. Artwork, lyrics and the account picture are blurred.
+These screenshots show the Turkish interface. The account photo and selected playlist
+titles and covers are blurred for privacy.
 
 ### Home and player bar
 
 ![Neiro's home page with quick picks, mixes and the player bar](assets/screenshots/main-player.png)
 
-### Now Playing
+### Explore
 
-![Neiro's Now Playing view with the cover, spectrum visualizer and lyrics](assets/screenshots/now-playing.png)
+![Explore with mood and genre filters, song recommendations and playlists](assets/screenshots/explore.png)
+
+### Library
+
+![Library with a playlist grid and tabs for liked songs and offline music](assets/screenshots/library.png)
 
 ### Equalizer and DSP
 
-![Neiro's equalizer with the response curve, ten bands, band settings and effects](assets/screenshots/equalizer.png)
+![Neiro's parametric equalizer with preset controls, preamp and ten frequency bands](assets/screenshots/equalizer.png)
+
+### Now Playing
+
+![Neiro's Now Playing view with the cover, spectrum visualizer and lyrics](assets/screenshots/now-playing.png)
 
 ## Features
 
@@ -198,9 +207,10 @@ sudo pacman -U ./neiro-<ver>-1-x86_64.pkg.tar.zst
 
 ### Portable tarball
 
-The tarball does not pull in dependencies. You need the PipeWire client library, ALSA, fontconfig,
-FreeType, the usual OpenGL/EGL and Wayland/X11 libraries, `xdg-utils` (sign-in) and Polkit (only for
-updating a root-owned install).
+The tarball does not pull in dependencies. You need the PipeWire client library, ALSA, `libdbus`,
+fontconfig, FreeType, the usual OpenGL/EGL and Wayland/X11 libraries, `xdg-utils` (sign-in) and
+Polkit (only for updating a root-owned install). Install `rtkit` too, so that audio playback can get
+real-time priority.
 
 ```sh
 tar -xzf neiro-<ver>-x86_64.tar.gz
@@ -228,14 +238,14 @@ binaries.
 ```sh
 # Debian / Ubuntu / PikaOS (PipeWire 0.3.53 or newer, so Ubuntu 22.04 is too old)
 sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libasound2-dev \
-  libfontconfig-dev libfreetype-dev
+  libdbus-1-dev libfontconfig-dev libfreetype-dev
 
 # Fedora
 sudo dnf install gcc gcc-c++ pkgconf clang-devel pipewire-devel alsa-lib-devel \
-  fontconfig-devel freetype-devel
+  dbus-devel fontconfig-devel freetype-devel
 
 # Arch / CachyOS
-sudo pacman -S --needed base-devel clang pipewire alsa-lib fontconfig freetype2
+sudo pacman -S --needed base-devel clang pipewire alsa-lib dbus fontconfig freetype2
 ```
 
 ```sh

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Crackles and dropouts
+
+- The audio thread now asks for real-time priority. This needs `rtkit`, which the packages recommend.
+- Neiro asks PipeWire for a buffer of 2048 frames (43 ms at 48 kHz).
+- A passing glitch or a change of the default device no longer reopens the audio output or forgets the
+  selected device.
+- New library dependency: `libdbus`.
+
 ## 0.1.6
 
 ### Autoplay radio
