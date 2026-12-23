@@ -1,7 +1,7 @@
 //! Settings database (`$XDG_CONFIG_HOME/neiro/neiro.redb`): small JSON values under string keys,
-//! and a writer thread so the UI thread never touches the disk.
+//! and writer threads so the UI thread never touches the disk.
 
-use std::{path::Path, sync::Arc, thread, time::Duration};
+use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, sync::Arc, thread, time::Duration};
 
 use crossbeam::channel::{self, Sender};
 use redb::{Database, ReadableDatabase as _, ReadableTable as _, TableDefinition};
@@ -23,9 +23,12 @@ pub struct Store {
 impl Store {
     /// Fails when another Neiro holds the file open.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        Ok(Self {
-            db: Database::create(path)?,
-        })
+        let db = Database::create(path)?;
+        // It says what was played last, which is nobody else's business.
+        if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            tracing::warn!(%err, "could not make the settings private");
+        }
+        Ok(Self { db })
     }
 
     /// `None` when the key is unset or holds something this version cannot read.
@@ -42,15 +45,24 @@ impl Store {
     }
 
     pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<(), Error> {
-        let bytes = serde_json::to_vec(value)?;
+        self.put_all(&[(key, serde_json::to_vec(value)?)])
+    }
+
+    /// Write several values (as JSON) at once: after a crash either all of them are there or none.
+    pub fn put_all(&self, values: &[(&str, Vec<u8>)]) -> Result<(), Error> {
         let write = self.db.begin_write()?;
-        write.open_table(VALUES)?.insert(key, bytes.as_slice())?;
+        {
+            let mut table = write.open_table(VALUES)?;
+            for (key, bytes) in values {
+                table.insert(*key, bytes.as_slice())?;
+            }
+        }
         write.commit()?;
         Ok(())
     }
 }
 
-/// Writes the newest value it was given to one key. Dropping it writes what is pending, unless the
+/// Writes the newest value it was given. Dropping it writes what is pending, unless the
 /// disk takes longer than `LAST_WRITE_LIMIT`.
 pub struct Writer<T> {
     tx: Option<Sender<T>>,
@@ -58,7 +70,18 @@ pub struct Writer<T> {
 }
 
 impl<T: Serialize + Send + 'static> Writer<T> {
+    /// Write to one key.
     pub fn start(store: Arc<Store>, key: &'static str) -> Result<Self, Error> {
+        Self::with(store, move |store, value| store.put(key, value))
+    }
+}
+
+impl<T: Send + 'static> Writer<T> {
+    /// Have `write` put the values into the store.
+    pub fn with(
+        store: Arc<Store>,
+        mut write: impl FnMut(&Store, &T) -> Result<(), Error> + Send + 'static,
+    ) -> Result<Self, Error> {
         let (tx, rx) = channel::unbounded::<T>();
         let thread = thread::Builder::new()
             .name("neiro-store".into())
@@ -68,8 +91,8 @@ impl<T: Serialize + Send + 'static> Writer<T> {
                     while let Ok(newer) = rx.recv_timeout(COALESCE) {
                         value = newer;
                     }
-                    if let Err(err) = store.put(key, &value) {
-                        tracing::warn!(%err, key, "could not save");
+                    if let Err(err) = write(&store, &value) {
+                        tracing::warn!(%err, "could not save");
                     }
                 }
             })
@@ -86,6 +109,11 @@ impl<T: Serialize + Send + 'static> Writer<T> {
         {
             tracing::warn!("the storage thread is not running");
         }
+    }
+
+    /// Take no more values: what is pending is written now, without waiting for it.
+    pub fn close(&mut self) {
+        self.tx = None;
     }
 }
 
@@ -122,6 +150,8 @@ mod tests {
         assert_eq!(store.get::<u32>("w").unwrap(), Some(2));
         // A value of another shape reads as unset.
         assert_eq!(store.get::<String>("n").unwrap(), None);
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

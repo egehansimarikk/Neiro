@@ -105,13 +105,22 @@ component LyricsTab {
     property <length> line-height: 64px;
     property <int> current: PlayerState.lyric-index;
 
+    property <length> view-height: scroll.visible_height;
+
     // Keep the active line near the vertical centre.
-    changed current => {
+    function follow() {
         scroll.content_y = -clamp(root.current * root.line-height - (scroll.visible_height - root.line-height) / 2,
             0, max(0px, scroll.content_height - scroll.visible_height));
     }
 
     property <bool> synced: PlayerState.lyrics-state == LyricsState.synced;
+
+    // Also when the tab is opened, the lyrics arrive or the window gets its size: a paused song
+    // moves to no other line that would do it.
+    init => { root.follow(); }
+    changed current => { root.follow(); }
+    changed synced => { root.follow(); }
+    changed view-height => { root.follow(); }
 
     if PlayerState.lyrics-state == LyricsState.none: MaterialText {
         text: @tr("No lyrics for this track.");
@@ -127,6 +136,23 @@ component LyricsTab {
     }
 
     if PlayerState.lyrics-state == LyricsState.plain: ScrollView {
+        property <length> extent: max(0px, self.content_height - self.visible_height);
+        // The extent the text was last placed for: scrolling before that is not the user's.
+        property <length> placed-for: -1px;
+
+        function place() {
+            self.content_y = -PlayerState.lyrics-scroll * self.extent;
+            self.placed-for = self.extent;
+        }
+
+        init => { self.place(); }
+        changed extent => { self.place(); }
+        changed content_y => {
+            if self.extent > 0px && self.placed-for == self.extent {
+                PlayerState.lyrics-scroll = clamp(-self.content_y / self.extent, 0, 1);
+            }
+        }
+
         width: 100%;
         height: 100%;
         content_height: plain.preferred-height;

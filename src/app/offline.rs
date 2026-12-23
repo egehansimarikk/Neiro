@@ -408,7 +408,9 @@ impl Controller {
             return;
         }
         let Some(window) = self.window() else { return };
-        let next = if window.global::<AppState>().get_prefetch() {
+        // Nothing is fetched for a restored queue before it plays.
+        let ahead = window.global::<AppState>().get_prefetch() && !self.player.is_unloaded();
+        let next = if ahead {
             upcoming(&self.player.queue, AHEAD)
                 .into_iter()
                 .filter_map(|i| self.tracks.song(i).map(job))

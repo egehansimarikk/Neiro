@@ -68,6 +68,13 @@ impl Tracks {
         songs.iter().map(|s| self.add_song(s)).collect()
     }
 
+    pub fn add(&mut self, entry: Entry) -> usize {
+        match entry {
+            Entry::Song(song) => self.add_song(&song),
+            Entry::External(external) => self.add_external(external),
+        }
+    }
+
     pub fn add_external(&mut self, external: External) -> usize {
         self.entries.push(Entry::External(external));
         self.entries.len() - 1

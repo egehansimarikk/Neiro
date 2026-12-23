@@ -29,6 +29,23 @@ component KaraokeLyrics {
     }
 
     if PlayerState.lyrics-state == LyricsState.plain: Flickable {
+        property <length> extent: max(0px, self.content-height - self.height);
+        // The extent the text was last placed for: scrolling before that is not the user's.
+        property <length> placed-for: -1px;
+
+        function place() {
+            self.content-y = -PlayerState.lyrics-scroll * self.extent;
+            self.placed-for = self.extent;
+        }
+
+        init => { self.place(); }
+        changed extent => { self.place(); }
+        changed content-y => {
+            if self.extent > 0px && self.placed-for == self.extent {
+                PlayerState.lyrics-scroll = clamp(-self.content-y / self.extent, 0, 1);
+            }
+        }
+
         width: 100%;
         height: 100%;
         content-width: self.width;
@@ -209,7 +226,7 @@ component UpNext {
 export component NowPlayingView inherits Rectangle {
     property <length> cover-side: max(160px, min(root.width * 0.36, root.height - 380px));
     // The right-hand side: 0 lyrics, 1 up next. A song without lyrics shows the queue.
-    property <int> tab: 0;
+    property <int> tab <=> AppState.now-playing-tab;
     property <bool> open: AppState.now-playing-open;
     property <bool> no-lyrics: PlayerState.lyrics-state == LyricsState.none;
 

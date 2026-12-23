@@ -30,6 +30,16 @@ impl RepeatMode {
     }
 }
 
+/// How a queue's items are arranged, apart from the items themselves: what a saved queue needs
+/// to come back as it was, shuffled order and radio songs included.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Arrangement {
+    base: usize,
+    order: Vec<usize>,
+    shuffle: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlayQueue<T> {
     items: Vec<T>,
@@ -40,6 +50,8 @@ pub struct PlayQueue<T> {
     shuffle: bool,
     repeat: RepeatMode,
     rng: u64,
+    /// Bumped whenever the items or their arrangement change (not when the cursor moves).
+    revision: u64,
 }
 
 impl<T> Default for PlayQueue<T> {
@@ -59,12 +71,57 @@ impl<T> PlayQueue<T> {
             shuffle: false,
             repeat: RepeatMode::Off,
             rng: seed.max(1),
+            revision: 0,
         }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The items in the order they were added, which [`Arrangement`] refers to.
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    pub fn arrangement(&self) -> Arrangement {
+        Arrangement {
+            base: self.base,
+            order: self.order.clone(),
+            shuffle: self.shuffle,
+        }
+    }
+
+    /// Bring a saved queue back with the item at play-order `position` current. Refuses an
+    /// arrangement that does not fit `items`, leaving the queue as it is.
+    pub fn restore(&mut self, items: Vec<T>, arrangement: Arrangement, position: usize) -> bool {
+        let Arrangement {
+            base,
+            order,
+            shuffle,
+        } = arrangement;
+        let mut seen = vec![false; items.len()];
+        let each_once = order.len() == items.len()
+            && order.iter().all(|&i| {
+                seen.get_mut(i)
+                    .is_some_and(|seen| !std::mem::replace(seen, true))
+            });
+        if !each_once || base > items.len() || position >= items.len() {
+            return false;
+        }
+        self.items = items;
+        self.base = base;
+        self.order = order;
+        self.shuffle = shuffle;
+        self.cursor = Some(position);
+        self.revision += 1;
+        true
     }
 
     /// Replace the queue and start at `start` (an index into `items`). With shuffle on, the
     /// starting item plays first and the rest follow in random order.
     pub fn replace(&mut self, items: Vec<T>, start: usize) {
+        self.revision += 1;
         self.items = items;
         self.base = self.items.len();
         if self.items.is_empty() {
@@ -79,6 +136,7 @@ impl<T> PlayQueue<T> {
     /// Add items after the ones queued (a radio that arrives or continues). With shuffle on
     /// they are shuffled among themselves and still play last.
     pub fn append(&mut self, items: Vec<T>) {
+        self.revision += 1;
         let first = self.items.len();
         self.items.extend(items);
         let mut added: Vec<usize> = (first..self.items.len()).collect();
@@ -108,6 +166,7 @@ impl<T> PlayQueue<T> {
     /// Take out the appended items that have not played yet.
     pub fn remove_upcoming_appended(&mut self) {
         let Some(cursor) = self.cursor else { return };
+        self.revision += 1;
         let mut drop = vec![false; self.items.len()];
         for &i in &self.order[cursor + 1..] {
             drop[i] = i >= self.base;
@@ -144,6 +203,7 @@ impl<T> PlayQueue<T> {
         if self.shuffle == shuffle {
             return;
         }
+        self.revision += 1;
         self.shuffle = shuffle;
         if let Some(current) = self.current_item_index() {
             self.rebuild_order(current);
@@ -394,6 +454,66 @@ mod tests {
         left.sort_unstable();
         assert_eq!(left, [0, 1]);
         assert_eq!(q.current(), Some(&0));
+    }
+
+    #[test]
+    fn a_saved_queue_comes_back_as_it_was() {
+        let mut q = queue(6);
+        q.append(vec![6, 7]);
+        q.set_shuffle(true);
+        q.advance(false);
+        let json = serde_json::to_string(&q.arrangement()).unwrap();
+
+        let mut back = PlayQueue::new(1);
+        let saved: Arrangement = serde_json::from_str(&json).unwrap();
+        assert!(back.restore(q.items().to_vec(), saved, q.position().unwrap()));
+        assert!(back.in_play_order().eq(q.in_play_order()));
+        assert_eq!(back.current(), q.current());
+        assert_eq!(back.position(), Some(1));
+        assert_eq!(back.appended_from(), Some(6));
+        assert!(back.shuffle());
+        // Turning shuffle off finds the original order.
+        back.set_shuffle(false);
+        assert!(back.in_play_order().copied().eq(0..8));
+    }
+
+    #[test]
+    fn a_damaged_arrangement_is_refused() {
+        let arranged = |base, order: &[usize]| Arrangement {
+            base,
+            order: order.to_vec(),
+            shuffle: false,
+        };
+        let mut q = queue(2);
+        assert!(!q.restore(vec![7, 8], arranged(2, &[0]), 0));
+        assert!(!q.restore(vec![7, 8], arranged(2, &[0, 0]), 0));
+        assert!(!q.restore(vec![7, 8], arranged(2, &[0, 2]), 0));
+        assert!(!q.restore(vec![7, 8], arranged(3, &[0, 1]), 0));
+        assert!(!q.restore(vec![7, 8], arranged(2, &[0, 1]), 2));
+        assert!(!q.restore(Vec::new(), Arrangement::default(), 0));
+        assert_eq!(q.items(), [0, 1]);
+        assert!(q.restore(vec![7, 8], arranged(2, &[1, 0]), 0));
+        assert_eq!(q.current(), Some(&8));
+    }
+
+    #[test]
+    fn the_revision_follows_the_items_and_not_the_cursor() {
+        let mut q = queue(3);
+        let before = q.revision();
+        q.advance(false);
+        q.jump_to(2);
+        q.previous();
+        q.set_repeat(RepeatMode::All);
+        q.set_shuffle(false);
+        assert_eq!(q.revision(), before);
+        q.set_shuffle(true);
+        let shuffled = q.revision();
+        assert_ne!(shuffled, before);
+        q.append(vec![9]);
+        let appended = q.revision();
+        assert_ne!(appended, shuffled);
+        q.remove_upcoming_appended();
+        assert_ne!(q.revision(), appended);
     }
 
     #[test]

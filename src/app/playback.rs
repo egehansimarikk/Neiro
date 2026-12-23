@@ -86,7 +86,12 @@ pub(super) struct Playback {
     playing: bool,
     /// The queue ran out (or nothing was loaded yet): play starts the current track again.
     ended: bool,
+    /// The current track is paused at `position` without the engine having it (it was restored
+    /// from the last session): playing or seeking loads it. Implies `ended`.
+    unloaded: bool,
     position: f64,
+    /// The current track was `unloaded`, and is being opened where it was left.
+    resuming: bool,
     next_token: u64,
     current_token: Option<u64>,
     /// Follow-up tracks handed to the engine: token → (play position, item).
@@ -129,8 +134,17 @@ impl Playback {
         self.playing
     }
 
+    /// Nothing is loaded, and not because it waits to be resumed.
     pub fn is_ended(&self) -> bool {
-        self.ended
+        self.ended && !self.unloaded
+    }
+
+    pub fn is_unloaded(&self) -> bool {
+        self.unloaded
+    }
+
+    pub fn radio_cleared(&self) -> bool {
+        self.radio_cleared
     }
 
     /// The current track has been asked for and not opened yet.
@@ -170,7 +184,9 @@ impl Playback {
             engine,
             playing: false,
             ended: true,
+            unloaded: false,
             position: 0.0,
+            resuming: false,
             next_token: 1,
             current_token: None,
             pending_next: HashMap::new(),
@@ -247,7 +263,7 @@ impl Controller {
             .unwrap_or(0.0)
     }
 
-    fn duration_now(&self) -> f64 {
+    pub(super) fn duration_now(&self) -> f64 {
         self.current_index().map_or(0.0, |i| self.duration_of(i))
     }
 
@@ -448,6 +464,9 @@ impl Controller {
         }
         self.player.lyrics_for.clone_from(&video_id);
         self.player.lyrics = None;
+        if let Some(window) = self.window() {
+            window.global::<PlayerState>().set_lyrics_scroll(0.0);
+        }
         self.player.lyrics_loading = !video_id.is_empty();
         if !video_id.is_empty() {
             let yt = Arc::clone(&self.yt);
@@ -548,6 +567,7 @@ impl Controller {
     fn replenish(&mut self) {
         let player = &self.player;
         if !player.autoplay
+            || player.unloaded
             || player.radio_loading
             || player.radio_cleared
             || player.radio_dry >= MAX_DRY
@@ -679,20 +699,71 @@ impl Controller {
         self.replenish();
     }
 
+    /// Show the queue's current track paused at `position`, and ask nobody for its audio yet.
+    pub(super) fn show_unloaded(&mut self, position: f64, radio_cleared: bool) {
+        self.player.radio_cleared = radio_cleared;
+        self.unload(position);
+        self.request_lyrics();
+        self.refresh_player();
+        self.apply_artwork_theme();
+    }
+
+    fn unload(&mut self, position: f64) {
+        self.player.current_token = None;
+        self.player.pending_next.clear();
+        self.player.position = position;
+        self.player.playing = false;
+        self.player.ended = true;
+        self.player.unloaded = true;
+    }
+
+    /// The current track's length, where its list did not say.
+    pub(super) fn know_duration(&mut self, secs: f64) {
+        let Some(index) = self.current_index() else {
+            return;
+        };
+        match self.tracks.get_mut(index) {
+            Some(Entry::Song(song)) if song.duration_secs.is_none() => {
+                song.duration_secs = Some(secs.round() as u32);
+            }
+            Some(Entry::External(external)) if external.duration.is_none() => {
+                external.duration = Some(secs);
+            }
+            _ => {}
+        }
+    }
+
     /// (Re)start the queue's current item at `start_secs`.
     fn start_current(&mut self, start_secs: f64) {
+        self.load_current(start_secs, true);
+    }
+
+    /// Open the queue's current item at `start_secs`, playing or paused there.
+    fn load_current(&mut self, start_secs: f64, playing: bool) {
         let Some(source) = self.current_index().and_then(|i| self.source_of(i)) else {
             return;
         };
         let token = self.new_token();
         self.player.engine.load(token, source, start_secs);
+        if !playing {
+            // After the load, which resumes unless a later pause is on record.
+            self.player.engine.set_paused(true);
+        }
         self.player.current_token = Some(token);
         self.player.pending_next.clear();
         self.player.infos.retain(|&t, _| t == token);
         self.player.position = start_secs;
-        self.player.playing = true;
+        self.player.playing = playing;
         self.player.ended = false;
         self.player.retried = false;
+        self.player.resuming = false;
+        if std::mem::take(&mut self.player.unloaded)
+            && self.player.lyrics.is_none()
+            && !self.player.lyrics_loading
+        {
+            // Asked for at startup, perhaps before there was a network.
+            self.player.lyrics_for.clear();
+        }
         self.send_next();
         self.on_track_changed();
     }
@@ -704,6 +775,9 @@ impl Controller {
 
     /// Tell the engine what follows the current track (gapless / crossfade).
     fn send_next(&mut self) {
+        if self.player.unloaded {
+            return; // or the engine would start with it
+        }
         let next = self
             .player
             .queue
@@ -853,6 +927,7 @@ impl Controller {
                         e.artist.clone_from(a);
                     }
                     e.duration = info.duration_secs;
+                    self.session.tracks_changed();
                 }
                 Some(Entry::Song(s)) if s.duration_secs.is_none() => {
                     s.duration_secs = info.duration_secs.map(|d| d.round() as u32);
@@ -862,6 +937,7 @@ impl Controller {
         }
         if Some(token) == self.player.current_token {
             self.player.failures = 0;
+            self.player.resuming = false;
         }
         self.player.infos.insert(token, info);
         if Some(token) == self.player.current_token {
@@ -876,7 +952,9 @@ impl Controller {
             && let Some(video_id) = &video_id
         {
             self.yt.forget_stream(video_id);
-            self.start_current(self.player.position);
+            let resuming = self.player.resuming;
+            self.load_current(self.player.position, self.player.playing);
+            self.player.resuming = resuming;
             self.player.retried = true;
             return;
         }
@@ -885,6 +963,14 @@ impl Controller {
             .map(|i| self.track_row(i, slint::Image::default()).title)
             .unwrap_or_default();
         self.notice(NoticeKind::Playback, &title, message);
+        if !self.player.playing || self.player.resuming {
+            // Paused stays paused, and a restored song that does not open (no network yet) is not
+            // skipped, which would lose the place in it: playing tries it again.
+            self.player.engine.stop();
+            self.unload(self.player.position);
+            self.refresh_player();
+            return;
+        }
         self.player.failures += 1;
         if self.player.failures < MAX_FAILURES && self.player.queue.advance(false).is_some() {
             self.start_current(0.0);
@@ -905,12 +991,14 @@ impl Controller {
         }
         self.player.radio_awaited = false;
         if self.player.ended {
-            let from = if self.player.position + 1.0 < self.duration_now() {
+            let resumes = self.player.unloaded;
+            let from = if resumes || self.player.position + 1.0 < self.duration_now() {
                 self.player.position
             } else {
                 0.0
             };
             self.start_current(from);
+            self.player.resuming = resumes;
             return;
         }
         self.player.playing = !self.player.playing;
@@ -942,7 +1030,10 @@ impl Controller {
 
     pub(super) fn seek(&mut self, seconds: f64) {
         let seconds = seconds.clamp(0.0, self.duration_now().max(0.0));
-        if self.player.ended {
+        if self.player.unloaded {
+            self.load_current(seconds, false);
+            self.player.resuming = true;
+        } else if self.player.ended {
             self.start_current(seconds);
         } else {
             self.player.engine.seek(seconds);

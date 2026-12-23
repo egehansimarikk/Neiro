@@ -4,4 +4,4 @@ pub mod history;
 pub mod queue;
 
 pub use history::History;
-pub use queue::{PlayQueue, RepeatMode};
+pub use queue::{Arrangement, PlayQueue, RepeatMode};

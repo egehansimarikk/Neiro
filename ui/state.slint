@@ -240,6 +240,8 @@ export global AppState {
 
     // The Now Playing view over the whole window, and the compact window.
     in-out property <bool> now-playing-open;
+    // The view's right-hand side: 0 lyrics, 1 up next.
+    in-out property <int> now-playing-tab: 0;
     in property <bool> mini;
     callback set-mini(mini: bool);
 
@@ -295,6 +297,8 @@ export global PlayerState {
     in property <[LyricLine]> lyrics;
     in property <int> lyric-index: -1;
     in property <string> lyrics-source;
+    // How far unsynced lyrics are scrolled, 0..1. Set by whichever view was scrolled last.
+    in-out property <float> lyrics-scroll;
     // Output devices; an empty name is the system default (shown as "System default").
     in property <[string]> devices;
     in-out property <int> device-index;

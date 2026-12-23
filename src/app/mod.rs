@@ -15,6 +15,7 @@ mod offline;
 mod playback;
 mod playlists;
 mod prefetch;
+mod session;
 mod settings;
 mod sound;
 mod system;
@@ -70,6 +71,7 @@ use self::{
     offline::Offline,
     playback::Playback,
     playlists::{Created, Playlists},
+    session::{PlaybackSessionState, Session},
     settings::Settings,
     sound::{Listed, Sound},
     update::{Checked, UpdateFailure, UpdateFlow},
@@ -230,6 +232,8 @@ struct Controller {
     /// The settings as last handed to the storage thread.
     saved: Settings,
     writer: Option<Writer<Settings>>,
+    /// Saving what plays, for the next start.
+    session: Session,
     cache: Option<Cache>,
     offline: Offline,
     mpris: Mpris,
@@ -281,6 +285,7 @@ pub fn run(
         .and_then(|store| store.get(settings::KEY).ok().flatten())
         .unwrap_or_default();
     saved.sanitize();
+    let last_session = store.as_deref().and_then(PlaybackSessionState::load);
     let language = saved.language;
     // Asking for an update by hand is asking to see the answer.
     let start_hidden = saved.tray && saved.start_minimized && check != Trigger::CommandLine;
@@ -299,6 +304,12 @@ pub fn run(
         ),
         None => None,
     };
+    let session_writer = match &store {
+        Some(store) => {
+            Some(session::writer(Arc::clone(store)).context("could not start the storage thread")?)
+        }
+        None => None,
+    };
     let controller = Rc::new(RefCell::new(Controller::new(
         &window,
         runtime.handle().clone(),
@@ -309,6 +320,7 @@ pub fn run(
         cache,
         UpdateFlow::new(paths.updates_dir(), exe, store),
         PresetDir::new(paths.shared_presets_dir.clone()),
+        Session::new(session_writer),
     )?));
 
     wire_callbacks(&window, &controller);
@@ -327,7 +339,7 @@ pub fn run(
         });
     }
     apply_language(language);
-    controller.borrow_mut().start(&window, open);
+    controller.borrow_mut().start(&window, open, last_session);
     controller.borrow_mut().start_update_check(check);
 
     // Drive position, engine events and network answers. Kept alive until `run` returns.
@@ -381,6 +393,7 @@ impl Controller {
         cache: Option<Cache>,
         update: UpdateFlow,
         presets: PresetDir,
+        session: Session,
     ) -> anyhow::Result<Self> {
         let (tx, rx) = channel::unbounded();
         let seed = std::time::SystemTime::now()
@@ -420,6 +433,7 @@ impl Controller {
             dynamic_color: true,
             saved,
             writer,
+            session,
             cache,
             mpris,
             desktop: Desktop::new(tray),
@@ -445,7 +459,12 @@ impl Controller {
         });
     }
 
-    fn start(&mut self, window: &AppWindow, open: Vec<Source>) {
+    fn start(
+        &mut self,
+        window: &AppWindow,
+        open: Vec<Source>,
+        last_session: Option<PlaybackSessionState>,
+    ) {
         self.theme.set_brand_now();
         self.apply_settings(window);
         self.request_offline();
@@ -474,6 +493,9 @@ impl Controller {
                 })
             })
             .collect();
+        if let Some(state) = last_session {
+            self.restore_playback(window, state, files.is_empty());
+        }
         if files.is_empty() {
             self.refresh_player();
         } else {
@@ -495,6 +517,7 @@ impl Controller {
         self.sync_visualizer();
         self.sync_offline();
         self.save_settings();
+        self.save_playback(false);
         if self.notice_until.is_some_and(|t| t <= Instant::now()) {
             self.notice_until = None;
             if let Some(w) = self.window() {
@@ -590,8 +613,11 @@ impl Controller {
     /// Write what has not been written yet, before the process ends.
     fn shutdown(&mut self) {
         self.save_settings();
-        // Waits for the storage thread, but not for ever.
+        self.save_playback(true);
+        // Both write at the same time. Waits for the storage threads, but not for ever.
+        self.session.close();
         self.writer = None;
+        self.session = Session::new(None);
         self.update.close();
         if let Some(cache) = &self.cache {
             cache.flush_within(CACHE_FLUSH_LIMIT);
