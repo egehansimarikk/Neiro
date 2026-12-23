@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.1.8 — 2026-12-23
+
+### Playback session
+
+- Neiro reopens where you left it: the last song, paused at the same position, with its queue
+  (shuffled order and radio songs included), the open panel and your place in the lyrics.
+- Nothing is streamed until you press play or seek. A song that was within its last 3 seconds
+  starts over.
+- Files and URLs given on the command line replace the restored queue.
+
+### Library and liked songs
+
+- Playlists and liked songs appear at once from a saved copy, and only the rows that changed are
+  updated when the new answer arrives.
+- Both lists are read at the same time and shown as they come in, instead of after the last request.
+- Home, the library and the playlist badges share one request when they need the same list.
+- Long song lists fetch artwork only for the rows on or near the screen.
+
+### Home
+
+- Home opens with the rows from last time and refreshes in the background. Opening it again after an
+  hour refreshes it without a spinner.
+- Each source of the signed-in Home loads on its own, so a slow one no longer holds up the rest. If
+  one fails, its saved rows stay.
+- Only rows and tiles that changed are redrawn, and artwork is fetched as you scroll.
+
+### Privacy
+
+- The settings database (`neiro.redb`), which now holds these copies and the last queue, is readable
+  only by you (mode `0600`).
+- The saved lists and Home are deleted when you sign out, when a new account signs in and when
+  access is revoked. Signing out or losing access also deletes the saved queue.
+
 ## 0.1.7 — 2026-12-22
 
 ### Playback

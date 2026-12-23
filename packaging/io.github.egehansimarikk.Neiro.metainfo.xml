@@ -61,6 +61,20 @@
   </screenshots>
 
   <releases>
+    <release version="0.1.8" date="2026-12-23">
+      <description>
+        <ul>
+          <li>Neiro reopens where you left it: the last song, paused at the same position, with its queue, panel and lyrics</li>
+          <li xml:lang="tr">Neiro kaldığınız yerden açılır: son şarkı aynı konumda duraklatılmış olarak, sırası, paneli ve sözleriyle geri gelir</li>
+          <li>Playlists and liked songs appear at once from a saved copy and update in the background</li>
+          <li xml:lang="tr">Çalma listeleri ve beğenilen şarkılar kayıtlı kopyadan hemen görünür, arka planda güncellenir</li>
+          <li>Home opens with the last rows and refreshes in the background, without waiting for its slowest part</li>
+          <li xml:lang="tr">Ana sayfa son içeriğiyle açılır ve en yavaş bölümünü beklemeden arka planda yenilenir</li>
+          <li>The local database is readable only by you, and the saved account data is deleted on sign-out</li>
+          <li xml:lang="tr">Yerel veritabanını yalnızca siz okuyabilirsiniz; kayıtlı hesap verileri oturum kapatılınca silinir</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.7" date="2026-12-22">
       <description>
         <ul>

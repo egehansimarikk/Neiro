@@ -84,6 +84,15 @@ to its file. Your own edits are written only when you choose **Save**. Effects t
 
 Kōon DSP processes all system sound, so with both running, the same preset is applied twice.
 
+### Picks up where you left off
+
+- Neiro reopens with the last song paused at the same position, its queue, the open panel and your
+  place in the lyrics. Nothing is streamed until you press play or seek.
+- Signed in, Home, your playlists and your liked songs appear at once from a copy saved in the local
+  `redb` database, while newer ones are read in the background. On a first start they fill in part by
+  part as they arrive.
+- On Home and in long song lists, artwork is fetched only for what is on or near the screen.
+
 ### Offline playback
 
 - Downloaded songs are cached on disk, encrypted with XChaCha20-Poly1305 in 64 KiB blocks, and replay
@@ -141,7 +150,7 @@ Kōon DSP processes all system sound, so with both running, the same preset is a
 
 | Path | Contents |
 |---|---|
-| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database, OAuth token (`oauth.json`) and, if connected, the browser session (`browser.json`), both mode `0600` |
+| `$XDG_CONFIG_HOME/neiro` (`~/.config/neiro`) | Settings, database (`neiro.redb`, with the last queue and a copy of your playlists, liked songs and Home, all deleted on sign-out), OAuth token (`oauth.json`) and, if connected, the browser session (`browser.json`), each mode `0600` |
 | `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, account name, player script, downloaded updates |
 | `$XDG_CONFIG_HOME/koondsp/profiles` | Sound presets, shared with Kōon DSP |
 
@@ -262,10 +271,10 @@ cargo build --release --locked
 neiro [--check-update] [FILE|URL]...
 ```
 
-With no arguments Neiro just opens. Local files and direct HTTP(S) media URLs are queued and played
-in order. `--check-update` looks for a new release at once instead of waiting for the daily check.
-A URL must point at the audio itself, not at a YouTube watch page. Supported formats
-include AAC/M4A, MP3, FLAC, Vorbis and WAV; **Opus is not supported**.
+With no arguments Neiro reopens the last session, paused. Local files and direct HTTP(S) media URLs
+replace its queue and are played in order. `--check-update` looks for a new release at once instead
+of waiting for the daily check. A URL must point at the audio itself, not at a YouTube watch page.
+Supported formats include AAC/M4A, MP3, FLAC, Vorbis and WAV; **Opus is not supported**.
 
 Set `RUST_LOG=neiro=debug` for verbose logs.
 
