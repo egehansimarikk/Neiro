@@ -36,7 +36,7 @@ export component LibraryView {
 
                     TextButton {
                         text: @tr("Refresh");
-                        enabled: AppState.library-state != LoadState.loading;
+                        enabled: !AppState.library-busy;
                         clicked => { AppState.reload(Page.library); }
                     }
                 }
@@ -79,7 +79,7 @@ export component LibraryView {
             }
 
             if AuthState.signed-in && root.section != 2: LoadStatus {
-                state: AppState.library-state;
+                state: root.section == 1 ? AppState.liked-state : AppState.library-state;
                 retry => { AppState.reload(Page.library); }
             }
 
@@ -132,7 +132,7 @@ export component LibraryView {
                 changed => { AppState.list-changed("liked"); }
             }
 
-            if root.liked-shown && AppState.liked-total == 0 && AppState.library-state == LoadState.ready: MaterialText {
+            if root.liked-shown && AppState.liked-total == 0 && AppState.liked-state == LoadState.ready: MaterialText {
                 height: 96px;
                 text: @tr("Songs you like will appear here.");
                 style: MaterialTypography.body_large;

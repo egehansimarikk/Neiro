@@ -13,6 +13,30 @@ export component TrackList {
     property <length> pitch: 68px;
     property <length> overscan: 400px;
 
+    // The rows on or near the screen: only their artwork is fetched.
+    property <int> first-row: max(0, floor((root.visible-top - root.overscan) / root.pitch));
+    property <int> last-row: min(root.tracks.length - 1, ceil((root.visible-top + root.visible-height + root.overscan) / root.pitch));
+
+    // What a new list shows is not a change: say it once by itself.
+    property <bool> reported;
+
+    function report() {
+        AppState.rows-shown(root.list, root.first-row, root.last-row);
+    }
+
+    changed first-row => { root.report(); }
+    changed last-row => { root.report(); }
+    changed tracks => { root.report(); }
+
+    Timer {
+        interval: 50ms;
+        running: !root.reported;
+        triggered => {
+            root.reported = true;
+            root.report();
+        }
+    }
+
     height: max(0px, root.tracks.length * root.pitch - 4px);
     min-width: 0px;
 

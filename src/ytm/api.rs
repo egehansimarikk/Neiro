@@ -18,6 +18,7 @@ use super::{
     download,
     innertube::{Auth, InnerTube, Locale, PlaylistWrite},
     json::str_at,
+    lists::{self, Extent, Kept, MAX_PAGES, Recent},
     lyrics,
     model::{
         Account, Card, Continuation, Feed, Item, Lyrics, Page, Privacy, Radio, SearchFilter, Shelf,
@@ -30,7 +31,7 @@ use super::{
     tv,
 };
 use crate::storage::{
-    AppPaths, BlockReader, Cache as DiskCache, CacheKey, CacheKind, PrivateFile, TokenStore,
+    AppPaths, BlockReader, Cache as DiskCache, CacheKey, CacheKind, PrivateFile, Store, TokenStore,
     TrackMeta,
 };
 
@@ -44,8 +45,8 @@ const TV_HOME: &str = "FEwhat_to_watch";
 const TV_MUSIC: &str = "FEtopics_music";
 /// Liked songs the signed-in Explore asks for related music about.
 const EXPLORE_SEEDS: usize = 2;
-/// Continuation requests for one playlist or the liked songs (about 100 songs each).
-const MAX_PAGES: usize = 20;
+/// The liked songs.
+const LIKED: &str = "VLLM";
 /// Set to a directory to save signed-in responses there when debugging the TV parser.
 const DUMP_VAR: &str = "NEIRO_DUMP_TV";
 
@@ -55,16 +56,47 @@ const HOME_TTL: Duration = Duration::from_secs(60 * 60);
 const PAGE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const LYRICS_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// The signed-in user's collection.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Library {
-    pub playlists: Vec<Card>,
-    pub liked: Vec<Song>,
-    /// The playlists could not be loaded: an empty list does not mean there are none.
-    pub playlists_missing: bool,
-    /// The tile ids of the playlists that are the account's own, and so can be changed; the
-    /// others were saved from someone else. `None` when YouTube did not say.
-    pub own_playlists: Option<HashSet<String>>,
+/// The signed-in user's collection, as it comes in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LibraryPart {
+    Playlists {
+        cards: Vec<Card>,
+        /// The tile ids of the playlists that are the account's own, and so can be changed; the
+        /// others were saved from someone else. Only with [`Extent::Whole`], and `None` when
+        /// YouTube did not say.
+        own: Option<HashSet<String>>,
+        extent: Extent,
+    },
+    Liked {
+        songs: Vec<Song>,
+        extent: Extent,
+    },
+}
+
+/// How reading the library ended. Parts may have been shown before a failure.
+#[derive(Debug)]
+pub struct LibraryEnd {
+    pub playlists: Result<(), Error>,
+    pub liked: Result<(), Error>,
+}
+
+/// Where the copies of the account's lists are kept.
+const SAVED_PLAYLISTS: &str = "playlists";
+const SAVED_LIST: &str = "list/";
+
+fn saved_list_key(browse_id: &str) -> String {
+    format!("{SAVED_LIST}{browse_id}")
+}
+
+/// The library's tiles: each playlist once, without "Liked music" and "Liked videos", which have
+/// their own tab.
+fn library_cards(cards: &[Card]) -> Vec<Card> {
+    let mut seen = HashSet::new();
+    cards
+        .iter()
+        .filter(|c| !matches!(c.id.as_str(), "TV:VLLM" | "TV:VLLL") && seen.insert(&c.id))
+        .cloned()
+        .collect()
 }
 
 /// What is kept about the signed-in account between runs, until sign-out.
@@ -86,6 +118,9 @@ pub struct YtMusic {
     streams: Cache,
     account_file: PrivateFile,
     remembered: Mutex<Remembered>,
+    /// The account's lists: what was just read, and the last complete copies.
+    recent: Recent<tv::Tiles>,
+    kept: Arc<Kept>,
     /// Anonymous feeds, pages and lyrics (never the account's), and complete audio streams.
     disk: Option<DiskCache>,
     /// What cached audio is sealed with; without it no audio is cached.
@@ -238,7 +273,12 @@ fn dump(name: &str, response: &Value) {
 }
 
 impl YtMusic {
-    pub fn new(paths: &AppPaths, locale: Locale, disk: Option<DiskCache>) -> Result<Self, Error> {
+    pub fn new(
+        paths: &AppPaths,
+        locale: Locale,
+        disk: Option<DiskCache>,
+        store: Option<Arc<Store>>,
+    ) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
@@ -259,6 +299,8 @@ impl YtMusic {
             streams: Cache::default(),
             account_file: PrivateFile::new(paths.account_file()),
             remembered: Mutex::default(),
+            recent: Recent::default(),
+            kept: Arc::new(Kept::new(store)),
             disk,
             audio_key,
             distrusted: Mutex::default(),
@@ -272,6 +314,8 @@ impl YtMusic {
 
     pub fn set_locale(&self, locale: Locale) {
         self.innertube.set_locale(locale);
+        // Titles and subtitles come in the language they were asked for in.
+        self.forget_recent();
     }
 
     /// A `WEB_REMIX` request. Always anonymous: Google refuses the OAuth token there.
@@ -441,12 +485,12 @@ impl YtMusic {
     }
 
     // ── Signed-in feeds ─────────────────────────────────────────────────────
-    // Nothing here goes through the metadata cache: it is all about the account.
+    // Nothing here goes through the metadata cache: it is all about the account. The lists are
+    // those the library reads at the same time (see `lists::Recent`).
 
     /// The newest liked songs (the first part of the list).
     async fn newest_likes(&self) -> Result<Vec<Song>, Error> {
-        let tiles = self.tv_browse(body("browseId", "VLLM"), "tv-VLLM").await?;
-        Ok(tiles.songs)
+        Ok(self.first_part(LIKED).await?.songs.clone())
     }
 
     /// The radio of a liked song. Asked anonymously, like every `WEB_REMIX` request.
@@ -476,7 +520,8 @@ impl YtMusic {
     /// what is related to the newest like, then the TV client's recommendations.
     async fn personal_home(&self) -> Result<Feed, Error> {
         let collection = async {
-            let (liked, playlists) = join(self.newest_likes(), self.account_playlists()).await;
+            let (liked, playlists) =
+                join(self.newest_likes(), self.account_playlists(|_| ())).await;
             let seeds = personal::seeds(liked.as_deref().unwrap_or_default(), personal::MIXES);
             let stations = join_all(seeds.into_iter().map(|seed| self.station(seed))).await;
             let related = match stations.iter().find_map(|s| s.as_ref().ok()) {
@@ -494,7 +539,7 @@ impl YtMusic {
 
         let mut misses = Misses::default();
         let liked = misses.take("liked songs", liked);
-        let playlists = misses.take("playlists", playlists);
+        let (playlists, _) = misses.take("playlists", playlists);
         let stations: Vec<Station> = stations
             .into_iter()
             .filter_map(|s| misses.take("a radio", s.map(Some)))
@@ -557,19 +602,40 @@ impl YtMusic {
 
     /// An album, artist or playlist page; `TV:` ids are read with the account.
     pub async fn page(&self, id: &str) -> Result<Page, Error> {
-        if let Some(browse_id) = id.strip_prefix("TV:") {
-            let songs = self.account_songs(browse_id).await?;
-            return Ok(Page {
-                songs,
-                ..Page::default()
-            });
-        }
-        let name = format!("page/{id}");
-        self.cached(&name, PAGE_TTL, |_| true, self.fetch_page(id))
-            .await
+        self.page_in_parts(id, |_, _| ()).await
     }
 
-    async fn fetch_page(&self, id: &str) -> Result<Page, Error> {
+    /// The same, showing what there is of it while it is being read.
+    pub async fn page_in_parts(
+        &self,
+        id: &str,
+        mut show: impl FnMut(Page, Extent),
+    ) -> Result<Page, Error> {
+        if let Some(browse_id) = id.strip_prefix("TV:") {
+            let page = |songs| Page {
+                songs,
+                ..Page::default()
+            };
+            let songs = self
+                .account_songs(browse_id, |songs, extent| show(page(songs), extent))
+                .await?;
+            return Ok(page(songs));
+        }
+        let name = format!("page/{id}");
+        let whole = |page: &Page| page.continuation.is_none();
+        let fetch = self.fetch_page(id, |page| show(page, Extent::Part));
+        let page = self.cached(&name, PAGE_TTL, whole, fetch).await?;
+        let extent = if whole(&page) {
+            Extent::Whole
+        } else {
+            Extent::Part
+        };
+        show(page.clone(), extent);
+        Ok(page)
+    }
+
+    /// Keeps the continuation if a later part of the list failed.
+    async fn fetch_page(&self, id: &str, mut show: impl FnMut(Page)) -> Result<Page, Error> {
         let response = self.web("browse", body("browseId", id)).await?;
         let mut page = parse::page(&response, id);
         if page.title.is_empty() && page.songs.is_empty() && page.shelves.is_empty() {
@@ -579,6 +645,7 @@ impl YtMusic {
             let Some(next) = page.continuation.take() else {
                 break;
             };
+            show(page.clone());
             match self.web_more("browse", &next).await {
                 Ok(response) => {
                     let (songs, next) = parse::more_songs(&response);
@@ -588,9 +655,15 @@ impl YtMusic {
                     page.songs.extend(songs);
                     page.continuation = next;
                 }
-                Err(err) => tracing::debug!(%err, "could not load the whole playlist"),
+                Err(err) => {
+                    tracing::debug!(%err, "could not load the whole playlist");
+                    page.continuation = Some(next);
+                    return Ok(page);
+                }
             }
         }
+        // As much of a very long list as Neiro reads.
+        page.continuation = None;
         Ok(page)
     }
 
@@ -690,19 +763,54 @@ impl YtMusic {
 
     // ── Account (TV client) ─────────────────────────────────────────────────
 
-    async fn tv_browse(&self, request: Map<String, Value>, name: &str) -> Result<tv::Tiles, Error> {
-        let response = self
-            .innertube
-            .call(&TV, "browse", request, Auth::Account)
-            .await?;
-        dump(name, &response);
-        Ok(tv::tiles(&response))
+    /// One part of an account's list: `key` is `browseId` or `continuation`. Asked for only once
+    /// if several want it at about the same time.
+    async fn tv_browse(&self, key: &str, value: &str, name: &str) -> Result<Arc<tv::Tiles>, Error> {
+        let ask = async {
+            let response = self
+                .innertube
+                .call(&TV, "browse", body(key, value), Auth::Account)
+                .await?;
+            dump(name, &response);
+            Ok(tv::tiles(&response))
+        };
+        self.recent.get_or_ask(value, ask).await
+    }
+
+    async fn first_part(&self, browse_id: &str) -> Result<Arc<tv::Tiles>, Error> {
+        self.tv_browse("browseId", browse_id, &format!("tv-{browse_id}"))
+            .await
+    }
+
+    /// The part of the list `browse_id` behind a continuation token.
+    async fn later_part(
+        &self,
+        browse_id: &str,
+        token: String,
+        page: usize,
+    ) -> Result<Arc<tv::Tiles>, Error> {
+        let name = format!("tv-{browse_id}-{page}");
+        self.tv_browse("continuation", &token, &name).await
+    }
+
+    /// Read the account's lists anew the next time (a refresh by hand).
+    pub fn forget_recent(&self) {
+        self.recent.forget();
+    }
+
+    /// The account is gone: delete the copies of its lists.
+    pub async fn forget_library(&self) {
+        self.forget_recent();
+        let kept = Arc::clone(&self.kept);
+        if let Err(err) = tokio::task::spawn_blocking(move || kept.forget()).await {
+            tracing::warn!(%err, "could not delete the saved lists");
+        }
     }
 
     /// The video ids in one of the account's playlists, by its tile's id.
     pub async fn playlist_videos(&self, card_id: &str) -> Result<HashSet<String>, Error> {
         let browse_id = card_id.strip_prefix("TV:").unwrap_or(card_id);
-        let songs = self.account_songs(browse_id).await?;
+        let songs = self.account_songs(browse_id, |_, _| ()).await?;
         Ok(songs.into_iter().map(|s| s.video_id).collect())
     }
 
@@ -791,6 +899,7 @@ impl YtMusic {
     ) -> Result<String, Error> {
         let request = playlist_creation(title, description, privacy);
         let response = self.playlist_write(PlaylistWrite::Create, request).await?;
+        self.recent.forget();
         dump("playlist-create", &response);
         created_playlist(&response).ok_or(Error::Parse("no id for the new playlist"))
     }
@@ -804,92 +913,69 @@ impl YtMusic {
     ) -> Result<(), Error> {
         let request = playlist_edit(playlist_id, video_id, add);
         let response = self.playlist_write(PlaylistWrite::Edit, request).await?;
+        self.recent.forget();
         if str_at(&response, "/status") != Some("STATUS_SUCCEEDED") {
             return Err(Error::EditRefused);
         }
         Ok(())
     }
 
-    /// Every song of a playlist read with the account.
-    async fn account_songs(&self, browse_id: &str) -> Result<Vec<Song>, Error> {
-        let name = format!("tv-{browse_id}");
-        let mut tiles = self.tv_browse(body("browseId", browse_id), &name).await?;
-        let mut songs = std::mem::take(&mut tiles.songs);
-        for page in 1..MAX_PAGES {
-            let Some(Continuation::Token(token) | Continuation::Legacy(token)) =
-                tiles.continuation.take()
-            else {
-                break;
-            };
-            let name = format!("{name}-{page}");
-            match self.tv_browse(body("continuation", &token), &name).await {
-                Ok(more) if !more.songs.is_empty() => {
-                    songs.extend(more.songs.iter().cloned());
-                    tiles = more;
-                }
-                Ok(_) => break,
-                Err(err) => {
-                    tracing::debug!(%err, "could not load the whole playlist");
-                    break;
-                }
-            }
+    /// Every song of a playlist read with the account. `show` gets the saved copy first, then
+    /// what has been read so far, then the whole list, which is saved.
+    async fn account_songs(
+        &self,
+        browse_id: &str,
+        mut show: impl FnMut(Vec<Song>, Extent),
+    ) -> Result<Vec<Song>, Error> {
+        let epoch = self.kept.epoch();
+        let key = saved_list_key(browse_id);
+        if let Some(saved) = self.kept.load(key.clone()).await {
+            show(saved, Extent::Saved);
+        }
+        let (songs, whole) = lists::read_on(
+            self.first_part(browse_id).await?,
+            |tiles| &tiles.songs,
+            |token, page| self.later_part(browse_id, token, page),
+            |songs| show(songs.to_vec(), Extent::Part),
+        )
+        .await;
+        if whole {
+            self.kept.save(epoch, key, songs.clone());
+            show(songs.clone(), Extent::Whole);
+        } else {
+            show(songs.clone(), Extent::Part);
         }
         Ok(songs)
     }
 
-    /// The playlists of a first response and of the parts that follow it.
-    async fn all_playlists(&self, mut tiles: tv::Tiles, name: &str) -> Vec<Card> {
-        let mut playlists = std::mem::take(&mut tiles.playlists);
-        for page in 1..MAX_PAGES {
-            let Some(Continuation::Token(token) | Continuation::Legacy(token)) =
-                tiles.continuation.take()
-            else {
-                break;
-            };
-            let name = format!("{name}-{page}");
-            match self.tv_browse(body("continuation", &token), &name).await {
-                Ok(mut more) if !more.playlists.is_empty() => {
-                    playlists.append(&mut more.playlists);
-                    tiles = more;
-                }
-                Ok(_) => break,
-                Err(err) => {
-                    tracing::debug!(%err, "could not load every playlist");
-                    break;
-                }
-            }
-        }
-        playlists
-    }
-
-    async fn account_playlists(&self) -> Result<Vec<Card>, Error> {
+    /// The library's playlists, and whether those are all. `show` gets those read so far.
+    async fn account_playlists(
+        &self,
+        mut show: impl FnMut(Vec<Card>),
+    ) -> Result<(Vec<Card>, bool), Error> {
         let mut last_error = None;
         // The dedicated playlists feed first, the general library page if that is empty.
         for browse_id in ["FEplaylist_aggregation", "FElibrary"] {
-            let name = format!("tv-{browse_id}");
-            match self.tv_browse(body("browseId", browse_id), &name).await {
+            match self.first_part(browse_id).await {
                 Ok(tiles) if !tiles.playlists.is_empty() => {
-                    let mut playlists = self.all_playlists(tiles, &name).await;
-                    let mut seen = HashSet::new();
-                    // "Liked music" and "Liked videos" have their own tab.
-                    playlists.retain(|c| {
-                        !matches!(c.id.as_str(), "TV:VLLM" | "TV:VLLL") && seen.insert(c.id.clone())
-                    });
-                    return Ok(playlists);
+                    let (cards, whole) = lists::read_on(
+                        tiles,
+                        |tiles| &tiles.playlists,
+                        |token, page| self.later_part(browse_id, token, page),
+                        |cards| show(library_cards(cards)),
+                    )
+                    .await;
+                    return Ok((library_cards(&cards), whole));
                 }
                 Ok(_) => tracing::warn!(browse_id, "no playlists found in the response"),
                 Err(err) => last_error = Some(err),
             }
         }
-        last_error.map_or_else(|| Ok(Vec::new()), Err)
+        last_error.map_or_else(|| Ok((Vec::new(), true)), Err)
     }
 
-    /// Any video, to ask about: the newest like, else one of the first playlist that may be
-    /// the account's.
-    async fn a_video(&self, liked: &[Song], playlists: &[Card]) -> Option<String> {
-        if let Some(song) = liked.first() {
-            return Some(song.video_id.clone());
-        }
+    /// Any video of the first playlist that may be the account's, to ask about.
+    async fn a_video(&self, playlists: &[Card]) -> Option<String> {
         let card = playlists
             .iter()
             .find(|c| editable_playlist(&c.id).is_some())?;
@@ -900,35 +986,65 @@ impl YtMusic {
             .next()
     }
 
-    pub async fn library(&self) -> Result<Library, Error> {
-        let (playlists, liked) = (
-            self.account_playlists().await,
-            self.account_songs("VLLM").await,
-        );
-        match (playlists, liked) {
-            (Err(err), Err(_)) => Err(err),
-            (playlists, liked) => {
-                let playlists_missing = playlists.is_err();
-                let playlists = playlists.unwrap_or_else(|err| {
-                    tracing::warn!(%err, "could not load playlists");
-                    Vec::new()
-                });
-                let liked = liked.unwrap_or_else(|err| {
-                    tracing::warn!(%err, "could not load liked songs");
-                    Vec::new()
-                });
-                let own_playlists = match self.a_video(&liked, &playlists).await {
-                    Some(video_id) => self.own_playlists(&video_id).await,
-                    None => None,
-                };
-                Ok(Library {
-                    playlists,
-                    liked,
-                    playlists_missing,
-                    own_playlists,
-                })
+    /// Read the library: playlists and liked songs at the same time, each shown as it comes in,
+    /// the saved copies first.
+    pub async fn library(&self, show: impl Fn(LibraryPart)) -> LibraryEnd {
+        let (found, a_liked_song) = tokio::sync::oneshot::channel();
+        let liked = async {
+            // Dropped at the latest when the list has been read: then there is no liked song.
+            let mut found = Some(found);
+            let show = |songs: Vec<Song>, extent| {
+                if let Some(song) = songs.first()
+                    && let Some(found) = found.take()
+                {
+                    // Nobody waits any more if the playlists failed.
+                    let _ = found.send(song.video_id.clone());
+                }
+                show(LibraryPart::Liked { songs, extent });
+            };
+            self.account_songs(LIKED, show).await.map(|_| ())
+        };
+        let playlists = async {
+            let epoch = self.kept.epoch();
+            let part = |cards, own, extent| show(LibraryPart::Playlists { cards, own, extent });
+            let saved: Option<Vec<Card>> = self.kept.load(SAVED_PLAYLISTS.to_owned()).await;
+            if let Some(saved) = &saved {
+                part(saved.clone(), None, Extent::Saved);
             }
-        }
+            let (mut cards, whole) = self
+                .account_playlists(|cards| part(cards, None, Extent::Part))
+                .await?;
+            if !whole && let Some(saved) = &saved {
+                cards = lists::splice(&cards, saved, |c| c.id.as_str());
+            }
+            // Which are the account's own takes another request; the tiles need not wait for it.
+            part(cards.clone(), None, Extent::Part);
+            if whole {
+                self.kept
+                    .save(epoch, SAVED_PLAYLISTS.to_owned(), cards.clone());
+                let listed: HashSet<String> = cards
+                    .iter()
+                    .filter_map(|c| c.id.strip_prefix("TV:"))
+                    .chain([LIKED])
+                    .map(saved_list_key)
+                    .collect();
+                self.kept.retain(epoch, move |key| {
+                    !key.starts_with(SAVED_LIST) || listed.contains(key)
+                });
+            }
+            let video_id = match a_liked_song.await {
+                Ok(video_id) => Some(video_id),
+                Err(_) => self.a_video(&cards).await,
+            };
+            let own = match video_id {
+                Some(video_id) => self.own_playlists(&video_id).await,
+                None => None,
+            };
+            part(cards, own, Extent::Whole);
+            Ok(())
+        };
+        let (liked, playlists) = join(liked, playlists).await;
+        LibraryEnd { playlists, liked }
     }
 
     pub async fn set_liked(&self, video_id: &str, liked: bool) -> Result<(), Error> {
@@ -942,6 +1058,7 @@ impl YtMusic {
         self.innertube
             .call(&TV, endpoint, request, Auth::Account)
             .await?;
+        self.recent.forget();
         Ok(())
     }
 
@@ -989,6 +1106,7 @@ impl YtMusic {
             if !signed_in {
                 this.forget_account();
                 this.forget_browser();
+                this.kept.forget();
             } else {
                 let saved = this.account_file.load().ok().flatten();
                 *this.remembered() = saved.unwrap_or_default();
@@ -1025,10 +1143,12 @@ impl YtMusic {
     pub async fn sign_out(self: &Arc<Self>) -> Result<(), Error> {
         let result = self.session.sign_out().await;
         self.streams.clear();
+        self.forget_recent();
         let this = Arc::clone(self);
         let forget = move || {
             this.forget_account();
             this.forget_browser();
+            this.kept.forget();
             // What was kept says what the account listens to.
             if let Some(disk) = &this.disk
                 && let Err(err) = disk.forget_tracks()
@@ -1223,6 +1343,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
+mod library_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1242,6 +1365,20 @@ mod tests {
                 "removedVideoId": "vid00000001",
             }])
         );
+    }
+
+    #[test]
+    fn the_library_lists_each_playlist_once_and_no_automatic_likes() {
+        let card = |id: &str| Card {
+            id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            thumbnail: None,
+            kind: super::super::model::CardKind::Playlist,
+        };
+        let cards = ["TV:VLLM", "TV:VLPLa", "TV:VLLL", "TV:VLPLb", "TV:VLPLa"].map(card);
+        let ids: Vec<String> = library_cards(&cards).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["TV:VLPLa", "TV:VLPLb"]);
     }
 
     #[test]
@@ -1366,7 +1503,7 @@ mod tests {
             cache_dir: dir.clone(),
             shared_presets_dir: dir.join("presets"),
         };
-        let yt = Arc::new(YtMusic::new(&paths, Locale::default(), None).unwrap());
+        let yt = Arc::new(YtMusic::new(&paths, Locale::default(), None, None).unwrap());
         let url = yt.stream_url(&video_id).await.unwrap();
         let size: u64 = reqwest::Url::parse(&url)
             .unwrap()

@@ -21,6 +21,7 @@ mod clients;
 mod download;
 mod innertube;
 mod json;
+pub mod lists;
 mod lyrics;
 pub mod model;
 mod parse;
@@ -29,7 +30,7 @@ pub mod solver;
 pub mod stream;
 mod tv;
 
-pub use api::{Library, YtMusic};
+pub use api::{LibraryPart, YtMusic};
 pub use auth::BrowserLink;
 pub use innertube::Locale;
 

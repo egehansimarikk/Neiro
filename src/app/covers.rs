@@ -121,6 +121,13 @@ impl Covers {
         })
     }
 
+    /// The picture at `url` if it is in memory; blank otherwise, and nothing is downloaded.
+    pub fn in_memory(&self, url: &str) -> Image {
+        self.cache
+            .get(url)
+            .map_or_else(Image::default, |(_, image, _)| image.clone())
+    }
+
     /// The picture at `url` if we have it; otherwise a blank one, and a download is started.
     pub fn image(&mut self, url: &str) -> Image {
         if let Some((_, image, _)) = self.cache.get(url) {

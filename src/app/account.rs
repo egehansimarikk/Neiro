@@ -104,7 +104,10 @@ impl Controller {
                     generation,
                     code: Box::new(code.clone()),
                 });
-                yt.session().wait_for_approval(&code).await
+                yt.session().wait_for_approval(&code).await?;
+                // This may be another account than the last one.
+                yt.forget_library().await;
+                Ok::<_, ytm::Error>(())
             }
             .await;
             let _ = tx.send(Msg::SignInDone {
@@ -158,6 +161,7 @@ impl Controller {
                 // sign-in revoked on the way does not pass through `on_signed_out`).
                 self.disconnect_browser();
                 self.prepare_streams();
+                self.drop_library_answers();
                 self.load_library();
                 self.load_account();
                 // The public feeds must not stay on screen, even if the account's fail to load.
@@ -237,6 +241,8 @@ impl Controller {
     pub(super) fn on_signed_out(&mut self) {
         // Also for a sign-in that was revoked.
         self.forget_playback();
+        let yt = Arc::clone(&self.yt);
+        self.runtime.spawn(async move { yt.forget_library().await });
         self.offline.ready = true;
         self.request_offline();
         self.set_auth(|auth| auth.set_signed_in(self.yt.session().is_signed_in()));

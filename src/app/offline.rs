@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     Controller, Msg,
-    content::collection,
+    content::{LIKED_PAGE, collection},
     prefetch::{self, Fetcher, Job, Plan},
 };
 
@@ -282,7 +282,10 @@ impl Controller {
         let app = window.global::<AppState>();
         if relisted {
             let shown = self.offline.songs.clone();
-            app.set_offline_songs(self.tracks_model(&shown));
+            if let Some(songs) = self.long_tracks_model("offline", &app.get_offline_songs(), &shown)
+            {
+                app.set_offline_songs(songs);
+            }
         }
         app.set_kept_mb(kept_bytes.div_ceil(MIB).try_into().unwrap_or(i32::MAX));
         self.apply_status();
@@ -320,14 +323,14 @@ impl Controller {
             self.change_kept(move |cache| cache.unpin_list(&id));
             return;
         }
+        // A list still being read is asked for as a whole.
         let known = if id == "liked" {
-            let songs = &self.content.liked.songs;
-            Some(
+            self.content.all_liked().map(|songs| {
                 songs
                     .iter()
                     .filter_map(|&i| self.tracks.song(i).cloned())
-                    .collect(),
-            )
+                    .collect()
+            })
         } else {
             self.content.page_songs(&id)
         };
@@ -336,7 +339,8 @@ impl Controller {
             None => {
                 let (yt, epoch) = (Arc::clone(&self.yt), self.offline.epoch);
                 self.spawn(async move {
-                    let result = collection(&yt, &id).await;
+                    let page = if id == "liked" { LIKED_PAGE } else { &id };
+                    let result = collection(&yt, page).await;
                     Msg::ListToKeep {
                         epoch,
                         result: result.map(|r| r.songs).map_err(|e| e.to_string()),

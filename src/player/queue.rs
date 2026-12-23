@@ -149,6 +149,33 @@ impl<T> PlayQueue<T> {
         }
     }
 
+    /// More of what the queue was made of has arrived: it goes before what was appended. With
+    /// shuffle on, everything still to come of it is shuffled anew.
+    pub fn grow(&mut self, items: Vec<T>) {
+        self.revision += 1;
+        let (from, added) = (self.base, items.len());
+        self.items.splice(from..from, items);
+        self.base += added;
+        for i in &mut self.order {
+            if *i >= from {
+                *i += added;
+            }
+        }
+        let upcoming = self.cursor.map_or(0, |cursor| cursor + 1);
+        let place = (upcoming..self.order.len())
+            .find(|&p| self.is_appended(p))
+            .unwrap_or(self.order.len());
+        self.order.splice(place..place, from..from + added);
+        if self.shuffle {
+            let mut rest = self.order[upcoming..place + added].to_vec();
+            self.shuffle_indices(&mut rest);
+            self.order[upcoming..place + added].copy_from_slice(&rest);
+        }
+        if self.cursor.is_none() && !self.order.is_empty() {
+            self.cursor = Some(0);
+        }
+    }
+
     /// Whether the item at a play-order position was appended.
     pub fn is_appended(&self, position: usize) -> bool {
         self.order.get(position).is_some_and(|&i| i >= self.base)
@@ -404,6 +431,36 @@ mod tests {
         assert_eq!(q.advance(false), None);
         assert_eq!(q.previous(), None);
         assert_eq!(q.jump_to(0), None);
+    }
+
+    #[test]
+    fn a_growing_queue_keeps_its_place_and_the_radio_behind() {
+        let mut q = queue(3);
+        q.jump_to(1);
+        q.append(vec![100, 101]);
+        q.grow(vec![3, 4]);
+        let order: Vec<usize> = q.in_play_order().copied().collect();
+        assert_eq!(order, [0, 1, 2, 3, 4, 100, 101]);
+        assert_eq!((q.current(), q.appended_from()), (Some(&1), Some(5)));
+
+        let mut q = queue(10);
+        q.set_shuffle(true);
+        q.jump_to(4);
+        let played: Vec<usize> = q.in_play_order().take(5).copied().collect();
+        q.append(vec![100]);
+        q.grow((10..40).collect());
+        let mut order: Vec<usize> = q.in_play_order().copied().collect();
+        assert_eq!(order[..5], played);
+        assert_eq!(order.last(), Some(&100));
+        assert_ne!(
+            order[order.len() - 31..order.len() - 1],
+            (10..40).collect::<Vec<_>>()
+        );
+        order.sort_unstable();
+        assert_eq!(order[..40], (0..40).collect::<Vec<_>>());
+        // Back in order, the new ones follow the old ones.
+        q.set_shuffle(false);
+        assert!(q.in_play_order().take(40).copied().eq(0..40));
     }
 
     #[test]

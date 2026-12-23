@@ -1,5 +1,6 @@
 //! Which of the account's playlists hold which songs (the status badges), the dialog that changes
 //! that, and making new playlists. Nothing here is written to disk: it is all about the account.
+//! (The lists themselves are saved by `ytm::lists` until sign-out.)
 
 use std::{
     collections::{HashMap, HashSet},

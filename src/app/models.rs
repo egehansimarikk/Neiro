@@ -6,11 +6,11 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use slint::{Image, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     audio::Source,
-    ui::{self, CardData, CardKind, ShelfData, ShelfKind, TrackData},
+    ui::{self, AppState, CardData, CardKind, ShelfData, ShelfKind, TrackData},
     ytm::model::{self, Card, Item, Shelf, Song},
 };
 
@@ -27,6 +27,110 @@ pub(super) fn shelf_kind(kind: model::ShelfKind) -> ShelfKind {
         model::ShelfKind::Liked => ShelfKind::Liked,
         model::ShelfKind::Playlists => ShelfKind::Playlists,
     }
+}
+
+/// Rows of a long list whose artwork is fetched without waiting to hear what is on screen.
+const FIRST_ROWS: usize = 24;
+/// A list that differs in more rows than this is shown anew.
+const MAX_ROW_CHANGES: usize = 64;
+
+/// A row of a list on screen.
+trait Row: Clone + PartialEq {
+    /// Whether it stands for the same thing, whatever else changed about it.
+    fn is(&self, other: &Self) -> bool;
+}
+
+/// A row with artwork.
+trait Pictured: Row {
+    fn id(&self) -> &str;
+    fn cover(&mut self) -> &mut Image;
+    fn picture(&self) -> &Image;
+}
+
+macro_rules! pictured {
+    ($($row:ty),*) => {$(
+        impl Row for $row {
+            fn is(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        impl Pictured for $row {
+            fn id(&self) -> &str {
+                &self.id
+            }
+
+            fn cover(&mut self) -> &mut Image {
+                &mut self.cover
+            }
+
+            fn picture(&self) -> &Image {
+                &self.cover
+            }
+        }
+    )*};
+}
+pictured!(TrackData);
+
+/// Give the rows without artwork that of the same track or tile in `old`.
+fn keep_artwork<T: Pictured>(old: &[T], new: &mut [T]) {
+    let covers: HashMap<&str, &Image> = old
+        .iter()
+        .filter(|row| row.picture().size().width > 0)
+        .map(|row| (row.id(), row.picture()))
+        .collect();
+    for row in new.iter_mut().filter(|row| row.picture().size().width == 0) {
+        if let Some(&cover) = covers.get(row.id()) {
+            *row.cover() = cover.clone();
+        }
+    }
+}
+
+/// Make `model`, which shows `old`, show `new`, touching only the rows that differ (told apart by
+/// [`Row::is`]), so that the list keeps its place on screen. Gives `new` back if too much differs.
+fn update_in_place<T: Row + 'static>(
+    model: &VecModel<T>,
+    old: &[T],
+    mut new: Vec<T>,
+) -> Result<(), Vec<T>> {
+    let pairs = |(a, b): &(&T, &T)| a.is(b);
+    let start = old.iter().zip(&new).take_while(pairs).count();
+    let most = old.len().min(new.len()) - start;
+    let end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(most)
+        .take_while(pairs)
+        .count();
+    let (gone, added) = (old.len() - start - end, new.len() - start - end);
+    let appends = gone == 0 && end == 0;
+    // An empty model may not be one that artwork is delivered to.
+    if old.is_empty() || (!appends && gone + added > MAX_ROW_CHANGES) {
+        return Err(new);
+    }
+    let new_end = new.split_off(start + added);
+    let new_middle = new.split_off(start);
+    let same = |first: usize, rows: Vec<T>| {
+        for (row, data) in (first..).zip(rows) {
+            if old.get(row) != Some(&data) {
+                model.set_row_data(row, data);
+            }
+        }
+    };
+    same(old.len() - end, new_end);
+    same(0, new);
+    for _ in 0..gone {
+        model.remove(start);
+    }
+    if appends {
+        model.extend(new_middle);
+    } else {
+        for (row, data) in (start..).zip(new_middle) {
+            model.insert(row, data);
+        }
+    }
+    Ok(())
 }
 
 /// A file or URL opened from the command line.
@@ -134,6 +238,8 @@ pub(super) struct Bound {
     cards: Vec<Weak<VecModel<CardData>>>,
     /// Card id → what the card said, for artwork updates and page headers.
     pub card_info: HashMap<String, Card>,
+    /// The rows of the long lists last said to be on or near the screen.
+    on_screen: HashMap<String, (i32, i32)>,
 }
 
 impl Bound {
@@ -216,6 +322,74 @@ impl Controller {
             })
             .collect();
         self.bound.tracks(rows)
+    }
+
+    /// The model for a list that may be thousands of tracks long, or `None` when the one on
+    /// screen has been brought up to date. Artwork is only fetched for the first rows; for the
+    /// others when they are scrolled to ([`Self::rows_shown`]).
+    pub(super) fn long_tracks_model(
+        &mut self,
+        list: &str,
+        on_screen: &ModelRc<TrackData>,
+        indices: &[usize],
+    ) -> Option<ModelRc<TrackData>> {
+        let mut rows: Vec<TrackData> = indices
+            .iter()
+            .enumerate()
+            .map(|(row, &index)| {
+                let url = self.tracks.song(index).and_then(|s| s.thumbnail.as_deref());
+                let art = url.map_or_else(Image::default, |url| {
+                    let url = model::sized_thumbnail(url, ROW);
+                    if row < FIRST_ROWS {
+                        self.covers.image(&url)
+                    } else {
+                        self.covers.in_memory(&url)
+                    }
+                });
+                self.track_row(index, art)
+            })
+            .collect();
+        let old: Vec<TrackData> = on_screen.iter().collect();
+        keep_artwork(&old, &mut rows);
+        if let Some(model) = on_screen.as_any().downcast_ref::<VecModel<TrackData>>() {
+            match update_in_place(model, &old, rows) {
+                Ok(()) => {
+                    // Other tracks may be in the rows on screen now.
+                    if let Some(&(first, last)) = self.bound.on_screen.get(list) {
+                        self.rows_shown(list, first, last);
+                    }
+                    return None;
+                }
+                Err(unused) => rows = unused,
+            }
+        }
+        Some(self.bound.tracks(rows))
+    }
+
+    /// The rows `first..=last` of a long list are on screen or close to it: fetch the artwork
+    /// they lack.
+    pub(super) fn rows_shown(&mut self, list: &str, first: i32, last: i32) {
+        self.bound.on_screen.insert(list.to_owned(), (first, last));
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        let model = match list {
+            "liked" => app.get_liked_songs(),
+            "detail" => app.get_detail_songs(),
+            "offline" => app.get_offline_songs(),
+            _ => return,
+        };
+        let row = |i: i32| usize::try_from(i).unwrap_or(0);
+        for row in row(first)..model.row_count().min(row(last.saturating_add(1))) {
+            let Some(mut data) = model.row_data(row).filter(|d| d.cover.size().width == 0) else {
+                continue;
+            };
+            let url = self.tracks.thumbnail_of(&data.id).map(str::to_owned);
+            data.cover = self.art(url.as_deref(), ROW);
+            // Else it is put there when it arrives.
+            if data.cover.size().width > 0 {
+                model.set_row_data(row, data);
+            }
+        }
     }
 
     pub(super) fn card_row(&mut self, card: &Card, size: u32) -> CardData {
@@ -353,5 +527,56 @@ mod tests {
             duration: None,
         });
         assert_eq!(tracks.index_of(&format!("ext:{file}")), Some(file));
+    }
+
+    fn rows(ids: &[&str]) -> Vec<TrackData> {
+        ids.iter()
+            .map(|id| TrackData {
+                id: (*id).into(),
+                ..TrackData::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_list_is_updated_without_replacing_its_rows() {
+        let art = Image::from_rgba8(slint::SharedPixelBuffer::new(4, 4));
+        let mut before = rows(&["a", "b", "c", "d"]);
+        for row in &mut before {
+            row.cover = art.clone();
+        }
+        for ids in [
+            &["a", "b", "c", "d"][..],
+            &["new", "a", "b", "c", "d"],
+            &["a", "d"],
+            &["a", "x", "y", "d"],
+            &["a", "b", "c", "d", "e", "f"],
+            &["b", "c"],
+            &[],
+        ] {
+            let model = VecModel::from(before.clone());
+            let mut new = rows(ids);
+            keep_artwork(&before, &mut new);
+            assert!(update_in_place(&model, &before, new).is_ok());
+            let shown: Vec<TrackData> = model.iter().collect();
+            assert!(shown.iter().map(|r| r.id.as_str()).eq(ids.iter().copied()));
+            for row in shown {
+                let had = before.iter().any(|b| b.id == row.id);
+                assert_eq!(row.cover.size().width > 0, had, "{} in {ids:?}", row.id);
+            }
+        }
+    }
+
+    #[test]
+    fn another_list_is_shown_anew_but_a_longer_one_is_not() {
+        let ids: Vec<String> = (0..500).map(|i| i.to_string()).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let model = VecModel::from(rows(&ids[..100]));
+        assert!(update_in_place(&model, &rows(&ids[..100]), rows(&ids[..400])).is_ok());
+        assert_eq!(model.row_count(), 400);
+        let refused = update_in_place(&model, &rows(&ids[..400]), rows(&ids[200..]));
+        assert_eq!(refused.unwrap_err().len(), 300);
+        assert_eq!(model.row_count(), 400);
+        assert!(update_in_place(&VecModel::default(), &[], rows(&ids[..1])).is_err());
     }
 }

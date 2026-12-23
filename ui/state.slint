@@ -192,7 +192,9 @@ export global AppState {
     in property <[ShelfData]> explore-shelves;
 
     // Library (needs sign-in)
-    in property <LoadState> library-state;
+    in property <LoadState> library-state; // the playlists
+    in property <LoadState> liked-state;
+    in property <bool> library-busy; // being read; what is there already is shown meanwhile
     in property <[CardData]> library-playlists;
     in property <[TrackData]> liked-songs;
 
@@ -229,6 +231,7 @@ export global AppState {
     callback play-track(id: string); // the song, then its radio
     callback play-list(list: string, index: int); // "detail", "liked" or "offline", from this row on
     callback list-changed(list: string); // its filter or sort
+    callback rows-shown(list: string, first: int, last: int); // on or near the screen
     callback play-card(id: string, shuffle: bool);
     callback open-page(id: string);
     callback back();

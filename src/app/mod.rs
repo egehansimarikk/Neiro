@@ -54,8 +54,9 @@ use crate::{
         theme::ThemeEngine,
     },
     ytm::{
-        self, Library, Locale, YtMusic,
+        self, LibraryPart, Locale, YtMusic,
         auth::DeviceCode,
+        lists::Extent,
         model::{Account, Feed, Item, Lyrics, Radio, Song},
     },
 };
@@ -104,9 +105,17 @@ enum Msg {
         generation: u64,
         result: Result<Vec<Item>, String>,
     },
+    /// (A part of) a page.
     Detail {
+        generation: u64,
         id: String,
-        result: Result<ytm::model::Page, String>,
+        page: ytm::model::Page,
+        extent: Extent,
+    },
+    DetailDone {
+        generation: u64,
+        id: String,
+        result: Result<(), String>,
     },
     /// Songs of a tile that should start playing.
     Collection {
@@ -128,7 +137,16 @@ enum Msg {
         url: String,
         art: Option<Artwork>,
     },
-    Library(Result<Library, String>),
+    /// (A part of) the playlists or the liked songs.
+    Library {
+        generation: u64,
+        part: LibraryPart,
+    },
+    LibraryDone {
+        generation: u64,
+        playlists: Result<(), String>,
+        liked: Result<(), String>,
+    },
     /// What one of the account's playlists holds; `None` if it could not be read.
     PlaylistVideos {
         generation: u64,
@@ -214,6 +232,8 @@ struct Controller {
     yt: Arc<YtMusic>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    /// Artwork comes separately: hundreds of pictures must not hold up an answer.
+    art_rx: Receiver<Msg>,
     tracks: Tracks,
     bound: Bound,
     covers: Covers,
@@ -291,7 +311,7 @@ pub fn run(
     let start_hidden = saved.tray && saved.start_minimized && check != Trigger::CommandLine;
 
     let engine = Engine::start(runtime.handle().clone()).context("could not start audio")?;
-    let yt = YtMusic::new(paths, locale_for(language), cache.clone())
+    let yt = YtMusic::new(paths, locale_for(language), cache.clone(), store.clone())
         .context("could not set up YouTube Music")?;
 
     let window = AppWindow::new().context("failed to create the main window")?;
@@ -399,7 +419,8 @@ impl Controller {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| d.as_nanos() as u64);
-        let covers = Covers::new(runtime.clone(), tx.clone(), cache.clone())
+        let (art_tx, art_rx) = channel::unbounded();
+        let covers = Covers::new(runtime.clone(), art_tx, cache.clone())
             .context("could not set up artwork downloads")?;
         let media = tx.clone();
         let mpris = Mpris::start(&runtime, move |command| {
@@ -419,6 +440,7 @@ impl Controller {
             yt,
             tx,
             rx,
+            art_rx,
             tracks: Tracks::default(),
             bound: Bound::default(),
             covers,
@@ -504,9 +526,15 @@ impl Controller {
     }
 
     fn tick(&mut self) {
-        // Bounded, so a burst of artwork cannot stall the frame.
+        // Bounded, so a burst cannot stall the frame.
         for _ in 0..64 {
             let Ok(msg) = self.rx.try_recv() else { break };
+            self.handle(msg);
+        }
+        for _ in 0..64 {
+            let Ok(msg) = self.art_rx.try_recv() else {
+                break;
+            };
             self.handle(msg);
         }
         self.tick_engine();
@@ -534,7 +562,17 @@ impl Controller {
                 result,
             } => self.on_feed(kind, generation, result),
             Msg::Search { generation, result } => self.on_search(generation, result),
-            Msg::Detail { id, result } => self.on_detail(&id, result),
+            Msg::Detail {
+                generation,
+                id,
+                page,
+                extent,
+            } => self.on_detail(generation, &id, page, extent),
+            Msg::DetailDone {
+                generation,
+                id,
+                result,
+            } => self.on_detail_done(generation, &id, result),
             Msg::Collection {
                 generation,
                 shuffle,
@@ -544,7 +582,12 @@ impl Controller {
             Msg::Radio { request, result } => self.on_radio(request, result),
             Msg::Lyrics { video_id, lyrics } => self.on_lyrics(&video_id, lyrics),
             Msg::Cover { url, art } => self.on_cover(&url, art),
-            Msg::Library(result) => self.on_library(result),
+            Msg::Library { generation, part } => self.on_library(generation, part),
+            Msg::LibraryDone {
+                generation,
+                playlists,
+                liked,
+            } => self.on_library_done(generation, playlists, liked),
             Msg::PlaylistVideos {
                 generation,
                 id,
@@ -748,6 +791,12 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     });
     on!(app, on_list_changed, |c, list: SharedString| {
         c.list_changed(&list)
+    });
+    on!(app, on_rows_shown, |c,
+                             list: SharedString,
+                             first: i32,
+                             last: i32| {
+        c.rows_shown(&list, first, last)
     });
     on!(app, on_autoplay_changed, |c, on: bool| {
         c.set_autoplay(on)

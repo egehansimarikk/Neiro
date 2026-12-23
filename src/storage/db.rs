@@ -11,6 +11,9 @@ use super::Error;
 use crate::shutdown;
 
 const VALUES: TableDefinition<&str, &[u8]> = TableDefinition::new("values");
+/// Copies of the signed-in account's lists, apart from the settings so that signing out can drop
+/// them all at once.
+const PERSONAL: TableDefinition<&str, &[u8]> = TableDefinition::new("personal");
 /// Changes arriving this close together (a dragged slider) are written once.
 const COALESCE: Duration = Duration::from_millis(250);
 /// How long closing waits for the last write. A commit that is cut off leaves the previous value.
@@ -33,8 +36,16 @@ impl Store {
 
     /// `None` when the key is unset or holds something this version cannot read.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Error> {
+        self.read(VALUES, key)
+    }
+
+    fn read<T: DeserializeOwned>(
+        &self,
+        table: TableDefinition<&str, &[u8]>,
+        key: &str,
+    ) -> Result<Option<T>, Error> {
         let read = self.db.begin_read()?;
-        let table = match read.open_table(VALUES) {
+        let table = match read.open_table(table) {
             Ok(table) => table,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -57,6 +68,47 @@ impl Store {
                 table.insert(*key, bytes.as_slice())?;
             }
         }
+        write.commit()?;
+        Ok(())
+    }
+
+    // ── The account's lists ─────────────────────────────────────────────────
+
+    pub fn personal<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Error> {
+        self.read(PERSONAL, key)
+    }
+
+    /// Nothing is written when the value is there already.
+    pub fn put_personal<T: Serialize>(&self, key: &str, value: &T) -> Result<(), Error> {
+        let bytes = serde_json::to_vec(value)?;
+        let write = self.db.begin_write()?;
+        {
+            let mut table = write.open_table(PERSONAL)?;
+            let same = table
+                .get(key)?
+                .is_some_and(|old| old.value() == bytes.as_slice());
+            if same {
+                // Dropping the transaction undoes it.
+                return Ok(());
+            }
+            table.insert(key, bytes.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Drop every personal value whose key `keep` refuses.
+    pub fn retain_personal(&self, keep: impl Fn(&str) -> bool) -> Result<(), Error> {
+        let write = self.db.begin_write()?;
+        write.open_table(PERSONAL)?.retain(|key, _| keep(key))?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Drop everything about the account.
+    pub fn forget_personal(&self) -> Result<(), Error> {
+        let write = self.db.begin_write()?;
+        write.delete_table(PERSONAL)?;
         write.commit()?;
         Ok(())
     }
@@ -152,6 +204,29 @@ mod tests {
         assert_eq!(store.get::<String>("n").unwrap(), None);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn personal_values_go_without_touching_the_settings() {
+        let dir = test_dir("db-personal");
+        let store = Store::open(&dir.join("neiro.redb")).unwrap();
+        // Also when there is nothing yet.
+        store.forget_personal().unwrap();
+        assert_eq!(store.personal::<u32>("a").unwrap(), None);
+
+        store.put("a", &1u32).unwrap();
+        for key in ["a", "b"] {
+            store.put_personal(key, &2u32).unwrap();
+            store.put_personal(key, &2u32).unwrap();
+        }
+        store.retain_personal(|key| key == "a").unwrap();
+        assert_eq!(store.personal::<u32>("a").unwrap(), Some(2));
+        assert_eq!(store.personal::<u32>("b").unwrap(), None);
+
+        store.forget_personal().unwrap();
+        assert_eq!(store.personal::<u32>("a").unwrap(), None);
+        assert_eq!(store.get::<u32>("a").unwrap(), Some(1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

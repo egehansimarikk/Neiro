@@ -1,7 +1,10 @@
 //! The InnerTube transport: request context per client, visitor id, bearer auth, and the
 //! browser's cookies for playlist changes.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicU32, Ordering},
+};
 
 use reqwest::{
     StatusCode,
@@ -79,6 +82,13 @@ pub struct InnerTube {
     /// YouTube's session id (`visitorData`), obtained anonymously. Stream requests are refused
     /// without one, and so are the account's.
     visitor: Mutex<Option<String>>,
+    /// Held while asking for one, and how often that has been done: at the start many requests
+    /// need it at the same time.
+    visitor_turn: tokio::sync::Mutex<()>,
+    visitor_asked: AtomicU32,
+    /// Asked instead of YouTube.
+    #[cfg(test)]
+    pub origin: Option<String>,
 }
 
 impl InnerTube {
@@ -88,6 +98,10 @@ impl InnerTube {
             session,
             locale: Mutex::new(locale),
             visitor: Mutex::new(None),
+            visitor_turn: tokio::sync::Mutex::new(()),
+            visitor_asked: AtomicU32::new(0),
+            #[cfg(test)]
+            origin: None,
         }
     }
 
@@ -115,15 +129,27 @@ impl InnerTube {
 
     /// Make sure there is a visitor id, asking for one if needed.
     pub async fn ensure_visitor(&self) -> Result<(), Error> {
-        if self.visitor().is_none() {
-            let mut body = Map::new();
-            body.insert("context".into(), self.context(&WEB_REMIX, None));
-            let body = Value::Object(body).to_string();
-            // The response's `visitorData` is stored by `send`.
-            self.send(&WEB_REMIX, "visitor_id", &body, &[], None, None)
-                .await?;
+        if self.visitor().is_some() {
+            return Ok(());
         }
-        Ok(())
+        let asked = self.visitor_asked.load(Ordering::Relaxed);
+        let _turn = self.visitor_turn.lock().await;
+        if self.visitor().is_some() {
+            return Ok(());
+        }
+        // Whoever waited for a failure does not wait for another.
+        if self.visitor_asked.load(Ordering::Relaxed) != asked {
+            return Err(Error::Parse("no visitor id"));
+        }
+        let mut body = Map::new();
+        body.insert("context".into(), self.context(&WEB_REMIX, None));
+        let body = Value::Object(body).to_string();
+        // The response's `visitorData` is stored by `send`.
+        let result = self
+            .send(&WEB_REMIX, "visitor_id", &body, &[], None, None)
+            .await;
+        self.visitor_asked.fetch_add(1, Ordering::Relaxed);
+        result.map(|_| ())
     }
 
     /// Forget the visitor id (YouTube asked us to "sign in to confirm you're not a bot").
@@ -210,7 +236,10 @@ impl InnerTube {
         token: Option<&str>,
         visitor: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let url = format!("{}/youtubei/v1/{endpoint}", profile.origin);
+        let origin = profile.origin;
+        #[cfg(test)]
+        let origin = self.origin.as_deref().unwrap_or(origin);
+        let url = format!("{origin}/youtubei/v1/{endpoint}");
         let mut request = self
             .http
             .post(url)

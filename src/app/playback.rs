@@ -521,6 +521,15 @@ impl Controller {
         added
     }
 
+    /// The list that plays was still being read, and goes on with `more`.
+    pub(super) fn grow_playing(&mut self, more: Vec<usize>) {
+        if !more.is_empty() {
+            self.player.queue.grow(more);
+            self.send_next();
+            self.refresh_player();
+        }
+    }
+
     pub(super) fn on_radio(&mut self, request: u64, result: Result<Radio, String>) {
         if request != self.player.radio_request {
             return;

@@ -2,7 +2,7 @@
 //! the models when the answer arrives.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,9 +10,10 @@ use std::{
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{
-    ui::{AppState, CardData, LoadState, Page, PageData, SearchFilter},
+    ui::{AppState, CardData, LoadState, NoticeKind, Page, PageData, PlayerState, SearchFilter},
     ytm::{
-        self, Library, YtMusic,
+        self, LibraryPart, YtMusic,
+        lists::{Extent, splice},
         model::{self, Card, CardKind, Feed, Item, Radio, Shelf, ShelfKind, editable_playlist},
     },
 };
@@ -26,6 +27,8 @@ use super::{
 
 /// Search this long after the last keystroke.
 const TYPING_PAUSE: Duration = Duration::from_millis(350);
+/// The page id of the liked songs.
+pub(super) const LIKED_PAGE: &str = "TV:VLLM";
 /// Pages kept for going back without reloading.
 const PAGE_CACHE: usize = 40;
 
@@ -42,6 +45,35 @@ enum View {
     Detail(String),
 }
 
+/// A page as read so far.
+#[derive(Debug, Clone)]
+struct Loaded {
+    page: model::Page,
+    /// Read to the end: opening it again asks nothing.
+    whole: bool,
+}
+
+/// A queue made from a list that was still being read: it gets the rest when that arrives.
+struct Growing {
+    /// `liked`, or the page's id.
+    list: String,
+    /// `Playback::generation` of the queue.
+    generation: u64,
+    queued: Vec<usize>,
+}
+
+/// Reading the library.
+#[derive(Default)]
+struct LibraryLoad {
+    /// Bumped when the account changes: older answers are dropped.
+    generation: u64,
+    running: bool,
+    /// The liked songs on screen are all of them.
+    liked_whole: bool,
+    /// Hearts toggled since it began, which an answer may not know of yet.
+    edits: HashMap<usize, bool>,
+}
+
 #[derive(Default)]
 pub(super) struct Content {
     home_loaded: bool,
@@ -54,7 +86,10 @@ pub(super) struct Content {
     search_generation: u64,
     detail_id: String,
     history: Vec<View>,
-    pages: HashMap<String, model::Page>,
+    pages: HashMap<String, Loaded>,
+    /// Pages being read, so that opening one again does not ask twice.
+    loading: HashSet<String>,
+    growing: Option<Growing>,
     /// The page's track list and the liked songs, as filtered and sorted.
     detail: Listing,
     pub liked: Listing,
@@ -62,6 +97,7 @@ pub(super) struct Content {
     library_requested: bool,
     /// The tiles of the library's playlists.
     library: Vec<Card>,
+    library_load: LibraryLoad,
 }
 
 impl Content {
@@ -69,9 +105,15 @@ impl Content {
         &self.detail_id
     }
 
-    /// The songs of a page that has been loaded.
+    /// The songs of a page that has been loaded to its end.
     pub fn page_songs(&self, id: &str) -> Option<Vec<model::Song>> {
-        self.pages.get(id).map(|page| page.songs.clone())
+        let loaded = self.pages.get(id).filter(|loaded| loaded.whole)?;
+        Some(loaded.page.songs.clone())
+    }
+
+    /// The liked songs, once all of them are known.
+    pub fn all_liked(&self) -> Option<&[usize]> {
+        self.library_load.liked_whole.then_some(&self.liked.songs)
     }
 }
 
@@ -107,6 +149,18 @@ fn is_playlist(id: &str) -> bool {
 /// The liked songs, which are listed newest first.
 fn is_liked_list(id: &str) -> bool {
     matches!(id, "VLLM" | "TV:VLLM")
+}
+
+/// `list` with the hearts toggled in the meantime: a new one goes first.
+fn with_edits(mut list: Vec<usize>, edits: &HashMap<usize, bool>) -> Vec<usize> {
+    list.retain(|index| edits.get(index) != Some(&false));
+    let missing = edits
+        .iter()
+        .filter(|&(index, &liked)| liked && !list.contains(index))
+        .map(|(&index, _)| index);
+    let mut all: Vec<usize> = missing.collect();
+    all.append(&mut list);
+    all
 }
 
 /// Take the first tile of the first row of tiles as the banner, with the row it came from. The
@@ -337,8 +391,11 @@ impl Controller {
             app.set_detail_recency(recency);
             app.set_page(Page::Detail);
         });
-        if let Some(page) = self.content.pages.get(id).cloned() {
+        if let Some(Loaded { page, whole }) = self.content.pages.get(id).cloned() {
             self.fill_detail(&page);
+            if !whole {
+                self.request_page(id);
+            }
             return;
         }
         self.content.detail.songs.clear();
@@ -350,52 +407,113 @@ impl Controller {
             app.set_detail_songs(ModelRc::new(VecModel::default()));
             app.set_detail_shelves(ModelRc::new(VecModel::default()));
         });
-        let (yt, id) = (Arc::clone(&self.yt), id.to_owned());
+        self.request_page(id);
+    }
+
+    /// Read a page, unless that is being done already. Its parts arrive as [`Msg::Detail`].
+    fn request_page(&mut self, id: &str) {
+        if !self.content.loading.insert(id.to_owned()) {
+            return;
+        }
+        let generation = self.content.feeds_generation;
+        let (yt, id, tx) = (Arc::clone(&self.yt), id.to_owned(), self.tx.clone());
         self.spawn(async move {
+            let show = |page, extent| {
+                // The receiver only disappears when the app is closing.
+                let _ = tx.send(Msg::Detail {
+                    generation,
+                    id: id.clone(),
+                    page,
+                    extent,
+                });
+            };
             let result = if id.starts_with("RD:") {
-                collection(&yt, &id).await.map(|radio| model::Page {
-                    songs: radio.songs,
-                    ..model::Page::default()
+                collection(&yt, &id).await.map(|radio| {
+                    let songs = radio.songs;
+                    let page = model::Page {
+                        songs,
+                        ..model::Page::default()
+                    };
+                    show(page, Extent::Whole);
                 })
             } else {
-                yt.page(&id).await
+                yt.page_in_parts(&id, show).await.map(|_| ())
             };
-            Msg::Detail {
+            Msg::DetailDone {
+                generation,
                 result: result.map_err(|e| e.to_string()),
                 id,
             }
         });
     }
 
-    pub(super) fn on_detail(&mut self, id: &str, result: Result<model::Page, String>) {
-        match result {
-            Ok(mut page) => {
-                // Mixes and private playlists come without a header: use the tile's.
-                if let Some(card) = self.bound.card_info.get(id) {
-                    if page.title.is_empty() {
-                        page.title.clone_from(&card.title);
-                        page.subtitle.clone_from(&card.subtitle);
-                    }
-                    page.thumbnail = page.thumbnail.or_else(|| card.thumbnail.clone());
-                }
-                if self.content.pages.len() >= PAGE_CACHE {
-                    self.content.pages.clear();
-                }
-                self.content.pages.insert(id.to_owned(), page.clone());
-                if editable_playlist(id).is_some() {
-                    let videos = page.songs.iter().map(|s| s.video_id.clone()).collect();
-                    self.on_playlist_page(id, videos);
-                }
-                if id == self.content.detail_id {
-                    self.fill_detail(&page);
-                }
+    /// (A part of) a page was read.
+    pub(super) fn on_detail(
+        &mut self,
+        generation: u64,
+        id: &str,
+        mut page: model::Page,
+        extent: Extent,
+    ) {
+        if generation != self.content.feeds_generation {
+            return;
+        }
+        // Mixes and private playlists come without a header: use the tile's.
+        if let Some(card) = self.bound.card_info.get(id) {
+            if page.title.is_empty() {
+                page.title.clone_from(&card.title);
+                page.subtitle.clone_from(&card.subtitle);
             }
-            Err(err) => {
-                tracing::warn!(%err, id, "could not load the page");
-                if id == self.content.detail_id {
-                    self.set_app(|app| app.set_detail_state(LoadState::Failed));
-                }
+            page.thumbnail = page.thumbnail.or_else(|| card.thumbnail.clone());
+        }
+        let before = self.content.pages.get(id).map(|loaded| &loaded.page);
+        match (extent, before) {
+            // What is there is no older than that.
+            (Extent::Saved, Some(_)) => return,
+            (Extent::Part, Some(before)) => {
+                page.songs = splice(&page.songs, &before.songs, |s| s.video_id.as_str());
             }
+            _ => {}
+        }
+        let changed = before != Some(&page);
+        let whole = extent == Extent::Whole;
+        if self.content.pages.len() >= PAGE_CACHE && before.is_none() {
+            self.content.pages.clear();
+        }
+        let loaded = Loaded {
+            page: page.clone(),
+            whole,
+        };
+        self.content.pages.insert(id.to_owned(), loaded);
+        if whole && editable_playlist(id).is_some() {
+            let videos = page.songs.iter().map(|s| s.video_id.clone()).collect();
+            self.on_playlist_page(id, videos);
+        }
+        if id == self.content.detail_id {
+            if changed {
+                self.fill_detail(&page);
+            }
+            let songs = self.content.detail.songs.clone();
+            self.grow_queue(id, &songs, whole);
+        }
+    }
+
+    /// Nothing more of a page is coming.
+    pub(super) fn on_detail_done(&mut self, generation: u64, id: &str, result: Result<(), String>) {
+        if generation != self.content.feeds_generation {
+            return;
+        }
+        self.content.loading.remove(id);
+        let Err(err) = result else { return };
+        tracing::warn!(%err, id, "could not load the page");
+        if id != self.content.detail_id {
+            return;
+        }
+        if self.content.pages.contains_key(id) {
+            // An older copy is on screen, and stays.
+            self.notice(NoticeKind::Request, "", &err);
+        } else {
+            self.set_app(|app| app.set_detail_state(LoadState::Failed));
         }
     }
 
@@ -427,11 +545,12 @@ impl Controller {
         self.content.detail.arrange(|i| tracks.song(i));
         let total = self.content.detail.songs.len();
         let shown = self.content.detail.shown.clone();
-        let songs = self.tracks_model(&shown);
-        self.set_app(|app| {
-            app.set_detail_total(i32::try_from(total).unwrap_or(i32::MAX));
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        if let Some(songs) = self.long_tracks_model("detail", &app.get_detail_songs(), &shown) {
             app.set_detail_songs(songs);
-        });
+        }
+        app.set_detail_total(i32::try_from(total).unwrap_or(i32::MAX));
     }
 
     /// The filter text or the sort order of a list changed.
@@ -460,7 +579,7 @@ impl Controller {
             .index_of(video_id)
             .and_then(|i| self.tracks.song(i))
             .cloned();
-        let Some(page) = self.content.pages.get_mut(id) else {
+        let Some(Loaded { page, .. }) = self.content.pages.get_mut(id) else {
             return;
         };
         if !add {
@@ -485,7 +604,7 @@ impl Controller {
             let data = self.card_row(&card, LARGE);
             self.set_app(|app| app.set_hero(data));
         }
-        if let Some(page) = self.content.pages.get(&self.content.detail_id).cloned()
+        if let Some(Loaded { page, .. }) = self.content.pages.get(&self.content.detail_id).cloned()
             && wanted(page.thumbnail.as_deref())
         {
             let data = self.detail_data(&page);
@@ -517,9 +636,17 @@ impl Controller {
         match page {
             Page::Home => self.load_feed(FeedKind::Home),
             Page::Explore => self.load_feed(FeedKind::Explore),
-            Page::Library => self.load_library(),
+            Page::Library => {
+                if !self.content.library_load.running {
+                    self.yt.forget_recent();
+                }
+                self.load_library();
+            }
             Page::Detail => {
                 let id = self.content.detail_id.clone();
+                if !self.content.loading.contains(&id) {
+                    self.yt.forget_recent();
+                }
                 self.content.pages.remove(&id);
                 self.show_page(&id);
             }
@@ -545,6 +672,13 @@ impl Controller {
     pub(super) fn reload_content(&mut self) {
         self.content.feeds_generation += 1;
         self.content.pages.clear();
+        // The page on screen, if it was still on its way, has to be asked for again.
+        let detail_id = self.content.detail_id.clone();
+        let interrupted = self.content.loading.contains(&detail_id);
+        self.content.loading.clear();
+        if interrupted {
+            self.request_page(&detail_id);
+        }
         self.content.explore_requested = false;
         self.load_feed(FeedKind::Home);
         self.load_feed(FeedKind::Explore);
@@ -561,7 +695,57 @@ impl Controller {
             "offline" => self.offline.songs.clone(),
             _ => return,
         };
+        let growing = self.still_loading(list).map(|list| (list, indices.clone()));
         self.play_indices(indices, usize::try_from(index).ok());
+        self.content.growing = growing.map(|(list, queued)| Growing {
+            list,
+            generation: self.player.generation,
+            queued,
+        });
+    }
+
+    /// What [`Self::grow_queue`] will call `list`, if more of it is coming and it is shown as
+    /// YouTube lists it, so that the rest belongs at the end.
+    fn still_loading(&self, list: &str) -> Option<String> {
+        let content = &self.content;
+        let (name, listing, loading) = match list {
+            "liked" => (
+                list,
+                &content.liked,
+                content.library_load.running && !content.library_load.liked_whole,
+            ),
+            "detail" => {
+                let id = content.detail_id.as_str();
+                (id, &content.detail, content.loading.contains(id))
+            }
+            _ => return None,
+        };
+        let as_listed = listing.order == Order::Listed && listing.query.trim().is_empty();
+        (loading && as_listed).then(|| name.to_owned())
+    }
+
+    /// More of `list` was read: if it is what plays, the rest is queued too.
+    fn grow_queue(&mut self, list: &str, songs: &[usize], whole: bool) {
+        let generation = self.player.generation;
+        let Some(growing) = &mut self.content.growing else {
+            return;
+        };
+        if growing.generation != generation {
+            self.content.growing = None;
+            return;
+        }
+        if growing.list != list {
+            return;
+        }
+        let more = songs
+            .strip_prefix(growing.queued.as_slice())
+            .map(<[usize]>::to_vec)
+            .unwrap_or_default();
+        growing.queued.extend_from_slice(&more);
+        if whole {
+            self.content.growing = None;
+        }
+        self.grow_playing(more);
     }
 
     pub(super) fn play_card(&mut self, id: &str, shuffle: bool) {
@@ -580,43 +764,158 @@ impl Controller {
 
     // ── Library ─────────────────────────────────────────────────────────────
 
+    /// Read the library, unless that is being done already. What is on screen stays until
+    /// something newer arrives.
     pub(super) fn load_library(&mut self) {
-        if !self.yt.session().is_signed_in() {
+        if !self.yt.session().is_signed_in() || self.content.library_load.running {
             return;
         }
         self.content.library_requested = true;
-        self.set_app(|app| app.set_library_state(LoadState::Loading));
-        let yt = Arc::clone(&self.yt);
-        self.spawn(async move { Msg::Library(yt.library().await.map_err(|e| e.to_string())) });
+        let load = &mut self.content.library_load;
+        load.running = true;
+        load.edits.clear();
+        let generation = load.generation;
+        let state = |empty| {
+            if empty {
+                LoadState::Loading
+            } else {
+                LoadState::Ready
+            }
+        };
+        let playlists = state(self.content.library.is_empty());
+        let liked = state(self.content.liked.songs.is_empty());
+        self.set_app(|app| {
+            app.set_library_state(playlists);
+            app.set_liked_state(liked);
+            app.set_library_busy(true);
+        });
+        let (yt, tx) = (Arc::clone(&self.yt), self.tx.clone());
+        self.spawn(async move {
+            let end = yt
+                .library(|part| {
+                    // The receiver only disappears when the app is closing.
+                    let _ = tx.send(Msg::Library { generation, part });
+                })
+                .await;
+            Msg::LibraryDone {
+                generation,
+                playlists: end.playlists.map_err(|e| e.to_string()),
+                liked: end.liked.map_err(|e| e.to_string()),
+            }
+        });
     }
 
-    pub(super) fn on_library(&mut self, result: Result<Library, String>) {
+    /// The account changed: what is on its way is about the one before.
+    pub(super) fn drop_library_answers(&mut self) {
+        self.content.library_load = LibraryLoad {
+            generation: self.content.library_load.generation + 1,
+            ..LibraryLoad::default()
+        };
+        self.set_app(|app| app.set_library_busy(false));
+    }
+
+    pub(super) fn on_library(&mut self, generation: u64, part: LibraryPart) {
+        // A sign-in that was revoked is dealt with at the end.
+        if generation != self.content.library_load.generation || !self.yt.session().is_signed_in() {
+            return;
+        }
+        match part {
+            LibraryPart::Playlists { cards, own, extent } => {
+                self.show_playlists(cards, own, extent);
+            }
+            LibraryPart::Liked { songs, extent } => self.show_liked(&songs, extent),
+        }
+    }
+
+    fn show_playlists(&mut self, cards: Vec<Card>, own: Option<HashSet<String>>, extent: Extent) {
+        let shown = &self.content.library;
+        let cards = match extent {
+            Extent::Saved if !shown.is_empty() => return,
+            Extent::Part => splice(&cards, shown, |c| c.id.as_str()),
+            _ => cards,
+        };
+        let playlists = self.playlists.with_unlisted(cards);
+        if self.content.library != playlists {
+            self.content.library.clone_from(&playlists);
+            self.show_library_playlists();
+        }
+        // An empty start may still be followed by something.
+        if extent == Extent::Whole || !playlists.is_empty() {
+            self.set_app(|app| app.set_library_state(LoadState::Ready));
+        }
+        if extent == Extent::Whole {
+            let own = self.playlists.own(own);
+            self.on_playlists(Some(&playlists), own.as_ref());
+        }
+    }
+
+    fn show_liked(&mut self, songs: &[model::Song], extent: Extent) {
+        if extent == Extent::Saved && !self.content.liked.songs.is_empty() {
+            return;
+        }
+        let songs = self.tracks.add_songs(songs);
+        let shown = &self.content.liked.songs;
+        let songs = if extent == Extent::Part {
+            splice(&songs, shown, |&index| index)
+        } else {
+            songs
+        };
+        let songs = with_edits(songs, &self.content.library_load.edits);
+        let whole = extent == Extent::Whole;
+        self.content.library_load.liked_whole = whole;
+        if *shown != songs {
+            self.liked = songs
+                .iter()
+                .filter_map(|&i| Some(self.tracks.song(i)?.video_id.clone()))
+                .collect();
+            self.content.liked.songs.clone_from(&songs);
+            self.refresh_liked();
+            self.apply_status();
+            self.show_current_liked();
+        }
+        if whole || !songs.is_empty() {
+            self.set_app(|app| app.set_liked_state(LoadState::Ready));
+        }
+        self.grow_queue("liked", &songs, whole);
+    }
+
+    /// The heart of the song in the player.
+    fn show_current_liked(&self) {
+        let Some(window) = self.window() else { return };
+        let player = window.global::<PlayerState>();
+        let mut current = player.get_current();
+        let liked = self.liked.contains(current.id.as_str());
+        if current.liked != liked {
+            current.liked = liked;
+            player.set_current(current);
+        }
+    }
+
+    /// Nothing more of the library is coming.
+    pub(super) fn on_library_done(
+        &mut self,
+        generation: u64,
+        playlists: Result<(), String>,
+        liked: Result<(), String>,
+    ) {
+        if generation != self.content.library_load.generation {
+            return;
+        }
+        self.content.library_load.running = false;
+        self.set_app(|app| app.set_library_busy(false));
         if !self.yt.session().is_signed_in() {
             // The sign-in was revoked, or the user signed out while this was loading.
             self.on_signed_out();
             return;
         }
-        match result {
-            Ok(library) => {
-                self.liked = library.liked.iter().map(|s| s.video_id.clone()).collect();
-                self.content.liked.songs = self.tracks.add_songs(&library.liked);
-                let playlists = self.playlists.with_unlisted(library.playlists);
-                self.content.library.clone_from(&playlists);
-                self.show_library_playlists();
-                self.set_app(|app| app.set_library_state(LoadState::Ready));
-                self.refresh_liked();
-                let own = self.playlists.own(library.own_playlists);
-                self.on_playlists(
-                    (!library.playlists_missing).then_some(&playlists),
-                    own.as_ref(),
-                );
-                self.refresh_player();
-            }
-            Err(err) => {
-                tracing::warn!(%err, "could not load the library");
-                self.set_app(|app| app.set_library_state(LoadState::Failed));
-                self.on_playlists(None, None);
-            }
+        if let Err(err) = playlists {
+            tracing::warn!(%err, "could not load the playlists");
+            self.set_app(|app| app.set_library_state(LoadState::Failed));
+            self.on_playlists(None, None);
+        }
+        if let Err(err) = liked {
+            tracing::warn!(%err, "could not load the liked songs");
+            self.set_app(|app| app.set_liked_state(LoadState::Failed));
         }
     }
 
@@ -639,15 +938,19 @@ impl Controller {
         self.content.liked.arrange(|i| tracks.song(i));
         let total = self.content.liked.songs.len();
         let shown = self.content.liked.shown.clone();
-        let songs = self.tracks_model(&shown);
-        self.set_app(|app| {
-            app.set_liked_total(i32::try_from(total).unwrap_or(i32::MAX));
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        if let Some(songs) = self.long_tracks_model("liked", &app.get_liked_songs(), &shown) {
             app.set_liked_songs(songs);
-        });
+        }
+        app.set_liked_total(i32::try_from(total).unwrap_or(i32::MAX));
     }
 
     /// Keep the "Liked songs" list in step with a heart that was toggled.
     pub(super) fn set_in_liked_list(&mut self, index: usize, liked: bool) {
+        if self.content.library_load.running {
+            self.content.library_load.edits.insert(index, liked);
+        }
         self.content.liked.songs.retain(|&i| i != index);
         if liked {
             self.content.liked.songs.insert(0, index);
@@ -657,6 +960,8 @@ impl Controller {
 
     pub(super) fn clear_library(&mut self) {
         self.content.library_requested = false;
+        self.drop_library_answers();
+        self.content.growing = None;
         self.content.liked = Listing::default();
         self.content.library.clear();
         self.content.pages.retain(|id, _| !id.starts_with("TV:"));
@@ -667,6 +972,7 @@ impl Controller {
             app.set_liked_filter("".into());
             app.set_liked_sort(0);
             app.set_library_state(LoadState::Idle);
+            app.set_liked_state(LoadState::Idle);
         });
     }
 }
@@ -693,6 +999,13 @@ mod tests {
         assert!(!is_playlist("MPREb_album"));
         assert!(!is_playlist("UCartist"));
         assert!(is_liked_list("TV:VLLM") && !is_liked_list("TV:VLPLa"));
+    }
+
+    #[test]
+    fn a_heart_toggled_while_loading_is_not_undone_by_the_answer() {
+        let edits = HashMap::from([(9, true), (2, false), (3, true)]);
+        assert_eq!(with_edits(vec![1, 2, 3], &edits), [9, 1, 3]);
+        assert_eq!(with_edits(vec![1, 2], &HashMap::new()), [1, 2]);
     }
 
     #[test]
