@@ -26,16 +26,52 @@ export global ShelfTitles {
 // One shelf of a feed: its tiles scroll sideways, its songs fill a column grid.
 export component ShelfSection {
     in property <ShelfData> shelf;
+    // On screen or close to it. Reported by `seen`, with the tiles that are, so that only their
+    // artwork is fetched; `last` is -1 when it no longer is.
+    in property <bool> near;
+    callback seen(first: int, last: int);
 
     property <string> title: ShelfTitles.of(root.shelf.kind, root.shelf.title, root.shelf.personal);
     property <int> columns: root.width > 1100px ? 3 : root.width > 760px ? 2 : 1;
     property <int> shown: min(root.shelf.songs.length, 12);
     property <int> rows: ceil(root.shown / root.columns);
 
+    // The tiles on screen, and one or two to either side.
+    property <length> card-size: 168px;
+    property <length> card-gap: 8px;
+    property <length> cards-x;
+    property <int> first-card: max(0, floor(-root.cards-x / (root.card-size + root.card-gap)) - 1);
+    property <int> last-card: ceil((root.width - root.cards-x) / (root.card-size + root.card-gap)) + 1;
+
+    // What a new row shows is not a change: say it once by itself.
+    property <bool> reported;
+
+    function report() {
+        root.seen(root.first-card, root.near ? root.last-card : -1);
+    }
+
+    changed near => { root.report(); }
+    changed first-card => { root.report(); }
+    changed last-card => { root.report(); }
+
+    Timer {
+        interval: 50ms;
+        running: !root.reported;
+        triggered => {
+            root.reported = true;
+            if root.near {
+                root.report();
+            }
+        }
+    }
+
     VerticalLayout {
         spacing: 8px;
 
         if root.shelf.cards.length > 0: Shelf {
+            card-size: root.card-size;
+            gap: root.card-gap;
+            scroll-x <=> root.cards-x;
             title: root.title;
             overline: root.shelf.strapline;
             cards: root.shelf.cards;

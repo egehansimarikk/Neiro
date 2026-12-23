@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
 use super::model::{Card, CardKind, Item, Shelf, ShelfKind, Song};
 
 /// Liked songs a Home gets a mix for.
@@ -117,9 +119,147 @@ pub fn because_of(seed: &Song, mut rows: Vec<Shelf>) -> Vec<Shelf> {
     rows
 }
 
+/// `first`, then the rows of `rest` that are not already there.
+fn combine(mut first: Vec<Shelf>, rest: &[Shelf]) -> Vec<Shelf> {
+    let known = first.len();
+    for shelf in rest {
+        let listed = first[..known]
+            .iter()
+            .any(|s| !s.title.is_empty() && s.title == shelf.title);
+        if !listed {
+            first.push(shelf.clone());
+        }
+    }
+    first
+}
+
+/// Where rows of the signed-in Home come from, in the order they are listed. Each is asked for on
+/// its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Quick picks and mixes.
+    Radios,
+    Likes,
+    Playlists,
+    /// What is related to the newest like.
+    Related,
+    /// TV's general recommendations.
+    ForYou,
+    /// TV's Music section.
+    Music,
+}
+
+const SOURCES: usize = 6;
+
+/// The rows of the signed-in Home by source, as saved between runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomeRows([Vec<Shelf>; SOURCES]);
+
+impl HomeRows {
+    pub fn shelves(&self) -> Vec<Shelf> {
+        let [radios, likes, playlists, related, for_you, music] = &self.0;
+        let mut shelves = [radios, likes, playlists, related]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        shelves.extend(combine(for_you.clone(), music));
+        shelves
+    }
+}
+
+/// A Home being read: what each source gave the last time stands in for it until it has answered.
+pub struct HomeReading {
+    rows: HomeRows,
+    /// Still the saved rows.
+    saved: [bool; SOURCES],
+    /// Whether any source has answered in full.
+    pub answered: bool,
+}
+
+impl HomeReading {
+    pub fn new(saved: HomeRows) -> Self {
+        Self {
+            saved: std::array::from_fn(|i| !saved.0[i].is_empty()),
+            rows: saved,
+            answered: false,
+        }
+    }
+
+    pub fn rows(&self) -> &HomeRows {
+        &self.rows
+    }
+
+    /// Take a source's rows; `whole` if no more of them are coming. The start of an answer does
+    /// not replace saved rows, which would come back a moment later. Returns whether Home looks
+    /// different now.
+    pub fn put(&mut self, source: Source, rows: Vec<Shelf>, whole: bool) -> bool {
+        let i = source as usize;
+        self.answered |= whole;
+        if !whole && self.saved[i] {
+            return false;
+        }
+        self.saved[i] = false;
+        let changed = self.rows.0[i] != rows;
+        self.rows.0[i] = rows;
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(title: &str) -> Shelf {
+        Shelf {
+            title: title.into(),
+            ..Shelf::default()
+        }
+    }
+
+    fn titles(shelves: &[Shelf]) -> Vec<&str> {
+        shelves.iter().map(|s| s.title.as_str()).collect()
+    }
+
+    #[test]
+    fn a_row_both_pages_have_is_listed_once() {
+        let both = combine(
+            vec![named("Mixes"), named("")],
+            &[named("Mixes"), named("New"), named("")],
+        );
+        assert_eq!(titles(&both), ["Mixes", "", "New", ""]);
+    }
+
+    #[test]
+    fn home_keeps_its_order_whichever_source_answers_first() {
+        let mut home = HomeReading::new(HomeRows::default());
+        assert!(home.put(Source::Music, vec![named("TV")], false));
+        assert!(!home.answered);
+        assert!(home.put(Source::Likes, vec![named("Likes")], true));
+        assert!(home.put(Source::Radios, vec![named("Mixes")], true));
+        assert_eq!(titles(&home.rows().shelves()), ["Mixes", "Likes", "TV"]);
+        // More of the same answer.
+        assert!(home.put(Source::Music, vec![named("TV"), named("More")], true));
+        assert_eq!(
+            titles(&home.rows().shelves()),
+            ["Mixes", "Likes", "TV", "More"]
+        );
+    }
+
+    #[test]
+    fn saved_rows_stay_until_their_source_has_answered_in_full() {
+        let mut home = HomeReading::new(HomeRows::default());
+        home.put(Source::Likes, vec![named("Likes")], true);
+        home.put(Source::Music, vec![named("One"), named("Two")], true);
+
+        let mut next = HomeReading::new(home.rows().clone());
+        assert!(!next.put(Source::Music, vec![named("One")], false));
+        assert_eq!(titles(&next.rows().shelves()), ["Likes", "One", "Two"]);
+        // The same again is no change; nothing at all is one.
+        assert!(!next.put(Source::Music, vec![named("One"), named("Two")], true));
+        assert!(next.put(Source::Likes, Vec::new(), true));
+        assert_eq!(titles(&next.rows().shelves()), ["One", "Two"]);
+    }
 
     fn song(id: &str, artists: &str) -> Song {
         Song {

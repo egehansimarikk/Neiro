@@ -3,11 +3,14 @@
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-use futures_util::future::{join, join_all, join3};
+use futures_util::future::{join, join_all, join4};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
@@ -25,7 +28,7 @@ use super::{
         Song, editable_playlist,
     },
     parse,
-    personal::{self, Station},
+    personal::{self, HomeReading, HomeRows, Source, Station},
     solver::Solver,
     stream::{self, Cache, Streams},
     tv,
@@ -45,6 +48,8 @@ const TV_HOME: &str = "FEwhat_to_watch";
 const TV_MUSIC: &str = "FEtopics_music";
 /// Liked songs the signed-in Explore asks for related music about.
 const EXPLORE_SEEDS: usize = 2;
+/// How many of the newest likes are asked about for Home's related row, should one fail.
+const RELATED_TRIES: usize = 2;
 /// The liked songs.
 const LIKED: &str = "VLLM";
 /// Set to a directory to save signed-in responses there when debugging the TV parser.
@@ -52,7 +57,7 @@ const DUMP_VAR: &str = "NEIRO_DUMP_TV";
 
 /// How long cached answers are used without asking again. When asking fails, older ones still
 /// serve.
-const HOME_TTL: Duration = Duration::from_secs(60 * 60);
+pub const HOME_TTL: Duration = Duration::from_secs(60 * 60);
 const PAGE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const LYRICS_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -83,6 +88,24 @@ pub struct LibraryEnd {
 /// Where the copies of the account's lists are kept.
 const SAVED_PLAYLISTS: &str = "playlists";
 const SAVED_LIST: &str = "list/";
+const SAVED_HOME: &str = "home";
+
+/// The signed-in Home as it was the last time.
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedHome {
+    /// The language (and country) its titles came in.
+    locale: String,
+    rows: HomeRows,
+}
+
+/// A part of one of TV's personalised pages.
+struct TvRows {
+    shelves: Vec<Shelf>,
+    next: Option<Continuation>,
+    /// What the answer was made of, if there were no rows in it: the API's own names only,
+    /// nothing of the account's.
+    outline: Option<String>,
+}
 
 fn saved_list_key(browse_id: &str) -> String {
     format!("{SAVED_LIST}{browse_id}")
@@ -121,6 +144,9 @@ pub struct YtMusic {
     /// The account's lists: what was just read, and the last complete copies.
     recent: Recent<tv::Tiles>,
     kept: Arc<Kept>,
+    /// What Home and Explore both ask about: the radios of liked songs, and TV's rows.
+    stations: Recent<Station>,
+    tv_rows: Recent<TvRows>,
     /// Anonymous feeds, pages and lyrics (never the account's), and complete audio streams.
     disk: Option<DiskCache>,
     /// What cached audio is sealed with; without it no audio is cached.
@@ -229,10 +255,14 @@ async fn own_or_public(
 struct Misses(Option<Error>);
 
 impl Misses {
+    fn add(&mut self, what: &str, err: Error) {
+        tracing::warn!(%err, what, "part of the account's feed is missing");
+        self.0.get_or_insert(err);
+    }
+
     fn take<T: Default>(&mut self, what: &str, result: Result<T, Error>) -> T {
         result.unwrap_or_else(|err| {
-            tracing::warn!(%err, what, "part of the account's feed is missing");
-            self.0.get_or_insert(err);
+            self.add(what, err);
             T::default()
         })
     }
@@ -248,18 +278,8 @@ impl Misses {
     }
 }
 
-/// `first`, then the rows of `rest` that are not already there.
-fn combine(mut first: Vec<Shelf>, rest: Vec<Shelf>) -> Vec<Shelf> {
-    let known = first.len();
-    for shelf in rest {
-        let listed = first[..known]
-            .iter()
-            .any(|s| !s.title.is_empty() && s.title == shelf.title);
-        if !listed {
-            first.push(shelf);
-        }
-    }
-    first
+fn has_rows(feed: &Feed) -> bool {
+    !feed.shelves.is_empty()
 }
 
 fn dump(name: &str, response: &Value) {
@@ -301,6 +321,8 @@ impl YtMusic {
             remembered: Mutex::default(),
             recent: Recent::default(),
             kept: Arc::new(Kept::new(store)),
+            stations: Recent::default(),
+            tv_rows: Recent::default(),
             disk,
             audio_key,
             distrusted: Mutex::default(),
@@ -357,6 +379,21 @@ impl YtMusic {
     where
         T: Serialize + DeserializeOwned + Send + 'static,
     {
+        self.cached_until(name, ttl, keep, |_| (), fetch).await
+    }
+
+    /// The same; `meanwhile` gets a cached answer that is too old, before `fetch` starts.
+    async fn cached_until<T>(
+        &self,
+        name: &str,
+        ttl: Duration,
+        keep: impl Fn(&T) -> bool,
+        meanwhile: impl FnOnce(&T),
+        fetch: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error>
+    where
+        T: Serialize + DeserializeOwned + Send + 'static,
+    {
         let Some(disk) = self.disk.clone() else {
             return fetch.await;
         };
@@ -376,6 +413,9 @@ impl YtMusic {
             Some((value, age)) if age < ttl => return Ok(value),
             other => other.map(|(value, _)| value),
         };
+        if let Some(old) = &old {
+            meanwhile(old);
+        }
         match fetch.await {
             Ok(value) => {
                 if keep(&value)
@@ -401,38 +441,55 @@ impl YtMusic {
 
     // ── Browsing ────────────────────────────────────────────────────────────
 
-    /// Home: the account's own when signed in, else the public one.
-    pub async fn home(&self) -> Result<Feed, Error> {
-        let public = self.public_feed("home", HOME_TTL, "FEmusic_home", HOME_CONTINUATIONS);
+    /// Home: the account's own when signed in, else the public one. `show` gets the saved copy
+    /// first, then the parts of the new one that change something; the answer is all of it.
+    pub async fn home(&self, show: impl Fn(Feed, Extent)) -> Result<Feed, Error> {
         let signed_in = || self.session.is_signed_in();
-        own_or_public(signed_in, self.personal_home(), public).await
+        own_or_public(
+            signed_in,
+            self.personal_home(&show),
+            self.public_home(&show),
+        )
+        .await
+    }
+
+    async fn public_home(&self, show: impl Fn(Feed, Extent)) -> Result<Feed, Error> {
+        // The start of the new one would take rows of the old one away until the rest is there.
+        let old_shown = AtomicBool::new(false);
+        let meanwhile = |old: &Feed| {
+            old_shown.store(true, Ordering::Relaxed);
+            show(old.clone(), Extent::Saved);
+        };
+        let fetch = self.fetch_feed("FEmusic_home", HOME_CONTINUATIONS, |feed| {
+            if !old_shown.load(Ordering::Relaxed) {
+                show(feed.clone(), Extent::Part);
+            }
+        });
+        self.cached_until("home", HOME_TTL, has_rows, meanwhile, fetch)
+            .await
     }
 
     pub async fn explore(&self) -> Result<Feed, Error> {
-        let public = self.public_feed("explore", PAGE_TTL, "FEmusic_explore", 0);
+        let fetch = self.fetch_feed("FEmusic_explore", 0, |_| ());
+        let public = self.cached("explore", PAGE_TTL, has_rows, fetch);
         let signed_in = || self.session.is_signed_in();
         own_or_public(signed_in, self.personal_explore(), public).await
     }
 
-    async fn public_feed(
+    /// `show` gets what there is whenever there is more to wait for.
+    async fn fetch_feed(
         &self,
-        name: &str,
-        ttl: Duration,
         browse_id: &str,
         continuations: usize,
+        show: impl Fn(&Feed),
     ) -> Result<Feed, Error> {
-        let has_rows = |feed: &Feed| !feed.shelves.is_empty();
-        let fetch = self.fetch_feed(browse_id, continuations);
-        self.cached(name, ttl, has_rows, fetch).await
-    }
-
-    async fn fetch_feed(&self, browse_id: &str, continuations: usize) -> Result<Feed, Error> {
         let response = self.web("browse", body("browseId", browse_id)).await?;
         let mut feed = parse::feed(&response);
         for _ in 0..continuations {
             let Some(next) = feed.continuation.take() else {
                 break;
             };
+            show(&feed);
             // The first sections are worth showing even if a later part fails.
             match self.web_more("browse", &next).await {
                 Ok(response) => {
@@ -446,47 +503,65 @@ impl YtMusic {
         Ok(feed)
     }
 
-    /// The rows of one of TV's personalised pages.
-    async fn tv_shelves(&self, browse_id: &str, music_only: bool) -> Result<Vec<Shelf>, Error> {
-        let mut request = body("browseId", browse_id);
+    /// The rows of one of TV's personalised pages, and whether those are all. `show` gets those
+    /// read so far whenever there is more to wait for.
+    async fn tv_shelves(
+        &self,
+        browse_id: &str,
+        music_only: bool,
+        show: impl Fn(&[Shelf]),
+    ) -> Result<(Vec<Shelf>, bool), Error> {
+        let mut asked = ("browseId", browse_id.to_owned());
         let mut shelves = Vec::new();
         let mut first_outline = None;
         for page in 0..=TV_CONTINUATIONS {
-            let response = self
-                .innertube
-                .call(&TV, "browse", request, Auth::Account)
-                .await;
-            let response = match response {
-                Ok(response) => response,
+            let ask = async {
+                let (key, value) = &asked;
+                let response = self
+                    .innertube
+                    .call(&TV, "browse", body(key, value), Auth::Account)
+                    .await?;
+                dump(&format!("tv-{browse_id}-feed-{page}"), &response);
+                let (shelves, next) = tv::shelves(&response, music_only);
+                let outline = shelves.is_empty().then(|| tv::outline(&response));
+                Ok(TvRows {
+                    shelves,
+                    next,
+                    outline,
+                })
+            };
+            let rows = match self.tv_rows.get_or_ask(&asked.1, ask).await {
+                Ok(rows) => rows,
                 Err(err) if page == 0 => return Err(err),
                 Err(err) => {
                     tracing::debug!(%err, "could not load more recommendations");
-                    break;
+                    return Ok((shelves, false));
                 }
             };
-            dump(&format!("tv-{browse_id}-feed-{page}"), &response);
-            let (more, next) = tv::shelves(&response, music_only);
-            if page == 0 && more.is_empty() {
-                // The API's own names only, nothing of the account's.
-                first_outline = Some(tv::outline(&response));
+            if page == 0 {
+                first_outline.clone_from(&rows.outline);
             }
-            shelves.extend(more);
-            let Some(Continuation::Token(token) | Continuation::Legacy(token)) = next else {
+            shelves.extend_from_slice(&rows.shelves);
+            let Some(Continuation::Token(token) | Continuation::Legacy(token)) = &rows.next else {
                 break;
             };
-            request = body("continuation", &token);
+            if page < TV_CONTINUATIONS && !shelves.is_empty() {
+                show(&shelves);
+            }
+            asked = ("continuation", token.clone());
         }
         if shelves.is_empty()
             && let Some(outline) = first_outline
         {
             tracing::warn!(browse_id, music_only, %outline, "no rows in the TV page");
         }
-        Ok(shelves)
+        Ok((shelves, true))
     }
 
     // ── Signed-in feeds ─────────────────────────────────────────────────────
     // Nothing here goes through the metadata cache: it is all about the account. The lists are
-    // those the library reads at the same time (see `lists::Recent`).
+    // those the library reads at the same time (see `lists::Recent`), and Home is kept where the
+    // lists are, until sign-out (see `lists::Kept`).
 
     /// The newest liked songs (the first part of the list).
     async fn newest_likes(&self) -> Result<Vec<Song>, Error> {
@@ -494,14 +569,17 @@ impl YtMusic {
     }
 
     /// The radio of a liked song. Asked anonymously, like every `WEB_REMIX` request.
-    async fn station(&self, seed: Song) -> Result<Station, Error> {
-        let mix = format!("RDAMVM{}", seed.video_id);
-        let response = self.next(Some(&seed.video_id), Some(&mix)).await?;
-        Ok(Station {
-            songs: parse::radio(&response).songs,
-            related: parse::related_tab(&response),
-            seed,
-        })
+    async fn station(&self, seed: &Song) -> Result<Arc<Station>, Error> {
+        let ask = async {
+            let mix = format!("RDAMVM{}", seed.video_id);
+            let response = self.next(Some(&seed.video_id), Some(&mix)).await?;
+            Ok(Station {
+                songs: parse::radio(&response).songs,
+                related: parse::related_tab(&response),
+                seed: seed.clone(),
+            })
+        };
+        self.stations.get_or_ask(&seed.video_id, ask).await
     }
 
     /// Songs, artists and playlists YouTube Music relates to a station's seed.
@@ -516,50 +594,129 @@ impl YtMusic {
         ))
     }
 
+    /// What the titles of a saved Home depend on.
+    fn home_locale(&self) -> String {
+        let Locale { hl, gl } = self.innertube.locale();
+        format!("{hl}-{gl}")
+    }
+
     /// Quick picks and mixes from the radios of liked songs, the likes and playlists themselves,
-    /// what is related to the newest like, then the TV client's recommendations.
-    async fn personal_home(&self) -> Result<Feed, Error> {
-        let collection = async {
-            let (liked, playlists) =
-                join(self.newest_likes(), self.account_playlists(|_| ())).await;
-            let seeds = personal::seeds(liked.as_deref().unwrap_or_default(), personal::MIXES);
-            let stations = join_all(seeds.into_iter().map(|seed| self.station(seed))).await;
-            let related = match stations.iter().find_map(|s| s.as_ref().ok()) {
-                Some(station) => self.related(station).await,
-                None => Ok(Vec::new()),
-            };
-            (liked, playlists, stations, related)
+    /// what is related to the newest like, then the TV client's recommendations. Each is asked for
+    /// as soon as what it depends on is known, and shown when it is there.
+    async fn personal_home(&self, show: impl Fn(Feed, Extent)) -> Result<Feed, Error> {
+        let epoch = self.kept.epoch();
+        let locale = self.home_locale();
+        let feed = |rows: &HomeRows| Feed {
+            shelves: rows.shelves(),
+            continuation: None,
         };
-        let ((liked, playlists, stations, related), for_you, music) = join3(
-            collection,
-            self.tv_shelves(TV_HOME, true),
-            self.tv_shelves(TV_MUSIC, false),
+        // Not after the sign-in was found to be revoked on the way.
+        let show = |feed: Feed, extent| {
+            if self.session.is_signed_in() {
+                show(feed, extent);
+            }
+        };
+        let saved: Option<SavedHome> = self.kept.load(SAVED_HOME.to_owned()).await;
+        let saved = saved.filter(|saved| saved.locale == locale);
+        let saved = saved.map(|saved| saved.rows).unwrap_or_default();
+        let before = feed(&saved);
+        if has_rows(&before) {
+            show(before, Extent::Saved);
+        }
+
+        let home = Mutex::new(HomeReading::new(saved));
+        let misses = Mutex::new(Misses::default());
+        let put = |source, rows, whole| {
+            // Held while showing, so that the parts are shown in the order they are put in.
+            let mut home = lock(&home);
+            if home.put(source, rows, whole) {
+                show(feed(home.rows()), Extent::Part);
+            }
+        };
+        let miss = |what: &str, err| lock(&misses).add(what, err);
+
+        let from_likes = async {
+            let liked = match self.newest_likes().await {
+                Ok(liked) => liked,
+                Err(err) => return miss("liked songs", err),
+            };
+            put(
+                Source::Likes,
+                personal::liked_row(&liked).into_iter().collect(),
+                true,
+            );
+            let seeds = personal::seeds(&liked, personal::MIXES);
+            let radios = async {
+                let mut stations = Vec::new();
+                for station in join_all(seeds.iter().map(|seed| self.station(seed))).await {
+                    match station {
+                        Ok(station) => stations.push(Station::clone(&station)),
+                        Err(err) => miss("a radio", err),
+                    }
+                }
+                if !stations.is_empty() || seeds.is_empty() {
+                    let rows = [
+                        personal::quick_picks(&stations, &liked),
+                        personal::mixes(&stations),
+                    ];
+                    put(Source::Radios, rows.into_iter().flatten().collect(), true);
+                }
+            };
+            // Needs the first radio only: the answer `radios` is waiting for too.
+            let related = async {
+                for seed in seeds.iter().take(RELATED_TRIES) {
+                    let Ok(station) = self.station(seed).await else {
+                        continue;
+                    };
+                    return match self.related(&station).await {
+                        Ok(rows) => put(Source::Related, rows, true),
+                        Err(err) => miss("related music", err),
+                    };
+                }
+                if seeds.is_empty() {
+                    put(Source::Related, Vec::new(), true);
+                }
+            };
+            join(radios, related).await;
+        };
+        let playlists = async {
+            let row = |cards| personal::playlist_row(cards).into_iter().collect();
+            let part = |cards| put(Source::Playlists, row(cards), false);
+            match self.account_playlists(part).await {
+                Ok((cards, whole)) => put(Source::Playlists, row(cards), whole),
+                Err(err) => miss("playlists", err),
+            }
+        };
+        let tv = async |browse_id, source, music_only| {
+            let part = |rows: &[Shelf]| put(source, rows.to_vec(), false);
+            match self.tv_shelves(browse_id, music_only, part).await {
+                Ok((rows, whole)) => put(source, rows, whole),
+                Err(err) => miss(browse_id, err),
+            }
+        };
+        join4(
+            from_likes,
+            playlists,
+            tv(TV_HOME, Source::ForYou, true),
+            tv(TV_MUSIC, Source::Music, false),
         )
         .await;
 
-        let mut misses = Misses::default();
-        let liked = misses.take("liked songs", liked);
-        let (playlists, _) = misses.take("playlists", playlists);
-        let stations: Vec<Station> = stations
-            .into_iter()
-            .filter_map(|s| misses.take("a radio", s.map(Some)))
-            .collect();
-        let related = misses.take("related music", related);
-        let for_you = misses.take(TV_HOME, for_you);
-        let music = misses.take(TV_MUSIC, music);
-
-        let mut shelves: Vec<Shelf> = [
-            personal::quick_picks(&stations, &liked),
-            personal::mixes(&stations),
-            personal::liked_row(&liked),
-            personal::playlist_row(playlists),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(related)
-        .collect();
-        shelves.extend(combine(for_you, music));
-        misses.finish(shelves)
+        let home = home.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let misses = misses.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let now = feed(home.rows());
+        if home.answered {
+            // Not titles of two languages, if it was changed on the way.
+            if self.home_locale() == locale {
+                let rows = home.rows().clone();
+                self.kept
+                    .save(epoch, SAVED_HOME.to_owned(), SavedHome { locale, rows });
+            }
+        } else if has_rows(&now) {
+            // Only what was saved: no news is not an answer.
+            return misses.0.map_or(Ok(now), Err);
+        }
+        misses.finish(now.shelves)
     }
 
     /// What is related to liked songs Home did not take its related rows from, then the TV
@@ -573,14 +730,15 @@ impl YtMusic {
             if seeds.len() > 1 {
                 seeds.remove(0);
             }
-            let rows = join_all(seeds.into_iter().map(|seed| async {
+            let rows = join_all(seeds.iter().map(|seed| async {
                 let station = self.station(seed).await?;
                 self.related(&station).await
             }))
             .await;
             (liked, rows)
         };
-        let ((liked, rows), music) = join(discoveries, self.tv_shelves(TV_MUSIC, false)).await;
+        let music = self.tv_shelves(TV_MUSIC, false, |_| ());
+        let ((liked, rows), music) = join(discoveries, music).await;
 
         let mut misses = Misses::default();
         misses.take("liked songs", liked);
@@ -588,7 +746,7 @@ impl YtMusic {
         for row in rows {
             shelves.extend(misses.take("related music", row));
         }
-        shelves.extend(misses.take(TV_MUSIC, music));
+        shelves.extend(misses.take(TV_MUSIC, music).0);
         misses.finish(shelves)
     }
 
@@ -793,12 +951,14 @@ impl YtMusic {
         self.tv_browse("continuation", &token, &name).await
     }
 
-    /// Read the account's lists anew the next time (a refresh by hand).
+    /// Read the account's lists and feeds anew the next time (a refresh by hand).
     pub fn forget_recent(&self) {
         self.recent.forget();
+        self.stations.forget();
+        self.tv_rows.forget();
     }
 
-    /// The account is gone: delete the copies of its lists.
+    /// The account is gone: delete the copies of its lists and its Home.
     pub async fn forget_library(&self) {
         self.forget_recent();
         let kept = Arc::clone(&self.kept);
@@ -1343,6 +1503,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
+mod home_tests;
+#[cfg(test)]
 mod library_tests;
 
 #[cfg(test)]
@@ -1480,15 +1642,6 @@ mod tests {
         let mut misses = Misses::default();
         misses.take::<Vec<Shelf>>("rows", Err(Error::Parse("offline")));
         assert_eq!(misses.finish(vec![shelf("Mine")]).unwrap().shelves.len(), 1);
-    }
-
-    #[test]
-    fn a_row_both_pages_have_is_listed_once() {
-        let both = combine(
-            vec![shelf("Mixes"), shelf("")],
-            vec![shelf("Mixes"), shelf("New"), shelf("")],
-        );
-        assert_eq!(titles(&both), ["Mixes", "", "New", ""]);
     }
 
     /// Live check against YouTube, for the maintainer to run:

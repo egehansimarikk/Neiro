@@ -17,6 +17,8 @@ const LIKED_PARTS: usize = 5;
 
 /// What was asked for, in order: a browse id, a continuation token, a video id, or the endpoint.
 type Log = Arc<Mutex<Vec<String>>>;
+/// What is answered with HTTP 500.
+type Broken = Arc<Mutex<HashSet<String>>>;
 
 fn song_tile(id: &str) -> Value {
     json!({"playlistVideoRenderer": {"videoId": id, "title": {"simpleText": id}}})
@@ -134,7 +136,7 @@ fn query<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Answer the requests of one connection.
-async fn serve(mut stream: TcpStream, log: Log) -> std::io::Result<()> {
+async fn serve(mut stream: TcpStream, log: Log, broken: Broken) -> std::io::Result<()> {
     let mut buffer = Vec::new();
     loop {
         let head = loop {
@@ -168,7 +170,12 @@ async fn serve(mut stream: TcpStream, log: Log) -> std::io::Result<()> {
         buffer.drain(..head + length);
         tokio::time::sleep(LATENCY).await;
         let body = answer(&asked).to_string();
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        let fails = lock(&broken).contains(&asked);
+        let status = if fails { "500 Oops" } else { "200 OK" };
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
         stream.write_all((head + &body).as_bytes()).await?;
     }
 }
@@ -178,6 +185,7 @@ pub(super) struct Fixture {
     pub store: Arc<Store>,
     origin: String,
     pub log: Log,
+    pub broken: Broken,
 }
 
 impl Fixture {
@@ -200,9 +208,11 @@ impl Fixture {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let log = Log::default();
         let served = Arc::clone(&log);
+        let broken = Broken::default();
+        let fails = Arc::clone(&broken);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, Arc::clone(&served)));
+                tokio::spawn(serve(stream, Arc::clone(&served), Arc::clone(&fails)));
             }
         });
         Self {
@@ -210,6 +220,7 @@ impl Fixture {
             paths,
             origin,
             log,
+            broken,
         }
     }
 

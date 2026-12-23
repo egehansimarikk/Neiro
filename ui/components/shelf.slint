@@ -33,6 +33,10 @@ export component Shelf {
     in property <[CardData]> cards;
     in property <length> card-size: 168px;
 
+    in property <length> gap: 8px;
+    // How far the cards are scrolled (0 or less).
+    in-out property <length> scroll-x <=> scroll.content_x;
+
     callback card-clicked(card: CardData);
     callback card-play(card: CardData);
 
@@ -44,14 +48,14 @@ export component Shelf {
             overline: root.overline;
         }
 
-        ScrollView {
+        scroll := ScrollView {
             height: root.card-size + 64px;
             vertical_scrollbar_policy: always_off;
             content_width: row.preferred-width;
             content_height: self.visible_height;
 
             row := HorizontalLayout {
-                spacing: 8px;
+                spacing: root.gap;
                 height: root.card-size + 56px;
 
                 for card in root.cards: MediaCard {

@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    ops::Range,
     rc::{Rc, Weak},
 };
 
@@ -33,6 +34,13 @@ pub(super) fn shelf_kind(kind: model::ShelfKind) -> ShelfKind {
 const FIRST_ROWS: usize = 24;
 /// A list that differs in more rows than this is shown anew.
 const MAX_ROW_CHANGES: usize = 64;
+
+/// The songs of a feed's row that are shown (see `ShelfSection`).
+const SHELF_SONGS: usize = 12;
+/// The tiles, of this many of Home's first rows, whose artwork is fetched without waiting to hear
+/// what is on screen.
+const FIRST_SHELVES: usize = 3;
+const FIRST_TILES: usize = 8;
 
 /// A row of a list on screen.
 trait Row: Clone + PartialEq {
@@ -70,7 +78,13 @@ macro_rules! pictured {
         }
     )*};
 }
-pictured!(TrackData);
+pictured!(TrackData, CardData);
+
+impl Row for ShelfData {
+    fn is(&self, other: &Self) -> bool {
+        (self.kind, &self.title, &self.strapline) == (other.kind, &other.title, &other.strapline)
+    }
+}
 
 /// Give the rows without artwork that of the same track or tile in `old`.
 fn keep_artwork<T: Pictured>(old: &[T], new: &mut [T]) {
@@ -240,6 +254,8 @@ pub(super) struct Bound {
     pub card_info: HashMap<String, Card>,
     /// The rows of the long lists last said to be on or near the screen.
     on_screen: HashMap<String, (i32, i32)>,
+    /// The rows of Home on or near the screen, with their tiles that are.
+    pub shelves_on_screen: Vec<(ShelfData, i32, i32)>,
 }
 
 impl Bound {
@@ -269,6 +285,46 @@ fn update_rows<T: Clone + 'static>(
             {
                 model.set_row_data(row, data);
             }
+        }
+    }
+}
+
+/// Whether two rows show the same models. Titles do not tell: TV's rows may have none.
+fn same_models(a: &ShelfData, b: &ShelfData) -> bool {
+    a.songs == b.songs && a.cards == b.cards
+}
+
+/// Bring the model on screen up to date with `rows`, or give them back for a new one.
+fn refresh_model<T: Pictured + 'static>(
+    on_screen: &ModelRc<T>,
+    mut rows: Vec<T>,
+) -> Result<(), Vec<T>> {
+    let old: Vec<T> = on_screen.iter().collect();
+    if old.is_empty() && rows.is_empty() {
+        return Ok(());
+    }
+    keep_artwork(&old, &mut rows);
+    match on_screen.as_any().downcast_ref::<VecModel<T>>() {
+        Some(model) => update_in_place(model, &old, rows),
+        None => Err(rows),
+    }
+}
+
+/// Look up the artwork (by row id) of the rows `rows` of a model, and show what is there.
+/// The rest is shown when it arrives.
+fn fetch_artwork<T: Pictured + 'static>(
+    model: &ModelRc<T>,
+    rows: Range<usize>,
+    mut art: impl FnMut(&str) -> Image,
+) {
+    for row in rows.start..rows.end.min(model.row_count()) {
+        let Some(mut data) = model.row_data(row) else {
+            continue;
+        };
+        let image = art(data.id());
+        if image.size().width > 0 && image != *data.picture() {
+            *data.cover() = image;
+            model.set_row_data(row, data);
         }
     }
 }
@@ -393,6 +449,11 @@ impl Controller {
     }
 
     pub(super) fn card_row(&mut self, card: &Card, size: u32) -> CardData {
+        let art = self.art(card.thumbnail.as_deref(), size);
+        self.card_with(card, art)
+    }
+
+    fn card_with(&mut self, card: &Card, art: Image) -> CardData {
         self.bound.card_info.insert(card.id.clone(), card.clone());
         CardData {
             id: card.id.as_str().into(),
@@ -400,7 +461,7 @@ impl Controller {
             subtitle: card.subtitle.as_str().into(),
             keepable: self.cache.is_some() && card.kind != model::CardKind::Artist,
             kept: self.offline.lists.contains(&card.id),
-            cover: self.art(card.thumbnail.as_deref(), size),
+            cover: art,
             kind: match card.kind {
                 model::CardKind::Album => CardKind::Album,
                 model::CardKind::Playlist => CardKind::Playlist,
@@ -441,6 +502,113 @@ impl Controller {
             })
             .collect();
         ModelRc::new(VecModel::from(rows))
+    }
+
+    /// The artwork at `size` if it is in memory; nothing is downloaded.
+    fn art_in_memory(&self, thumbnail: Option<&str>, size: u32) -> Image {
+        thumbnail.map_or_else(Image::default, |url| {
+            self.covers.in_memory(&model::sized_thumbnail(url, size))
+        })
+    }
+
+    /// The model for Home's rows, or `None` when the one on screen has been brought up to date:
+    /// rows and tiles that stay keep their place and artwork. Artwork is only fetched for the
+    /// first rows; for the others when they are scrolled to ([`Self::shelf_shown`]).
+    pub(super) fn home_model(
+        &mut self,
+        on_screen: &ModelRc<ShelfData>,
+        shelves: &[Shelf],
+    ) -> Option<ModelRc<ShelfData>> {
+        let old: Vec<ShelfData> = on_screen.iter().collect();
+        let mut unclaimed = old.clone();
+        let mut rows: Vec<ShelfData> = Vec::with_capacity(shelves.len());
+        // The rows on screen, as they were and as they are now.
+        let mut seen = std::mem::take(&mut self.bound.shelves_on_screen);
+        let mut still_seen = Vec::with_capacity(seen.len());
+        for shelf in shelves.iter().filter(|shelf| !shelf.items.is_empty()) {
+            let mut row = ShelfData {
+                title: shelf.title.as_str().into(),
+                strapline: shelf.strapline.as_str().into(),
+                personal: shelf.personal,
+                kind: shelf_kind(shelf.kind),
+                ..ShelfData::default()
+            };
+            let (mut songs, mut cards) = (Vec::new(), Vec::new());
+            for item in &shelf.items {
+                match item {
+                    Item::Song(song) => {
+                        let index = self.tracks.add_song(song);
+                        let thumbnail =
+                            self.tracks.song(index).and_then(|s| s.thumbnail.as_deref());
+                        songs.push(self.track_row(index, self.art_in_memory(thumbnail, ROW)));
+                    }
+                    Item::Card(card) => {
+                        let art = self.art_in_memory(card.thumbnail.as_deref(), CARD);
+                        cards.push(self.card_with(card, art));
+                    }
+                }
+            }
+            let before = unclaimed.iter().position(|other| other.is(&row));
+            let before = before.map(|i| unclaimed.remove(i)).unwrap_or_default();
+            row.songs = match refresh_model(&before.songs, songs) {
+                Ok(()) => before.songs.clone(),
+                Err(songs) => self.bound.tracks(songs),
+            };
+            row.cards = match refresh_model(&before.cards, cards) {
+                Ok(()) => before.cards.clone(),
+                Err(cards) => self.bound.cards(cards),
+            };
+            if let Some(i) = seen
+                .iter()
+                .position(|(shelf, ..)| same_models(shelf, &before))
+            {
+                let (_, first, last) = seen.swap_remove(i);
+                still_seen.push((row.clone(), first, last));
+            }
+            rows.push(row);
+        }
+        let last = i32::try_from(FIRST_TILES).unwrap_or(i32::MAX) - 1;
+        for row in rows.iter().take(FIRST_SHELVES) {
+            self.fetch_shelf(row, 0, last);
+        }
+        // Other tiles may be in the places on screen now.
+        for (row, first, last) in &still_seen {
+            self.fetch_shelf(row, *first, *last);
+        }
+        self.bound.shelves_on_screen = still_seen;
+        if let Some(model) = on_screen.as_any().downcast_ref::<VecModel<ShelfData>>() {
+            rows = update_in_place(model, &old, rows).err()?;
+        }
+        Some(ModelRc::new(VecModel::from(rows)))
+    }
+
+    /// Fetch the artwork of a row's songs and of its tiles `first..=last`.
+    fn fetch_shelf(&mut self, shelf: &ShelfData, first: i32, last: i32) {
+        let place = |i: i32| usize::try_from(i).unwrap_or(0);
+        fetch_artwork(&shelf.songs, 0..SHELF_SONGS, |id| {
+            let url = self.tracks.thumbnail_of(id).map(str::to_owned);
+            self.art(url.as_deref(), ROW)
+        });
+        let tiles = place(first)..place(last.saturating_add(1));
+        fetch_artwork(&shelf.cards, tiles, |id| {
+            let card = self.bound.card_info.get(id);
+            let url = card.and_then(|c| c.thumbnail.clone());
+            self.art(url.as_deref(), CARD)
+        });
+    }
+
+    /// A row of Home is on screen or close to it, and so are its tiles `first..=last`; or it no
+    /// longer is, when `last` is negative.
+    pub(super) fn shelf_shown(&mut self, shelf: &ShelfData, first: i32, last: i32) {
+        self.bound
+            .shelves_on_screen
+            .retain(|(other, ..)| !same_models(other, shelf));
+        if last >= 0 {
+            self.bound
+                .shelves_on_screen
+                .push((shelf.clone(), first, last));
+            self.fetch_shelf(shelf, first, last);
+        }
     }
 
     /// Artwork `url` has arrived: put it into every row that asked for it.
@@ -565,6 +733,55 @@ mod tests {
                 assert_eq!(row.cover.size().width > 0, had, "{} in {ids:?}", row.id);
             }
         }
+    }
+
+    #[test]
+    fn a_new_shelf_leaves_the_others_as_they_are() {
+        let tile = |id: &str| CardData {
+            id: id.into(),
+            ..CardData::default()
+        };
+        let shelf = |title: &str, tiles: &[&str]| ShelfData {
+            title: title.into(),
+            cards: ModelRc::new(VecModel::from_iter(tiles.iter().map(|id| tile(id)))),
+            ..ShelfData::default()
+        };
+        // Two without a title, as TV's rows may be.
+        let old = [shelf("Liked", &["a"]), shelf("", &["b"]), shelf("", &["c"])];
+        assert!(!same_models(&old[1], &old[2]));
+        let model = VecModel::from(old.to_vec());
+        let mixes = shelf("Mixes", &["m"]);
+        let new = vec![mixes, old[0].clone(), old[1].clone(), old[2].clone()];
+        assert!(update_in_place(&model, &old, new).is_ok());
+        let shown: Vec<ShelfData> = model.iter().collect();
+        assert_eq!(shown[0].title, "Mixes");
+        assert!(old.iter().zip(&shown[1..]).all(|(a, b)| same_models(a, b)));
+
+        // A row's tiles change within the model that is on screen, and keep their artwork.
+        let art = Image::from_rgba8(slint::SharedPixelBuffer::new(4, 4));
+        fetch_artwork(&old[0].cards, 0..9, |_| art.clone());
+        assert!(refresh_model(&old[0].cards, vec![tile("n"), tile("a")]).is_ok());
+        let tiles: Vec<CardData> = shown[1].cards.iter().collect();
+        assert_eq!((tiles[0].id.as_str(), tiles[1].id.as_str()), ("n", "a"));
+        assert_eq!(tiles[0].cover.size().width, 0);
+        assert_eq!(tiles[1].cover.size().width, 4);
+        // Nothing in place of nothing is no change.
+        assert!(refresh_model(&ModelRc::<CardData>::default(), Vec::new()).is_ok());
+    }
+
+    #[test]
+    fn artwork_is_looked_up_only_for_the_tiles_near_the_screen() {
+        let tiles = ["a", "b", "c", "d"].map(|id| CardData {
+            id: id.into(),
+            ..CardData::default()
+        });
+        let model = ModelRc::new(VecModel::from(tiles.to_vec()));
+        let mut asked = Vec::new();
+        fetch_artwork(&model, 1..3, |id| {
+            asked.push(id.to_owned());
+            Image::default()
+        });
+        assert_eq!(asked, ["b", "c"]);
     }
 
     #[test]

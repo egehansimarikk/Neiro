@@ -50,7 +50,7 @@ use crate::{
     storage::{AppPaths, Cache, Store, TrackRecord, Writer, presets::PresetDir},
     ui::{
         AppState, AppWindow, AuthState, BrowserState, EffectParam, EqState, LoadState, NoticeKind,
-        Page, PlayerState, PlaylistState, SearchFilter, UpdateState, artwork::Artwork,
+        Page, PlayerState, PlaylistState, SearchFilter, ShelfData, UpdateState, artwork::Artwork,
         theme::ThemeEngine,
     },
     ytm::{
@@ -96,6 +96,12 @@ const APP_ID: &str = "io.github.egehansimarikk.Neiro";
 
 /// An answer from the I/O runtime.
 enum Msg {
+    /// The saved copy of a feed, or what has been read of it so far.
+    FeedPart {
+        generation: u64,
+        feed: Feed,
+        extent: Extent,
+    },
     Feed {
         kind: FeedKind,
         generation: u64,
@@ -556,6 +562,11 @@ impl Controller {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
+            Msg::FeedPart {
+                generation,
+                feed,
+                extent,
+            } => self.on_home_part(generation, feed, extent),
             Msg::Feed {
                 kind,
                 generation,
@@ -798,6 +809,11 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
                              last: i32| {
         c.rows_shown(&list, first, last)
     });
+    on!(
+        app,
+        on_shelf_shown,
+        |c, shelf: ShelfData, first: i32, last: i32| { c.shelf_shown(&shelf, first, last) }
+    );
     on!(app, on_autoplay_changed, |c, on: bool| {
         c.set_autoplay(on)
     });

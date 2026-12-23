@@ -10,9 +10,13 @@ use std::{
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{
-    ui::{AppState, CardData, LoadState, NoticeKind, Page, PageData, PlayerState, SearchFilter},
+    ui::{
+        AppState, AuthState, CardData, LoadState, NoticeKind, Page, PageData, PlayerState,
+        SearchFilter,
+    },
     ytm::{
         self, LibraryPart, YtMusic,
+        api::HOME_TTL,
         lists::{Extent, splice},
         model::{self, Card, CardKind, Feed, Item, Radio, Shelf, ShelfKind, editable_playlist},
     },
@@ -74,9 +78,42 @@ struct LibraryLoad {
     edits: HashMap<usize, bool>,
 }
 
+/// Reading Home.
+#[derive(Default)]
+struct HomeLoad {
+    running: bool,
+    /// Something of it is on screen.
+    shown: bool,
+    /// All of it is.
+    whole: bool,
+    /// When all of it was last read.
+    read_at: Option<Instant>,
+}
+
+impl HomeLoad {
+    /// Whether to put `extent` of Home on screen. What is there already is no older than a saved
+    /// copy, and a whole Home does not shrink to the start of the next one.
+    fn wants(&self, extent: Extent) -> bool {
+        match extent {
+            Extent::Saved => !self.shown,
+            Extent::Part => !self.whole,
+            Extent::Whole => true,
+        }
+    }
+
+    /// Whether to read it anew when it is opened. One that never loaded has its own button.
+    fn is_outdated(&self) -> bool {
+        self.shown
+            && !self.running
+            && self
+                .read_at
+                .is_none_or(|read_at| read_at.elapsed() >= HOME_TTL)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Content {
-    home_loaded: bool,
+    home: HomeLoad,
     pub explore_requested: bool,
     /// Bumped on every change of language: older answers are dropped.
     pub feeds_generation: u64,
@@ -163,6 +200,13 @@ fn with_edits(mut list: Vec<usize>, edits: &HashMap<usize, bool>) -> Vec<usize> 
     all
 }
 
+/// Whether the row the account's banner comes from is still on its way.
+fn awaits_hero(shelves: &[Shelf], extent: Extent) -> bool {
+    extent == Extent::Part
+        && shelves.iter().any(|s| s.personal)
+        && !shelves.iter().any(|s| s.kind == ShelfKind::Mixes)
+}
+
 /// Take the first tile of the first row of tiles as the banner, with the row it came from. The
 /// account's list of playlists stays whole.
 fn take_hero(shelves: &mut [Shelf]) -> Option<(ShelfKind, String, Card)> {
@@ -195,13 +239,30 @@ impl Controller {
     pub(super) fn load_feed(&mut self, kind: FeedKind) {
         let generation = self.content.feeds_generation;
         match kind {
-            FeedKind::Home => self.set_app(|app| app.set_home_state(LoadState::Loading)),
+            FeedKind::Home => {
+                if self.content.home.running {
+                    return;
+                }
+                self.content.home.running = true;
+                // What is there stays in its place until something newer arrives.
+                if !self.content.home.shown {
+                    self.set_app(|app| app.set_home_state(LoadState::Loading));
+                }
+            }
             FeedKind::Explore => self.content.explore_requested = true,
         }
-        let yt = Arc::clone(&self.yt);
+        let (yt, tx) = (Arc::clone(&self.yt), self.tx.clone());
         self.spawn(async move {
+            let show = |feed, extent| {
+                // The receiver only disappears when the app is closing.
+                let _ = tx.send(Msg::FeedPart {
+                    generation,
+                    feed,
+                    extent,
+                });
+            };
             let result = match kind {
-                FeedKind::Home => yt.home().await,
+                FeedKind::Home => yt.home(show).await,
                 FeedKind::Explore => yt.explore().await,
             };
             Msg::Feed {
@@ -212,6 +273,45 @@ impl Controller {
         });
     }
 
+    /// The saved Home, or what has been read of it so far.
+    pub(super) fn on_home_part(&mut self, generation: u64, feed: Feed, extent: Extent) {
+        if generation == self.content.feeds_generation
+            && self.content.home.wants(extent)
+            && !feed.shelves.is_empty()
+        {
+            self.show_home(feed, extent);
+        }
+    }
+
+    /// Home, changing only what differs on screen.
+    fn show_home(&mut self, mut feed: Feed, extent: Extent) {
+        let hero = if awaits_hero(&feed.shelves, extent) {
+            None
+        } else {
+            take_hero(&mut feed.shelves)
+        };
+        let (row, overline, card) = hero.map_or(
+            (ShelfKind::Server, String::new(), None),
+            |(kind, title, card)| (kind, title, Some(card)),
+        );
+        let data = card
+            .as_ref()
+            .map_or_else(CardData::default, |c| self.card_row(c, LARGE));
+        self.content.hero = card;
+        self.content.home.shown = true;
+        self.content.home.whole = extent == Extent::Whole;
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        app.set_hero(data);
+        app.set_hero_kind(shelf_kind(row));
+        app.set_hero_overline(overline.into());
+        if let Some(shelves) = self.home_model(&app.get_home_shelves(), &feed.shelves) {
+            app.set_home_shelves(shelves);
+        }
+        app.set_home_state(LoadState::Ready);
+    }
+
+    /// Nothing more of a feed is coming.
     pub(super) fn on_feed(
         &mut self,
         kind: FeedKind,
@@ -221,47 +321,40 @@ impl Controller {
         if generation != self.content.feeds_generation {
             return;
         }
-        let mut feed = match result {
-            Ok(feed) => feed,
-            Err(err) => {
-                tracing::warn!(%err, ?kind, "could not load the feed");
-                match kind {
-                    FeedKind::Home if !self.content.home_loaded => {
-                        self.set_app(|app| app.set_home_state(LoadState::Failed));
-                    }
-                    // What was there stays; only the spinner goes.
-                    FeedKind::Home => self.set_app(|app| app.set_home_state(LoadState::Ready)),
-                    FeedKind::Explore => self.content.explore_requested = false,
-                }
+        if kind == FeedKind::Home {
+            self.content.home.running = false;
+            if self.sign_in_was_revoked() {
+                self.on_signed_out();
                 return;
             }
-        };
-        match kind {
-            FeedKind::Home => {
-                self.content.home_loaded = true;
-                let hero = take_hero(&mut feed.shelves);
-                let (row, overline, card) = hero
-                    .map_or((ShelfKind::Server, String::new(), None), |(k, t, c)| {
-                        (k, t, Some(c))
-                    });
-                let data = card
-                    .as_ref()
-                    .map_or_else(CardData::default, |c| self.card_row(c, LARGE));
-                self.content.hero = card;
-                let shelves = self.shelves_model(&feed.shelves);
-                self.set_app(|app| {
-                    app.set_hero(data);
-                    app.set_hero_kind(shelf_kind(row));
-                    app.set_hero_overline(overline.into());
-                    app.set_home_shelves(shelves);
-                    app.set_home_state(LoadState::Ready);
-                });
+        }
+        match (kind, result) {
+            (FeedKind::Home, Ok(feed)) => {
+                self.content.home.read_at = Some(Instant::now());
+                self.show_home(feed, Extent::Whole);
             }
-            FeedKind::Explore => {
+            (FeedKind::Explore, Ok(feed)) => {
                 let shelves = self.shelves_model(&feed.shelves);
                 self.set_app(|app| app.set_explore_shelves(shelves));
             }
+            (_, Err(err)) => {
+                tracing::warn!(%err, ?kind, "could not load the feed");
+                match kind {
+                    // What was there stays.
+                    FeedKind::Home if self.content.home.shown => self.content.home.read_at = None,
+                    FeedKind::Home => self.set_app(|app| app.set_home_state(LoadState::Failed)),
+                    FeedKind::Explore => self.content.explore_requested = false,
+                }
+            }
         }
+    }
+
+    /// The window shows an account that has gone since.
+    fn sign_in_was_revoked(&self) -> bool {
+        !self.yt.session().is_signed_in()
+            && self
+                .window()
+                .is_some_and(|w| w.global::<AuthState>().get_signed_in())
     }
 
     // ── Search ──────────────────────────────────────────────────────────────
@@ -625,6 +718,7 @@ impl Controller {
             self.content.history.clear();
         }
         match page {
+            Page::Home if self.content.home.is_outdated() => self.load_feed(FeedKind::Home),
             Page::Explore if !self.content.explore_requested => self.load_feed(FeedKind::Explore),
             Page::Library if !self.content.library_requested => self.load_library(),
             Page::Audio => self.request_cache_size(),
@@ -657,7 +751,8 @@ impl Controller {
     /// Take the feeds off the screen, so a signed-out account's do not linger if the next
     /// request fails.
     pub(super) fn clear_feeds(&mut self) {
-        self.content.home_loaded = false;
+        self.content.home = HomeLoad::default();
+        self.bound.shelves_on_screen.clear();
         self.content.hero = None;
         self.content.pages.clear();
         self.set_app(|app| {
@@ -680,6 +775,8 @@ impl Controller {
             self.request_page(&detail_id);
         }
         self.content.explore_requested = false;
+        // The answer on its way will be dropped.
+        self.content.home.running = false;
         self.load_feed(FeedKind::Home);
         self.load_feed(FeedKind::Explore);
     }
@@ -999,6 +1096,48 @@ mod tests {
         assert!(!is_playlist("MPREb_album"));
         assert!(!is_playlist("UCartist"));
         assert!(is_liked_list("TV:VLLM") && !is_liked_list("TV:VLPLa"));
+    }
+
+    #[test]
+    fn a_home_on_screen_is_not_replaced_by_less_of_it() {
+        let mut home = HomeLoad::default();
+        assert!(home.wants(Extent::Saved) && home.wants(Extent::Part));
+        home.shown = true;
+        assert!(!home.wants(Extent::Saved) && home.wants(Extent::Part));
+        home.whole = true;
+        assert!(!home.wants(Extent::Part) && home.wants(Extent::Whole));
+    }
+
+    #[test]
+    fn opening_home_again_reads_it_anew_only_when_it_is_old() {
+        let mut home = HomeLoad::default();
+        // Nothing has been asked for yet, or it failed.
+        assert!(!home.is_outdated());
+        home.shown = true;
+        assert!(home.is_outdated());
+        home.running = true;
+        assert!(!home.is_outdated());
+        home.running = false;
+        home.read_at = Some(Instant::now());
+        assert!(!home.is_outdated());
+        home.read_at = Instant::now().checked_sub(HOME_TTL);
+        assert!(home.is_outdated());
+    }
+
+    #[test]
+    fn the_banner_waits_for_the_mixes_but_not_on_the_public_home() {
+        let row = |kind, personal| Shelf {
+            kind,
+            personal,
+            ..Shelf::default()
+        };
+        let mut shelves = vec![row(ShelfKind::Liked, true), row(ShelfKind::Server, true)];
+        assert!(awaits_hero(&shelves, Extent::Part));
+        // There may be none at all.
+        assert!(!awaits_hero(&shelves, Extent::Whole));
+        shelves.push(row(ShelfKind::Mixes, true));
+        assert!(!awaits_hero(&shelves, Extent::Part));
+        assert!(!awaits_hero(&[row(ShelfKind::Server, false)], Extent::Part));
     }
 
     #[test]

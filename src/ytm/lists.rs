@@ -94,7 +94,8 @@ where
 
 type Slot<T> = Arc<tokio::sync::Mutex<Option<(Instant, Arc<T>)>>>;
 
-/// The answers of the last moments, by what was asked.
+/// The answers of the last moments (the account's lists, Home's radios and rows), by what was
+/// asked.
 pub(super) struct Recent<T>(Mutex<HashMap<String, Slot<T>>>);
 
 impl<T> Default for Recent<T> {

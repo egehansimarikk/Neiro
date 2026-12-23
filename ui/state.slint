@@ -232,6 +232,7 @@ export global AppState {
     callback play-list(list: string, index: int); // "detail", "liked" or "offline", from this row on
     callback list-changed(list: string); // its filter or sort
     callback rows-shown(list: string, first: int, last: int); // on or near the screen
+    callback shelf-shown(shelf: ShelfData, first: int, last: int); // a row of Home, and its tiles, likewise; `last` is -1 when it no longer is
     callback play-card(id: string, shuffle: bool);
     callback open-page(id: string);
     callback back();
