@@ -68,7 +68,7 @@ src/
                    (queue, engine, radio, lyrics), content.rs (home, explore, search, pages,
                    library), listing.rs (filter / sort of long track lists, pure), playlists.rs
                    (playlist memberships, "Add to playlists" and "New playlist" dialogs), account.rs (sign-in, likes), identity.rs (account name/avatar),
-                   models.rs (tracks, Slint models),
+                   models.rs (tracks, Slint models), nav.rs (back / forward history, the mouse's side buttons),
                    covers.rs (artwork cache + download + decode), settings.rs (what is persisted),
                    session.rs (the playback session: saved while running, restored paused),
                    offline.rs (what is cached or kept offline, the audio limit), prefetch.rs
@@ -244,6 +244,7 @@ types from the domain modules.
 | Visualizer | Shown only in the Now Playing view (owner request: not in the player bar). The callback pushes mono samples (after the EQ, **before** the volume) into an `rtrb` ring only while an atomic says someone watches; a new ring per output. The UI timer runs `realfft` (2048 points, 28 log bands) only while the bars are visible. | bars do not shrink with the volume; no cost when hidden |
 | Tray and window (owner request, 2026-12-07) | `ksni` (StatusNotifierItem), off by default. The icon is drawn in code (`pixmap`, after the SVG: change both) and published without an icon name, which Plasma would prefer and show as "?" when not installed. The event loop is `run_event_loop_until_quit`; closing quits unless "close to tray" is on **and** the icon is registered. A hidden window with no tray is shown again. Menu labels come from the `TrayText` Slint global. On Wayland, hiding destroys the window and the backend does not re-apply size limits, hence `AppState.window-epoch`. | never leave Neiro running with no way back |
 | Closing (owner request, 2026-12-08) | `Controller::quit` (window close, tray Quit, restart-after-update) sets the `shutdown` flag, pauses the output, hides the window, then ends the event loop; cleanup runs behind the hidden window. Waits are bounded: settings and session writes 500 ms each (they run at the same time), cache index 150 ms, mixer 100 ms, I/O runtime 150 ms (it drops all async work). No new cache writes while closing; no `tokio-util`. | closing must feel instant, also with a slow disk, network or audio server |
+| Back and forward (owner request, 2026-12-24) | One `nav::History` for the detail page's Back button and the mouse's side buttons; the navigation rail counts as a visit, and a new place ends the way forward. Kept in memory only; a new sign-in and sign-out drop the detail pages from it. Search is part of Explore, not a place of its own; pages open at the top (scroll is not kept). winit reports Back / Forward on Wayland (`BTN_SIDE`/`BTN_BACK`, `BTN_EXTRA`/`BTN_FORWARD`) and X11 (8, 9), and Slint passes them on, but any `TouchArea` under the pointer grabs them. So `wire_side_buttons` takes just these two in Slint's winit event filter, before hit-testing (feature `unstable-winit-030`, hence the `~1.19.1` pin). They do nothing behind a dialog or in the mini player; Back closes Now Playing first. | works over cards, rows and text fields, and leaves clicks and drags alone |
 | Mini player | The same window, resized to 420×120 (a second window would need its own copy of every Slint global). `always-on-top` is set, but Wayland has no protocol for it: there it only works through the compositor's window menu. | |
 | Updates (M4) | Self-updater from GitHub Releases, installing the package format that owns the running binary via `pkexec` (never bare `sudo`). See "Packaging & self-updater" below. | one-click updates on every supported distro family |
 
@@ -364,7 +365,7 @@ package manager". If no package manager owns it → portable `.tar.gz`.
 
 ## Dependency pins
 
-Current (M1–M3): `slint` / `slint-build` 1.19.1 (MSRV 1.95), `material-colors` 0.5.0 (`quantize`),
+Current (M1–M3): `slint` / `slint-build` ~1.19.1 (MSRV 1.95; `unstable-winit-030`), `material-colors` 0.5.0 (`quantize`),
 `thiserror` 2, `anyhow` 1, `tracing` 0.1, `tracing-subscriber` 0.3, `symphonia` 0.6.1 (default
 features + `isomp4`, `aac`, `mp3`), `cpal` 0.18.2 (`pipewire`), `rtrb` 0.4.1,
 `crossbeam` 0.8.5, `biquad` 0.6.0, `rubato` 5.1.0 + `audioadapter-buffers` 5.2, `reqwest` 0.13.5

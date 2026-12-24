@@ -11,6 +11,7 @@ mod desktop;
 mod identity;
 mod listing;
 mod models;
+mod nav;
 mod offline;
 mod playback;
 mod playlists;
@@ -33,7 +34,10 @@ use std::{
 
 use anyhow::Context as _;
 use crossbeam::channel::{self, Receiver, Sender};
-use slint::{ComponentHandle, SharedString, Timer, TimerMode};
+use slint::{
+    ComponentHandle, SharedString, Timer, TimerMode,
+    winit_030::{EventResult, WinitWindowAccessor},
+};
 use tokio::runtime::Handle;
 
 use crate::{
@@ -69,6 +73,7 @@ use self::{
     desktop::Desktop,
     identity::Identity,
     models::{Bound, External, Tracks},
+    nav::SideButton,
     offline::Offline,
     playback::Playback,
     playlists::{Created, Playlists},
@@ -350,6 +355,7 @@ pub fn run(
     )?));
 
     wire_callbacks(&window, &controller);
+    wire_side_buttons(&window);
     {
         let controller = Rc::clone(&controller);
         window.window().on_close_requested(move || {
@@ -777,6 +783,26 @@ fn with(controller: &Rc<RefCell<Controller>>, f: impl FnOnce(&mut Controller)) {
     }
 }
 
+/// Take the mouse's Back and Forward buttons before the page sees them: a `TouchArea` grabs
+/// whatever button is pressed on it, so an element behind the page would miss most presses.
+/// Every other event goes on to Slint untouched.
+fn wire_side_buttons(window: &AppWindow) {
+    let weak = window.as_weak();
+    window.window().on_winit_window_event(move |_, event| {
+        let Some(button) = nav::side_button(event) else {
+            return EventResult::Propagate;
+        };
+        if let Some(window) = weak.upgrade() {
+            match button {
+                SideButton::Back => window.invoke_step_back(),
+                SideButton::Forward => window.invoke_step_forward(),
+                SideButton::Released => {}
+            }
+        }
+        EventResult::PreventDefault
+    });
+}
+
 fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     let app = window.global::<AppState>();
     let player = window.global::<PlayerState>();
@@ -832,6 +858,7 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
         c.open_page(&id)
     });
     on!(app, on_back, |c| { c.back() });
+    on!(app, on_forward, |c| { c.forward() });
     on!(app, on_page_shown, |c, page: Page| { c.page_shown(page) });
     on!(app, on_reload, |c, page: Page| { c.reload(page) });
     on!(app, on_toggle_like, |c, id: SharedString| {

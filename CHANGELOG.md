@@ -2,6 +2,16 @@
 
 ## 0.1.9 — 2026-12-24
 
+### Navigation
+
+- The mouse's Back and Forward buttons move through the pages you visited, on Wayland and X11. They
+  work with the pointer anywhere in the window, also over tiles, songs and text fields.
+- The Back button on album, playlist and artist pages follows the same history, which now also
+  remembers switching between Home, Explore, Library and EQ & Audio.
+- With Now Playing open, the mouse's Back button closes it first. The buttons do nothing while a
+  dialog or the mini player is open.
+- Signing in or out removes album, playlist and artist pages from the history.
+
 ### Explore, search and detail pages
 
 - Explore, search results and album, playlist and artist pages fetch artwork only for what is on or

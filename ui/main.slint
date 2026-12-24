@@ -85,6 +85,28 @@ export component AppWindow inherits MaterialWindow {
         }
     }
 
+    // The mouse's Back and Forward buttons. Nothing moves behind a dialog or the mini player.
+    property <bool> steps-blocked: AppState.mini || root.dialog-open || root.update-open
+        || root.playlists-open || root.new-playlist-open || root.browser-open;
+
+    public function step-back() {
+        if root.steps-blocked {
+            return;
+        }
+        if AppState.now-playing-open {
+            // Like Escape: the page underneath comes back first.
+            AppState.now-playing-open = false;
+        } else {
+            AppState.back();
+        }
+    }
+
+    public function step-forward() {
+        if !root.steps-blocked && !AppState.now-playing-open {
+            AppState.forward();
+        }
+    }
+
     function apply-theme-mode() {
         Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }

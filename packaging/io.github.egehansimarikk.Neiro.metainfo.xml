@@ -64,6 +64,8 @@
     <release version="0.1.9" date="2026-12-24">
       <description>
         <ul>
+          <li>The mouse's Back and Forward buttons move through the pages you visited</li>
+          <li xml:lang="tr">Farenin Geri ve İleri düğmeleri ziyaret ettiğiniz sayfalar arasında gezinir</li>
           <li>Explore, search and the album, playlist and artist pages fetch artwork only for what is on or near the screen</li>
           <li xml:lang="tr">Keşfet, arama ve albüm, çalma listesi ile sanatçı sayfaları kapakları yalnızca ekranda veya ekrana yakın olanlar için indirir</li>
           <li>Refreshing Explore or an open page redraws only what changed</li>

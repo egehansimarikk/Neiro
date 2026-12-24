@@ -27,6 +27,7 @@ use super::{
     covers::LARGE,
     listing::{Listing, Order},
     models::{DETAIL, EXPLORE, HOME, shelf_kind},
+    nav::History,
 };
 
 /// Search this long after the last keystroke.
@@ -42,11 +43,18 @@ pub(super) enum FeedKind {
     Explore,
 }
 
-/// Where "back" returns to.
+/// A place "back" and "forward" lead to. A search is part of Explore.
 #[derive(Debug, Clone, PartialEq)]
 enum View {
     Tab(Page),
     Detail(String),
+}
+
+impl Default for View {
+    /// What the app opens with.
+    fn default() -> Self {
+        Self::Tab(Page::Home)
+    }
 }
 
 /// A page as read so far.
@@ -122,7 +130,7 @@ pub(super) struct Content {
     search_due: Option<Instant>,
     search_generation: u64,
     detail_id: String,
-    history: Vec<View>,
+    history: History<View>,
     pages: HashMap<String, Loaded>,
     /// Pages being read, so that opening one again does not ask twice.
     loading: HashSet<String>,
@@ -450,24 +458,11 @@ impl Controller {
 
     // ── Pages ───────────────────────────────────────────────────────────────
 
-    /// What is on screen now, to come back to.
-    fn current_view(&self) -> Option<View> {
-        let page = self.window()?.global::<AppState>().get_page();
-        Some(if page == Page::Detail {
-            View::Detail(self.content.detail_id.clone())
-        } else {
-            View::Tab(page)
-        })
-    }
-
     pub(super) fn open_page(&mut self, id: &str) {
         if id.is_empty() {
             return;
         }
-        let view = self.current_view();
-        if view != Some(View::Detail(id.to_owned())) {
-            self.content.history.extend(view);
-        }
+        self.content.history.visit(View::Detail(id.to_owned()));
         self.show_page(id);
     }
 
@@ -721,17 +716,30 @@ impl Controller {
     }
 
     pub(super) fn back(&mut self) {
-        match self.content.history.pop() {
+        let view = self.content.history.back().cloned();
+        self.show_view(view);
+    }
+
+    pub(super) fn forward(&mut self) {
+        let view = self.content.history.forward().cloned();
+        self.show_view(view);
+    }
+
+    /// Show where a step through the history led, if there was one to take.
+    fn show_view(&mut self, view: Option<View>) {
+        match view {
             Some(View::Detail(id)) => self.show_page(&id),
             Some(View::Tab(page)) => self.set_app(|app| app.set_page(page)),
-            None => self.set_app(|app| app.set_page(Page::Home)),
+            None => {}
         }
     }
 
     pub(super) fn page_shown(&mut self, page: Page) {
         self.bound.page_shown(page);
+        // The navigation rail sets the page itself. After a step back or forward, the page is
+        // already where the history is, and this changes nothing.
         if page != Page::Detail {
-            self.content.history.clear();
+            self.content.history.visit(View::Tab(page));
         }
         match page {
             Page::Home if self.content.home.is_outdated() => self.load_feed(FeedKind::Home),
@@ -772,6 +780,10 @@ impl Controller {
         self.bound.forget_seen(EXPLORE);
         self.content.hero = None;
         self.content.pages.clear();
+        // No step leads to a page of the former account.
+        self.content
+            .history
+            .retain(|view| matches!(view, View::Tab(_)));
         self.set_app(|app| {
             app.set_hero(CardData::default());
             app.set_hero_overline("".into());
