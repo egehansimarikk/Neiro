@@ -26,7 +26,7 @@ use super::{
     Controller, Msg,
     covers::LARGE,
     listing::{Listing, Order},
-    models::shelf_kind,
+    models::{DETAIL, EXPLORE, HOME, shelf_kind},
 };
 
 /// Search this long after the last keystroke.
@@ -305,7 +305,7 @@ impl Controller {
         app.set_hero(data);
         app.set_hero_kind(shelf_kind(row));
         app.set_hero_overline(overline.into());
-        if let Some(shelves) = self.home_model(&app.get_home_shelves(), &feed.shelves) {
+        if let Some(shelves) = self.shelves_model(HOME, &app.get_home_shelves(), &feed.shelves) {
             app.set_home_shelves(shelves);
         }
         app.set_home_state(LoadState::Ready);
@@ -334,8 +334,12 @@ impl Controller {
                 self.show_home(feed, Extent::Whole);
             }
             (FeedKind::Explore, Ok(feed)) => {
-                let shelves = self.shelves_model(&feed.shelves);
-                self.set_app(|app| app.set_explore_shelves(shelves));
+                let Some(window) = self.window() else { return };
+                let app = window.global::<AppState>();
+                let on_screen = app.get_explore_shelves();
+                if let Some(shelves) = self.shelves_model(EXPLORE, &on_screen, &feed.shelves) {
+                    app.set_explore_shelves(shelves);
+                }
             }
             (_, Err(err)) => {
                 tracing::warn!(%err, ?kind, "could not load the feed");
@@ -408,7 +412,7 @@ impl Controller {
         let (mut albums, mut artists, mut playlists) = (Vec::new(), Vec::new(), Vec::new());
         for item in items {
             match item {
-                Item::Song(song) => songs.push(self.tracks.add_song(&song)),
+                Item::Song(song) => songs.push(song),
                 Item::Card(card) => match card.kind {
                     CardKind::Album => albums.push(card),
                     CardKind::Artist => artists.push(card),
@@ -416,10 +420,10 @@ impl Controller {
                 },
             }
         }
-        let songs = self.tracks_model(&songs);
-        let albums = self.cards_model(&albums);
-        let artists = self.cards_model(&artists);
-        let playlists = self.cards_model(&playlists);
+        let songs = self.found_songs_model(&songs);
+        let albums = self.found_cards_model(&albums);
+        let artists = self.found_cards_model(&artists);
+        let playlists = self.found_cards_model(&playlists);
         self.set_app(|app| {
             app.set_song_results(songs);
             app.set_album_results(albums);
@@ -471,6 +475,7 @@ impl Controller {
         // Another list is looked at afresh; reloading the same one keeps the filter.
         if self.content.detail_id != id {
             self.content.detail = Listing::default();
+            self.clear_detail_rows();
             self.set_app(|app| {
                 app.set_detail_filter("".into());
                 app.set_detail_sort(0);
@@ -493,14 +498,22 @@ impl Controller {
         }
         self.content.detail.songs.clear();
         self.content.detail.shown.clear();
+        self.clear_detail_rows();
         self.set_app(|app| {
             app.set_detail_total(0);
             app.set_detail_state(LoadState::Loading);
             app.set_detail(PageData::default());
+        });
+        self.request_page(id);
+    }
+
+    /// Start the page's lists anew, so that they say what of them is on screen.
+    fn clear_detail_rows(&mut self) {
+        self.bound.forget_seen(DETAIL);
+        self.set_app(|app| {
             app.set_detail_songs(ModelRc::new(VecModel::default()));
             app.set_detail_shelves(ModelRc::new(VecModel::default()));
         });
-        self.request_page(id);
     }
 
     /// Read a page, unless that is being done already. Its parts arrive as [`Msg::Detail`].
@@ -624,12 +637,14 @@ impl Controller {
         let data = self.detail_data(page);
         self.content.detail.songs = self.tracks.add_songs(&page.songs);
         self.show_detail_songs();
-        let shelves = self.shelves_model(&page.shelves);
-        self.set_app(|app| {
-            app.set_detail(data);
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        app.set_detail(data);
+        if let Some(shelves) = self.shelves_model(DETAIL, &app.get_detail_shelves(), &page.shelves)
+        {
             app.set_detail_shelves(shelves);
-            app.set_detail_state(LoadState::Ready);
-        });
+        }
+        app.set_detail_state(LoadState::Ready);
     }
 
     /// Filter and sort the page's track list.
@@ -640,7 +655,7 @@ impl Controller {
         let shown = self.content.detail.shown.clone();
         let Some(window) = self.window() else { return };
         let app = window.global::<AppState>();
-        if let Some(songs) = self.long_tracks_model("detail", &app.get_detail_songs(), &shown) {
+        if let Some(songs) = self.long_tracks_model(DETAIL, &app.get_detail_songs(), &shown) {
             app.set_detail_songs(songs);
         }
         app.set_detail_total(i32::try_from(total).unwrap_or(i32::MAX));
@@ -714,6 +729,7 @@ impl Controller {
     }
 
     pub(super) fn page_shown(&mut self, page: Page) {
+        self.bound.page_shown(page);
         if page != Page::Detail {
             self.content.history.clear();
         }
@@ -752,7 +768,8 @@ impl Controller {
     /// request fails.
     pub(super) fn clear_feeds(&mut self) {
         self.content.home = HomeLoad::default();
-        self.bound.shelves_on_screen.clear();
+        self.bound.forget_seen(HOME);
+        self.bound.forget_seen(EXPLORE);
         self.content.hero = None;
         self.content.pages.clear();
         self.set_app(|app| {

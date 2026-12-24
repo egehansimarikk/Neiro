@@ -133,6 +133,8 @@ export component DetailView {
 
             for shelf in AppState.detail-shelves: ShelfSection {
                 shelf: shelf;
+                near: self.y + self.height > -scroll.content_y - 400px && self.y < -scroll.content_y + scroll.height + 400px;
+                seen(first, last) => { AppState.shelf-shown("detail", shelf, first, last); }
             }
         }
     }

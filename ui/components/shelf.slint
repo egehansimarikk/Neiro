@@ -74,19 +74,49 @@ export component CardGrid {
     in property <[CardData]> cards;
     in property <length> card-size: 168px;
     in property <length> gap: 8px;
+    // The part of the page that is on screen, measured from this grid's top. The cards there or
+    // close to it are reported by `seen`, so that only their artwork is fetched.
+    in property <length> visible-top;
+    in property <length> visible-height;
 
     callback card-clicked(card: CardData);
     callback card-play(card: CardData);
+    callback seen(first: int, last: int);
 
     property <length> cell-height: root.card-size + 56px;
     property <int> columns: max(1, floor((root.width + root.gap) / (root.card-size + root.gap)));
 
+    property <length> pitch: root.cell-height + root.gap;
+    property <length> overscan: 400px;
+    property <int> first-card: max(0, floor((root.visible-top - root.overscan) / root.pitch)) * root.columns;
+    property <int> last-card: min(root.cards.length, ceil((root.visible-top + root.visible-height + root.overscan) / root.pitch) * root.columns) - 1;
+
+    // What a new grid shows is not a change: say it once by itself.
+    property <bool> reported;
+
+    function report() {
+        root.seen(root.first-card, root.last-card);
+    }
+
+    changed first-card => { root.report(); }
+    changed last-card => { root.report(); }
+    changed cards => { root.report(); }
+
+    Timer {
+        interval: 50ms;
+        running: !root.reported;
+        triggered => {
+            root.reported = true;
+            root.report();
+        }
+    }
+
     min-width: root.card-size;
-    height: ceil(root.cards.length / root.columns) * (root.cell-height + root.gap);
+    height: ceil(root.cards.length / root.columns) * root.pitch;
 
     for card[i] in root.cards: MediaCard {
         x: mod(i, root.columns) * (root.card-size + root.gap);
-        y: floor(i / root.columns) * (root.cell-height + root.gap);
+        y: floor(i / root.columns) * root.pitch;
         card: card;
         size: root.card-size;
         clicked => { root.card-clicked(card); }

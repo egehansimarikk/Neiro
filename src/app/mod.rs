@@ -812,7 +812,14 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(
         app,
         on_shelf_shown,
-        |c, shelf: ShelfData, first: i32, last: i32| { c.shelf_shown(&shelf, first, last) }
+        |c, page: SharedString, shelf: ShelfData, first: i32, last: i32| {
+            c.shelf_shown(&page, &shelf, first, last)
+        }
+    );
+    on!(
+        app,
+        on_cards_shown,
+        |c, list: SharedString, first: i32, last: i32| { c.cards_shown(&list, first, last) }
     );
     on!(app, on_autoplay_changed, |c, on: bool| {
         c.set_autoplay(on)

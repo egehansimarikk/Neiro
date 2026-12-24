@@ -1,9 +1,9 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, TextField } from "@material";
-import { AppState, PlayerState, AppIcons, SearchFilter, LoadState, Page } from "../state.slint";
+import { AppState, AppIcons, SearchFilter, LoadState, Page } from "../state.slint";
 import { Chip } from "../components/chip.slint";
 import { SectionHeader, CardGrid } from "../components/shelf.slint";
 import { ShelfSection, LoadStatus } from "../components/feed.slint";
-import { TrackRow } from "../components/track_row.slint";
+import { TrackList } from "../components/track_list.slint";
 
 component MoodTile inherits Rectangle {
     in property <string> text;
@@ -59,7 +59,7 @@ export component ExploreView {
         AppState.search-changed(AppState.search-query, f);
     }
 
-    ScrollView {
+    scroll := ScrollView {
         width: 100%;
         height: 100%;
         content_height: page.preferred-height;
@@ -118,7 +118,7 @@ export component ExploreView {
             }
 
             // ── Browse (empty query) ─────────────────────────────────────────
-            if !root.searching: VerticalLayout {
+            if !root.searching: browse := VerticalLayout {
                 spacing: 16px;
 
                 SectionHeader {
@@ -159,6 +159,8 @@ export component ExploreView {
 
                 for shelf in AppState.explore-shelves: ShelfSection {
                     shelf: shelf;
+                    near: browse.y + self.y + self.height > -scroll.content_y - 400px && browse.y + self.y < -scroll.content_y + scroll.height + 400px;
+                    seen(first, last) => { AppState.shelf-shown("explore", shelf, first, last); }
                 }
             }
 
@@ -177,24 +179,23 @@ export component ExploreView {
                 vertical-alignment: center;
             }
 
-            if root.searching && root.show-songs && AppState.song-results.length > 0: VerticalLayout {
+            if root.searching && root.show-songs && AppState.song-results.length > 0: songs := VerticalLayout {
                 spacing: 4px;
 
                 SectionHeader {
                     title: @tr("Songs");
                 }
 
-                for track in AppState.song-results: TrackRow {
-                    show-status: true;
-                    track: track;
-                    is-current: PlayerState.has-track && PlayerState.current.id == track.id;
-                    playing: PlayerState.playing;
-                    clicked => { AppState.play-track(track.id); }
-                    like-clicked => { AppState.toggle-like(track.id); }
+                TrackList {
+                    list: "search";
+                    single: true;
+                    tracks: AppState.song-results;
+                    visible-top: -scroll.content_y - songs.y - self.y;
+                    visible-height: scroll.height;
                 }
             }
 
-            if root.searching && root.show-albums && AppState.album-results.length > 0: VerticalLayout {
+            if root.searching && root.show-albums && AppState.album-results.length > 0: albums := VerticalLayout {
                 spacing: 4px;
 
                 SectionHeader {
@@ -203,12 +204,15 @@ export component ExploreView {
 
                 CardGrid {
                     cards: AppState.album-results;
+                    visible-top: -scroll.content_y - albums.y - self.y;
+                    visible-height: scroll.height;
+                    seen(first, last) => { AppState.cards-shown("albums", first, last); }
                     card-clicked(card) => { AppState.open-page(card.id); }
                     card-play(card) => { AppState.play-card(card.id, false); }
                 }
             }
 
-            if root.searching && root.show-artists && AppState.artist-results.length > 0: VerticalLayout {
+            if root.searching && root.show-artists && AppState.artist-results.length > 0: artists := VerticalLayout {
                 spacing: 4px;
 
                 SectionHeader {
@@ -218,12 +222,15 @@ export component ExploreView {
                 CardGrid {
                     card-size: 152px;
                     cards: AppState.artist-results;
+                    visible-top: -scroll.content_y - artists.y - self.y;
+                    visible-height: scroll.height;
+                    seen(first, last) => { AppState.cards-shown("artists", first, last); }
                     card-clicked(card) => { AppState.open-page(card.id); }
                     card-play(card) => { AppState.play-card(card.id, false); }
                 }
             }
 
-            if root.searching && root.show-playlists && AppState.playlist-results.length > 0: VerticalLayout {
+            if root.searching && root.show-playlists && AppState.playlist-results.length > 0: playlists := VerticalLayout {
                 spacing: 4px;
 
                 SectionHeader {
@@ -232,6 +239,9 @@ export component ExploreView {
 
                 CardGrid {
                     cards: AppState.playlist-results;
+                    visible-top: -scroll.content_y - playlists.y - self.y;
+                    visible-height: scroll.height;
+                    seen(first, last) => { AppState.cards-shown("playlists", first, last); }
                     card-clicked(card) => { AppState.open-page(card.id); }
                     card-play(card) => { AppState.play-card(card.id, false); }
                 }

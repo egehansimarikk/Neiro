@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     audio::Source,
-    ui::{self, AppState, CardData, CardKind, ShelfData, ShelfKind, TrackData},
+    ui::{self, AppState, CardData, CardKind, Page, ShelfData, ShelfKind, TrackData},
     ytm::model::{self, Card, Item, Shelf, Song},
 };
 
@@ -30,17 +30,31 @@ pub(super) fn shelf_kind(kind: model::ShelfKind) -> ShelfKind {
     }
 }
 
-/// Rows of a long list whose artwork is fetched without waiting to hear what is on screen.
-const FIRST_ROWS: usize = 24;
+/// The pages whose rows say what is near the screen, as the UI calls them. [`DETAIL`] is also the
+/// track list of that page.
+pub(super) const HOME: &str = "home";
+pub(super) const EXPLORE: &str = "explore";
+pub(super) const DETAIL: &str = "detail";
+
+/// Rows of a long list whose artwork is fetched without waiting to hear what is on screen. A detail
+/// page's header, and its other rows, may leave less room than that.
+fn first_rows(list: &str) -> usize {
+    if list == DETAIL { 0 } else { 24 }
+}
+
+/// The first rows of a page of tiles, likewise. Explore is read before it is opened, and starts
+/// with the moods.
+fn first_shelves(page: &str) -> usize {
+    if page == HOME { 3 } else { 0 }
+}
+/// The tiles of each of [`first_shelves`] whose artwork is fetched.
+const FIRST_TILES: usize = 8;
+
 /// A list that differs in more rows than this is shown anew.
 const MAX_ROW_CHANGES: usize = 64;
 
 /// The songs of a feed's row that are shown (see `ShelfSection`).
 const SHELF_SONGS: usize = 12;
-/// The tiles, of this many of Home's first rows, whose artwork is fetched without waiting to hear
-/// what is on screen.
-const FIRST_SHELVES: usize = 3;
-const FIRST_TILES: usize = 8;
 
 /// A row of a list on screen.
 trait Row: Clone + PartialEq {
@@ -254,11 +268,37 @@ pub(super) struct Bound {
     pub card_info: HashMap<String, Card>,
     /// The rows of the long lists last said to be on or near the screen.
     on_screen: HashMap<String, (i32, i32)>,
-    /// The rows of Home on or near the screen, with their tiles that are.
-    pub shelves_on_screen: Vec<(ShelfData, i32, i32)>,
+    /// For each page of tiles, its rows on or near the screen, with their tiles that are.
+    shelves_on_screen: HashMap<String, Vec<(ShelfData, i32, i32)>>,
 }
 
 impl Bound {
+    /// A row of `page` is on or near the screen with its tiles `first..=last`, or no longer is,
+    /// when `last` is negative.
+    fn shelf_seen(&mut self, page: &str, shelf: &ShelfData, first: i32, last: i32) {
+        let seen = self.shelves_on_screen.entry(page.to_owned()).or_default();
+        seen.retain(|(other, ..)| !same_models(other, shelf));
+        if last >= 0 {
+            seen.push((shelf.clone(), first, last));
+        }
+    }
+
+    /// The rows of `page` ([`HOME`], [`EXPLORE`] or [`DETAIL`]) are replaced: none is on screen.
+    pub fn forget_seen(&mut self, page: &str) {
+        self.on_screen.remove(page);
+        self.shelves_on_screen.remove(page);
+    }
+
+    /// Explore and the detail pages say anew what is on screen when they are opened again. Until
+    /// then nothing of them is.
+    pub fn page_shown(&mut self, page: Page) {
+        for (name, its_page) in [(EXPLORE, Page::Explore), (DETAIL, Page::Detail)] {
+            if page != its_page {
+                self.forget_seen(name);
+            }
+        }
+    }
+
     fn tracks(&mut self, rows: Vec<TrackData>) -> ModelRc<TrackData> {
         let model = Rc::new(VecModel::from(rows));
         self.tracks.retain(|m| m.strong_count() > 0);
@@ -381,14 +421,15 @@ impl Controller {
     }
 
     /// The model for a list that may be thousands of tracks long, or `None` when the one on
-    /// screen has been brought up to date. Artwork is only fetched for the first rows; for the
-    /// others when they are scrolled to ([`Self::rows_shown`]).
+    /// screen has been brought up to date. Artwork is only fetched for its [`first_rows`]; for the
+    /// others when they are on screen ([`Self::rows_shown`]).
     pub(super) fn long_tracks_model(
         &mut self,
         list: &str,
         on_screen: &ModelRc<TrackData>,
         indices: &[usize],
     ) -> Option<ModelRc<TrackData>> {
+        let first_rows = first_rows(list);
         let mut rows: Vec<TrackData> = indices
             .iter()
             .enumerate()
@@ -396,7 +437,7 @@ impl Controller {
                 let url = self.tracks.song(index).and_then(|s| s.thumbnail.as_deref());
                 let art = url.map_or_else(Image::default, |url| {
                     let url = model::sized_thumbnail(url, ROW);
-                    if row < FIRST_ROWS {
+                    if row < first_rows {
                         self.covers.image(&url)
                     } else {
                         self.covers.in_memory(&url)
@@ -430,8 +471,9 @@ impl Controller {
         let app = window.global::<AppState>();
         let model = match list {
             "liked" => app.get_liked_songs(),
-            "detail" => app.get_detail_songs(),
+            DETAIL => app.get_detail_songs(),
             "offline" => app.get_offline_songs(),
+            "search" => app.get_song_results(),
             _ => return,
         };
         let row = |i: i32| usize::try_from(i).unwrap_or(0);
@@ -478,32 +520,6 @@ impl Controller {
         self.bound.cards(rows)
     }
 
-    pub(super) fn shelves_model(&mut self, shelves: &[Shelf]) -> ModelRc<ShelfData> {
-        let rows: Vec<ShelfData> = shelves
-            .iter()
-            .filter(|shelf| !shelf.items.is_empty())
-            .map(|shelf| {
-                let mut songs = Vec::new();
-                let mut cards = Vec::new();
-                for item in &shelf.items {
-                    match item {
-                        Item::Song(song) => songs.push(self.tracks.add_song(song)),
-                        Item::Card(card) => cards.push(card),
-                    }
-                }
-                ShelfData {
-                    title: shelf.title.as_str().into(),
-                    strapline: shelf.strapline.as_str().into(),
-                    personal: shelf.personal,
-                    kind: shelf_kind(shelf.kind),
-                    songs: self.tracks_model(&songs),
-                    cards: self.cards_model(cards),
-                }
-            })
-            .collect();
-        ModelRc::new(VecModel::from(rows))
-    }
-
     /// The artwork at `size` if it is in memory; nothing is downloaded.
     fn art_in_memory(&self, thumbnail: Option<&str>, size: u32) -> Image {
         thumbnail.map_or_else(Image::default, |url| {
@@ -511,11 +527,39 @@ impl Controller {
         })
     }
 
-    /// The model for Home's rows, or `None` when the one on screen has been brought up to date:
-    /// rows and tiles that stay keep their place and artwork. Artwork is only fetched for the
-    /// first rows; for the others when they are scrolled to ([`Self::shelf_shown`]).
-    pub(super) fn home_model(
+    /// A row for a song of a feed or a search, with its artwork if that is in memory.
+    fn song_row(&mut self, song: &Song) -> TrackData {
+        let index = self.tracks.add_song(song);
+        let thumbnail = self.tracks.song(index).and_then(|s| s.thumbnail.as_deref());
+        self.track_row(index, self.art_in_memory(thumbnail, ROW))
+    }
+
+    /// A tile, likewise.
+    fn tile(&mut self, card: &Card) -> CardData {
+        let art = self.art_in_memory(card.thumbnail.as_deref(), CARD);
+        self.card_with(card, art)
+    }
+
+    /// The songs a search found. Their artwork is fetched once they are on screen
+    /// ([`Self::rows_shown`]).
+    pub(super) fn found_songs_model(&mut self, songs: &[Song]) -> ModelRc<TrackData> {
+        let rows = songs.iter().map(|song| self.song_row(song)).collect();
+        self.bound.tracks(rows)
+    }
+
+    /// The tiles a search found, likewise ([`Self::cards_shown`]).
+    pub(super) fn found_cards_model(&mut self, cards: &[Card]) -> ModelRc<CardData> {
+        let rows = cards.iter().map(|card| self.tile(card)).collect();
+        self.bound.cards(rows)
+    }
+
+    /// The model for the rows of `page` ([`HOME`], [`EXPLORE`] or [`DETAIL`]), or `None` when the
+    /// one on screen has been brought up to date: rows and tiles that stay keep their place and
+    /// artwork. Artwork is only fetched for its [`first_shelves`]; for the others when they are on
+    /// screen ([`Self::shelf_shown`]).
+    pub(super) fn shelves_model(
         &mut self,
+        page: &str,
         on_screen: &ModelRc<ShelfData>,
         shelves: &[Shelf],
     ) -> Option<ModelRc<ShelfData>> {
@@ -523,7 +567,11 @@ impl Controller {
         let mut unclaimed = old.clone();
         let mut rows: Vec<ShelfData> = Vec::with_capacity(shelves.len());
         // The rows on screen, as they were and as they are now.
-        let mut seen = std::mem::take(&mut self.bound.shelves_on_screen);
+        let mut seen = self
+            .bound
+            .shelves_on_screen
+            .remove(page)
+            .unwrap_or_default();
         let mut still_seen = Vec::with_capacity(seen.len());
         for shelf in shelves.iter().filter(|shelf| !shelf.items.is_empty()) {
             let mut row = ShelfData {
@@ -536,16 +584,8 @@ impl Controller {
             let (mut songs, mut cards) = (Vec::new(), Vec::new());
             for item in &shelf.items {
                 match item {
-                    Item::Song(song) => {
-                        let index = self.tracks.add_song(song);
-                        let thumbnail =
-                            self.tracks.song(index).and_then(|s| s.thumbnail.as_deref());
-                        songs.push(self.track_row(index, self.art_in_memory(thumbnail, ROW)));
-                    }
-                    Item::Card(card) => {
-                        let art = self.art_in_memory(card.thumbnail.as_deref(), CARD);
-                        cards.push(self.card_with(card, art));
-                    }
+                    Item::Song(song) => songs.push(self.song_row(song)),
+                    Item::Card(card) => cards.push(self.tile(card)),
                 }
             }
             let before = unclaimed.iter().position(|other| other.is(&row));
@@ -568,14 +608,16 @@ impl Controller {
             rows.push(row);
         }
         let last = i32::try_from(FIRST_TILES).unwrap_or(i32::MAX) - 1;
-        for row in rows.iter().take(FIRST_SHELVES) {
+        for row in rows.iter().take(first_shelves(page)) {
             self.fetch_shelf(row, 0, last);
         }
         // Other tiles may be in the places on screen now.
         for (row, first, last) in &still_seen {
             self.fetch_shelf(row, *first, *last);
         }
-        self.bound.shelves_on_screen = still_seen;
+        self.bound
+            .shelves_on_screen
+            .insert(page.to_owned(), still_seen);
         if let Some(model) = on_screen.as_any().downcast_ref::<VecModel<ShelfData>>() {
             rows = update_in_place(model, &old, rows).err()?;
         }
@@ -584,31 +626,44 @@ impl Controller {
 
     /// Fetch the artwork of a row's songs and of its tiles `first..=last`.
     fn fetch_shelf(&mut self, shelf: &ShelfData, first: i32, last: i32) {
-        let place = |i: i32| usize::try_from(i).unwrap_or(0);
         fetch_artwork(&shelf.songs, 0..SHELF_SONGS, |id| {
             let url = self.tracks.thumbnail_of(id).map(str::to_owned);
             self.art(url.as_deref(), ROW)
         });
+        self.fetch_tiles(&shelf.cards, first, last);
+    }
+
+    /// Fetch the artwork of the tiles `first..=last`.
+    fn fetch_tiles(&mut self, cards: &ModelRc<CardData>, first: i32, last: i32) {
+        let place = |i: i32| usize::try_from(i).unwrap_or(0);
         let tiles = place(first)..place(last.saturating_add(1));
-        fetch_artwork(&shelf.cards, tiles, |id| {
+        fetch_artwork(cards, tiles, |id| {
             let card = self.bound.card_info.get(id);
             let url = card.and_then(|c| c.thumbnail.clone());
             self.art(url.as_deref(), CARD)
         });
     }
 
-    /// A row of Home is on screen or close to it, and so are its tiles `first..=last`; or it no
+    /// A row of `page` is on screen or close to it, and so are its tiles `first..=last`; or it no
     /// longer is, when `last` is negative.
-    pub(super) fn shelf_shown(&mut self, shelf: &ShelfData, first: i32, last: i32) {
-        self.bound
-            .shelves_on_screen
-            .retain(|(other, ..)| !same_models(other, shelf));
+    pub(super) fn shelf_shown(&mut self, page: &str, shelf: &ShelfData, first: i32, last: i32) {
+        self.bound.shelf_seen(page, shelf, first, last);
         if last >= 0 {
-            self.bound
-                .shelves_on_screen
-                .push((shelf.clone(), first, last));
             self.fetch_shelf(shelf, first, last);
         }
+    }
+
+    /// The tiles `first..=last` a search found are on screen or close to it.
+    pub(super) fn cards_shown(&mut self, list: &str, first: i32, last: i32) {
+        let Some(window) = self.window() else { return };
+        let app = window.global::<AppState>();
+        let cards = match list {
+            "albums" => app.get_album_results(),
+            "artists" => app.get_artist_results(),
+            "playlists" => app.get_playlist_results(),
+            _ => return,
+        };
+        self.fetch_tiles(&cards, first, last);
     }
 
     /// Artwork `url` has arrived: put it into every row that asked for it.
@@ -782,6 +837,46 @@ mod tests {
             Image::default()
         });
         assert_eq!(asked, ["b", "c"]);
+    }
+
+    #[test]
+    fn only_home_and_the_library_fetch_artwork_before_it_is_seen() {
+        assert_eq!(first_shelves(HOME), 3);
+        assert_eq!((first_rows("liked"), first_rows("offline")), (24, 24));
+        assert_eq!((first_shelves(EXPLORE), first_shelves(DETAIL)), (0, 0));
+        assert_eq!(first_rows(DETAIL), 0);
+    }
+
+    #[test]
+    fn what_is_near_the_screen_is_remembered_for_each_page() {
+        let shelf = |id: &str| ShelfData {
+            cards: ModelRc::new(VecModel::from(vec![CardData {
+                id: id.into(),
+                ..CardData::default()
+            }])),
+            ..ShelfData::default()
+        };
+        let (home, first, second) = (shelf("h"), shelf("a"), shelf("b"));
+        let mut bound = Bound::default();
+        bound.shelf_seen(HOME, &home, 0, 5);
+        bound.shelf_seen(EXPLORE, &first, 0, 5);
+        bound.shelf_seen(EXPLORE, &second, 0, 5);
+        // Scrolled sideways, then out of sight.
+        bound.shelf_seen(EXPLORE, &first, 2, 7);
+        bound.shelf_seen(EXPLORE, &second, 0, -1);
+        let seen = &bound.shelves_on_screen[EXPLORE];
+        assert_eq!(seen.len(), 1);
+        assert!(same_models(&seen[0].0, &first));
+        assert_eq!((seen[0].1, seen[0].2), (2, 7));
+
+        // Leaving a page forgets it, and its models with it. Home is refreshed behind the others.
+        bound.on_screen.insert(DETAIL.into(), (0, 9));
+        bound.page_shown(Page::Detail);
+        assert!(!bound.shelves_on_screen.contains_key(EXPLORE));
+        assert!(bound.on_screen.contains_key(DETAIL));
+        bound.page_shown(Page::Explore);
+        assert!(!bound.on_screen.contains_key(DETAIL));
+        assert_eq!(bound.shelves_on_screen[HOME].len(), 1);
     }
 
     #[test]

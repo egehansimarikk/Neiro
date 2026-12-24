@@ -42,7 +42,7 @@ export component HomeView {
             for shelf in AppState.home-shelves: ShelfSection {
                 shelf: shelf;
                 near: self.y + self.height > -scroll.content_y - 400px && self.y < -scroll.content_y + scroll.height + 400px;
-                seen(first, last) => { AppState.shelf-shown(shelf, first, last); }
+                seen(first, last) => { AppState.shelf-shown("home", shelf, first, last); }
             }
         }
     }

@@ -91,7 +91,8 @@ Kōon DSP processes all system sound, so with both running, the same preset is a
 - Signed in, Home, your playlists and your liked songs appear at once from a copy saved in the local
   `redb` database, while newer ones are read in the background. On a first start they fill in part by
   part as they arrive.
-- On Home and in long song lists, artwork is fetched only for what is on or near the screen.
+- On Home, Explore, search results, album, playlist and artist pages and in long song lists, artwork
+  is fetched only for what is on or near the screen.
 
 ### Offline playback
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.9 — 2026-12-24
+
+### Explore, search and detail pages
+
+- Explore, search results and album, playlist and artist pages fetch artwork only for what is on or
+  near the screen, as Home and the liked songs already did. Nothing is fetched for Explore before you
+  open it.
+- When Explore or an open page is read again, only the rows and tiles that changed are redrawn.
+
 ## 0.1.8 — 2026-12-23
 
 ### Playback session
