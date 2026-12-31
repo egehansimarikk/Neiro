@@ -387,8 +387,8 @@ msgstr "Güncellemeleri paket yöneticiniz yönetiyor"
 msgid "Version {} is available"
 msgstr "{} sürümü çıktı"
 
-msgid "New releases are looked for once a day"
-msgstr "Yeni sürümler günde bir kez denetlenir"
+msgid "Checks for updates every 4 hours"
+msgstr "Güncellemeler 4 saatte bir denetlenir"
 
 msgid "About & updates"
 msgstr "Hakkında ve güncellemeler"
@@ -815,8 +815,8 @@ msgstr "“{}” silinsin mi?"
 msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
 msgstr "Bir bandı sürükle, üzerinde kaydır veya 0 dB’ye sıfırlamak için çift tıkla."
 
-msgid "About"
-msgstr "Hakkında"
+msgid "Starting the installer…"
+msgstr "Kurulum programı başlatılıyor…"
 
 msgid "The system tray icon is unavailable."
 msgstr "Sistem tepsisi simgesi kullanılamıyor."

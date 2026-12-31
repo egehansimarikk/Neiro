@@ -132,6 +132,11 @@ impl AppPaths {
         self.cache_dir.join("cache.redb")
     }
 
+    #[cfg(target_os = "windows")]
+    pub fn updates_dir(&self) -> PathBuf {
+        std::env::temp_dir()
+    }
+
     /// Downloaded updates, until they are installed.
     #[cfg(target_os = "linux")]
     pub fn updates_dir(&self) -> PathBuf {

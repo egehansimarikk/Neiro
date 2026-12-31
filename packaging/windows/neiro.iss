@@ -46,6 +46,7 @@ UninstallDisplayName={#MyAppName}
 CloseApplications=yes
 CloseApplicationsFilter={#MyAppExeName}
 RestartApplications=no
+; Self-updates relaunch explicitly in [Run] after Neiro has exited.
 
 ; Cikti ve sikistirma
 OutputDir=..\..\dist
@@ -99,7 +100,14 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram}"; Flags: nowait postinstall skipifsilent
 
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: IsSelfUpdate
+
 [Code]
+function IsSelfUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:NEIROUPDATE|0}') = '1');
+end;
+
 // Kaldirma (uninstall) sirasinda kullanici verilerini ve offline cache'i istege bagli temizle
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var

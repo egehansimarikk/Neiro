@@ -1,30 +1,21 @@
 //! Self-update from GitHub Releases: check, download the asset matching how Neiro is installed,
 //! verify its SHA-256, and install it (through Polkit where root is needed).
 
+use flate2::read::GzDecoder;
+use semver::Version;
 use std::{
     ffi::OsString,
     fs, io,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
 };
+use tokio::process::Command;
 
-use flate2::read::GzDecoder;
-use reqwest::StatusCode;
-use semver::Version;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use tokio::{io::AsyncWriteExt as _, process::Command};
-
-use super::{Error, install::InstallKind};
-use crate::storage::hex;
-
-const LATEST: &str = "https://api.github.com/repos/egehansimarikk/Neiro/releases/latest";
-const DOWNLOADS: &str = "https://github.com/egehansimarikk/Neiro/releases/download/";
-/// Look for a new release at most this often.
-pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+use super::install::InstallKind;
+use crate::platform::update::{
+    self, DOWNLOADS, Error, MAX_ASSET_BYTES, Release, file_error, running_version,
+};
 const PKEXEC: &str = "/usr/bin/pkexec";
 const APT: &str = "/usr/bin/apt";
 const DNF: &str = "/usr/bin/dnf";
@@ -32,34 +23,11 @@ const RPM: &str = "/usr/bin/rpm";
 const PACMAN: &str = "/usr/bin/pacman";
 const INSTALL: &str = "/usr/bin/install";
 
-/// A newer release with the asset for this kind of install.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Release {
-    pub version: String,
-    pub notes: String,
-    asset: String,
-    url: String,
-    size: u64,
-    sha256: String,
-}
-
-impl Release {
-    /// Still newer than what is running (a remembered release may have been installed since).
-    pub fn is_newer(&self) -> bool {
-        Version::parse(&self.version).is_ok_and(|v| v > running_version())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Installed,
     /// The password dialog was closed.
     Dismissed,
-}
-
-#[allow(clippy::expect_used)] // Invariant: Cargo refuses to build any other kind of version.
-pub fn running_version() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo only accepts semantic versions")
 }
 
 /// Fixed by the release workflow.
@@ -73,39 +41,11 @@ fn asset_name(kind: InstallKind, version: &Version) -> Option<String> {
     })
 }
 
-#[derive(Deserialize)]
-struct ApiRelease {
-    tag_name: String,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    body: Option<String>,
-    #[serde(default)]
-    assets: Vec<ApiAsset>,
-}
-
-#[derive(Deserialize)]
-struct ApiAsset {
-    name: String,
-    browser_download_url: String,
-    size: u64,
-    /// "sha256:<hex>"
-    digest: Option<String>,
-}
-
 /// What `json` (the API's latest release) offers over `current`.
 fn pick(json: &[u8], kind: InstallKind, current: &Version) -> Result<Option<Release>, Error> {
-    let release: ApiRelease =
-        serde_json::from_slice(json).map_err(|_| Error::Release("not a release"))?;
-    let version = release
-        .tag_name
-        .strip_prefix('v')
-        .and_then(|v| Version::parse(v).ok())
-        .ok_or(Error::Release("the tag is not vX.Y.Z"))?;
-    if release.draft || release.prerelease || !version.pre.is_empty() || version <= *current {
+    let Some((release, version)) = update::newer(json, current)? else {
         return Ok(None);
-    }
+    };
     let Some(name) = asset_name(kind, &version) else {
         return Ok(None);
     };
@@ -136,13 +76,6 @@ fn pick(json: &[u8], kind: InstallKind, current: &Version) -> Result<Option<Rele
         size: asset.size,
         sha256,
     }))
-}
-
-fn file_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
-    |source| Error::File {
-        path: path.to_owned(),
-        source,
-    }
 }
 
 /// The root command that installs `file`, as separate arguments.
@@ -268,34 +201,27 @@ pub struct Updater {
     exe: PathBuf,
 }
 
+impl InstallKind {
+    pub fn managed(self) -> bool {
+        self == Self::Managed
+    }
+}
+
 impl Updater {
     pub fn new(dir: PathBuf, exe: PathBuf) -> Result<Self, Error> {
-        let http = reqwest::Client::builder()
-            // GitHub requires one; it carries nothing but the app's name and version.
-            .user_agent(concat!("neiro/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .build()?;
+        let http = update::client()?;
         Ok(Self { http, dir, exe })
     }
 
-    pub fn exe(&self) -> &Path {
-        &self.exe
+    pub async fn detect(&self) -> InstallKind {
+        super::install::detect(&self.exe).await
     }
 
     /// The latest release, if it is newer than this build. `None` also when there is none yet.
     pub async fn check(&self, kind: InstallKind) -> Result<Option<Release>, Error> {
-        let response = self
-            .http
-            .get(LATEST)
-            .header("Accept", "application/vnd.github+json")
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
-        if response.status() == StatusCode::NOT_FOUND {
+        let Some(body) = update::latest(&self.http).await? else {
             return Ok(None);
-        }
-        let body = response.error_for_status()?.bytes().await?;
+        };
         pick(&body, kind, &running_version())
     }
 
@@ -303,47 +229,9 @@ impl Updater {
     pub async fn download(
         &self,
         release: &Release,
-        mut progress: impl FnMut(f32),
+        progress: impl FnMut(f32),
     ) -> Result<PathBuf, Error> {
-        let target = self.dir.join(&release.asset);
-        let part = self.dir.join(format!("{}.part", release.asset));
-        tokio::fs::create_dir_all(&self.dir)
-            .await
-            .map_err(file_error(&self.dir))?;
-        let mut response = self
-            .http
-            .get(&release.url)
-            .send()
-            .await?
-            .error_for_status()?;
-        let mut file = tokio::fs::File::create(&part)
-            .await
-            .map_err(file_error(&part))?;
-        let mut hasher = Sha256::new();
-        let (mut received, mut reported) = (0u64, 0);
-        while let Some(chunk) = response.chunk().await? {
-            received += chunk.len() as u64;
-            if received > MAX_ASSET_BYTES {
-                return Err(Error::Release("the package is implausibly large"));
-            }
-            hasher.update(&chunk);
-            file.write_all(&chunk).await.map_err(file_error(&part))?;
-            let percent = (received.saturating_mul(100) / release.size.max(1)).min(100);
-            if percent != reported {
-                reported = percent;
-                progress(percent as f32 / 100.0);
-            }
-        }
-        file.sync_all().await.map_err(file_error(&part))?;
-        drop(file);
-        if hex(&hasher.finalize()) != release.sha256 {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(Error::Checksum);
-        }
-        tokio::fs::rename(&part, &target)
-            .await
-            .map_err(file_error(&target))?;
-        Ok(target)
+        update::fetch(&self.http, &self.dir, release, progress).await
     }
 
     /// Install a downloaded package. Downloads are deleted once it has succeeded.

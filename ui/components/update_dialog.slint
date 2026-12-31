@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, FilledButton, TextButton, LinearProgressIndicator, ScrollView, Elevation } from "@material";
-import { UpdateState, UpdateStage, UpdateError } from "../state.slint";
+import { AppState, UpdateState, UpdateStage, UpdateError } from "../state.slint";
 
 // Material 3 dialog of the self-updater, drawn over the whole window.
 export component UpdateDialog inherits Rectangle {
@@ -97,7 +97,7 @@ export component UpdateDialog inherits Rectangle {
                     spacing: 12px;
 
                     MaterialText {
-                        text: @tr("Installing… waiting for authorisation.");
+                        text: AppState.windows ? @tr("Starting the installer…") : @tr("Installing… waiting for authorisation.");
                         style: MaterialTypography.body_medium;
                         color: MaterialPalette.on_surface_variant;
                         wrap: word-wrap;

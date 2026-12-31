@@ -20,14 +20,12 @@ mod session;
 mod settings;
 mod sound;
 mod system;
-#[cfg(target_os = "linux")]
 mod update;
 mod visualizer;
 
-#[cfg(target_os = "linux")]
 use {
     self::update::{Checked, UpdateFailure, UpdateFlow},
-    crate::linux::update::Outcome,
+    crate::platform::update::Outcome,
 };
 
 use std::{
@@ -91,10 +89,9 @@ use self::{
 /// Who asked for a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
-    /// Every start: GitHub is only asked if a day has passed since the last time.
+    /// Startup and the four-hour background timer.
     Automatic,
     /// The button in Settings.
-    #[cfg(target_os = "linux")]
     Button,
     /// `--check-update`.
     CommandLine,
@@ -246,13 +243,9 @@ enum Msg {
     },
     /// Show a notice.
     Failed(NoticeKind, String),
-    #[cfg(target_os = "linux")]
     UpdateChecked(Checked),
-    #[cfg(target_os = "linux")]
     UpdateProgress(f32),
-    #[cfg(target_os = "linux")]
     UpdateInstalling,
-    #[cfg(target_os = "linux")]
     UpdateDone(Result<Outcome, UpdateFailure>),
 }
 
@@ -294,7 +287,6 @@ struct Controller {
     sound: Sound,
     /// EQ profiles of 0.1.5 and earlier that have not been moved to the shared presets yet.
     legacy_profiles: Vec<Profile>,
-    #[cfg(target_os = "linux")]
     update: UpdateFlow,
     notice_until: Option<Instant>,
     started: Instant,
@@ -350,12 +342,7 @@ pub fn run(
     #[cfg(target_os = "linux")]
     slint::set_xdg_app_id(APP_ID).context("could not set the Wayland app id")?;
     #[cfg(target_os = "windows")]
-    {
-        window.global::<AppState>().set_windows(true);
-        window
-            .global::<UpdateState>()
-            .set_current_version(env!("CARGO_PKG_VERSION").into());
-    }
+    window.global::<AppState>().set_windows(true);
     let writer = match &store {
         Some(store) => Some(
             Writer::start(Arc::clone(store), settings::KEY)
@@ -377,8 +364,12 @@ pub fn run(
         saved,
         writer,
         cache,
-        #[cfg(target_os = "linux")]
-        UpdateFlow::new(paths.updates_dir(), exe, store),
+        UpdateFlow::new(
+            paths.updates_dir(),
+            #[cfg(target_os = "linux")]
+            exe,
+            store,
+        ),
         PresetDir::new(paths.shared_presets_dir.clone()),
         Session::new(session_writer),
     )?));
@@ -401,8 +392,21 @@ pub fn run(
     }
     apply_language(language);
     controller.borrow_mut().start(&window, open, last_session);
-    #[cfg(target_os = "linux")]
     controller.borrow_mut().start_update_check(check);
+
+    let update_timer = Timer::default();
+    {
+        let controller = Rc::clone(&controller);
+        update_timer.start(
+            TimerMode::Repeated,
+            crate::platform::update::CHECK_EVERY,
+            move || {
+                if let Ok(mut c) = controller.try_borrow_mut() {
+                    c.check_for_update(Trigger::Automatic);
+                }
+            },
+        );
+    }
 
     // Drive position, engine events and network answers. Kept alive until `run` returns.
     let ticker = Timer::default();
@@ -430,16 +434,10 @@ pub fn run(
     let restart = {
         let mut c = controller.borrow_mut();
         c.shutdown();
-        #[cfg(target_os = "linux")]
-        {
-            c.update.restart
-        }
-        #[cfg(target_os = "windows")]
-        {
-            false
-        }
+        c.update.restart
     };
     // Release the callbacks' references so the engine shuts down before the I/O runtime.
+    drop(update_timer);
     drop(ticker);
     drop(window);
     drop(controller);
@@ -460,7 +458,7 @@ impl Controller {
         saved: Settings,
         writer: Option<Writer<Settings>>,
         cache: Option<Cache>,
-        #[cfg(target_os = "linux")] update: UpdateFlow,
+        update: UpdateFlow,
         presets: PresetDir,
         session: Session,
     ) -> anyhow::Result<Self> {
@@ -517,7 +515,6 @@ impl Controller {
             visualizer: Visualizer::new(window),
             sound: Sound::new(presets),
             legacy_profiles: Vec::new(),
-            #[cfg(target_os = "linux")]
             update,
             notice_until: None,
             started: Instant::now(),
@@ -707,13 +704,9 @@ impl Controller {
                 }
                 self.notice(kind, "", &detail);
             }
-            #[cfg(target_os = "linux")]
             Msg::UpdateChecked(checked) => self.on_update_checked(checked),
-            #[cfg(target_os = "linux")]
             Msg::UpdateProgress(done) => self.on_update_progress(done),
-            #[cfg(target_os = "linux")]
             Msg::UpdateInstalling => self.on_update_installing(),
-            #[cfg(target_os = "linux")]
             Msg::UpdateDone(result) => self.on_update_done(result),
         }
     }
@@ -726,7 +719,6 @@ impl Controller {
         self.session.close();
         self.writer = None;
         self.session = Session::new(None);
-        #[cfg(target_os = "linux")]
         self.update.close();
         if let Some(cache) = &self.cache {
             cache.flush_within(CACHE_FLUSH_LIMIT);
@@ -865,7 +857,6 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     let player = window.global::<PlayerState>();
     let eq = window.global::<EqState>();
     let auth = window.global::<AuthState>();
-    #[cfg(target_os = "linux")]
     let update = window.global::<UpdateState>();
     let playlists = window.global::<PlaylistState>();
     let browser = window.global::<BrowserState>();
@@ -985,16 +976,13 @@ fn wire_callbacks(window: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     on!(browser, on_disconnect, |c| { c.disconnect_browser() });
 
     // Updates
-    #[cfg(target_os = "linux")]
-    {
-        on!(update, on_check_now, |c| {
-            c.check_for_update(Trigger::Button)
-        });
-        on!(update, on_show, |c| { c.show_update() });
-        on!(update, on_install, |c| { c.install_update() });
-        on!(update, on_later, |c| { c.dismiss_update() });
-        on!(update, on_restart, |c| { c.restart_to_update() });
-    }
+    on!(update, on_check_now, |c| {
+        c.check_for_update(Trigger::Button)
+    });
+    on!(update, on_show, |c| { c.show_update() });
+    on!(update, on_install, |c| { c.install_update() });
+    on!(update, on_later, |c| { c.dismiss_update() });
+    on!(update, on_restart, |c| { c.restart_to_update() });
 
     // Account
     on!(auth, on_sign_in, |c| { c.sign_in() });

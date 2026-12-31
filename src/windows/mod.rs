@@ -2,3 +2,4 @@
 pub mod dialog;
 pub mod smtc;
 pub mod tray;
+pub mod update;

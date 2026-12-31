@@ -48,6 +48,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 redb = "5.0.1"
 sha2 = "0.11"
+semver = "1.0"
 sha1 = "0.11"
 
 thiserror = "2.0"
@@ -59,7 +60,6 @@ chacha20poly1305 = "0.10"
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
 mpris-server = { version = "0.11.0", features = ["tokio"] }
-semver = "1.0"
 flate2 = "1.1"
 tar = { version = "0.4", default-features = false }
 ksni = "0.3.8"

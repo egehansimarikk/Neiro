@@ -8,8 +8,6 @@ pub mod portal;
 pub mod tray;
 pub mod update;
 
-use std::path::PathBuf;
-
 use mpris_server::zbus;
 
 #[derive(Debug, thiserror::Error)]
@@ -18,21 +16,4 @@ pub enum Error {
     Bus(#[from] zbus::Error),
     #[error("desktop portal: {0}")]
     Portal(&'static str),
-    #[error("network: {0}")]
-    Network(#[from] reqwest::Error),
-    #[error("unexpected release information: {0}")]
-    Release(&'static str),
-    #[error("{path}: {source}")]
-    File {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("the download does not match its published checksum")]
-    Checksum,
-    /// Polkit refused, or there is no agent to ask for the password.
-    #[error("not authorised")]
-    NotAuthorised { command: String },
-    #[error("installing failed: {detail}")]
-    Install { detail: String, command: String },
 }

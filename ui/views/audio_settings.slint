@@ -440,7 +440,7 @@ export component AudioSettingsView {
 
             SettingsCard {
                 MaterialText {
-                    text: AppState.windows ? @tr("About") : @tr("About & updates");
+                    text: @tr("About & updates");
                     style: MaterialTypography.title_large;
                     color: MaterialPalette.on_surface;
                 }
@@ -448,15 +448,15 @@ export component AudioSettingsView {
                 SettingRow {
                     icon: AppIcons.restart;
                     title: @tr("Neiro v{}", UpdateState.current-version);
-                    subtitle: AppState.windows ? "" : UpdateState.managed ? @tr("Updates are managed by your package manager")
+                    subtitle: UpdateState.managed ? @tr("Updates are managed by your package manager")
                         : UpdateState.installed ? @tr("Restart to use version {}.", UpdateState.version)
                         : UpdateState.check == UpdateCheck.failed ? @tr("Couldn't check for updates: {}", UpdateState.check-detail)
                         : UpdateState.check == UpdateCheck.unavailable ? @tr("Updates are unavailable for this copy of Neiro")
                         : UpdateState.available ? @tr("Version {} is available", UpdateState.version)
                         : UpdateState.check == UpdateCheck.up-to-date ? @tr("Up to date")
-                        : @tr("New releases are looked for once a day");
+                        : @tr("Checks for updates every 4 hours");
 
-                    if !AppState.windows && !UpdateState.managed && !UpdateState.installed && UpdateState.check != UpdateCheck.checking: VerticalLayout {
+                    if !UpdateState.managed && !UpdateState.installed && UpdateState.check != UpdateCheck.checking: VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
                         OutlineButton {

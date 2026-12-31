@@ -146,8 +146,11 @@ Kōon DSP processes all system sound, so with both running, the same preset is a
   extension. The settings are under **EQ & Audio → Desktop & System Tray**.
 - Settings stored with `redb`; size-bounded LRU caches for artwork, audio and metadata.
 - In-app updater from GitHub Releases for `.deb`, `.rpm`, `.pkg.tar.zst` and `.tar.gz` installs. It
-  verifies the SHA-256 digest and asks for authorisation through Polkit (`pkexec`) when needed. It looks
-  once a day, or at once from **EQ & Audio → About & updates** or with `--check-update`.
+  verifies the SHA-256 digest and asks for authorisation through Polkit (`pkexec`) when needed. Windows uses
+  the verified x64 Inno Setup installer attached to the GitHub release. Both platforms check at
+  startup if the last check was over an hour ago and every four hours while running. Manual checks
+  are available from **EQ & Audio → About & updates** or with `--check-update`. All checks respect
+  GitHub rate-limit cooldowns.
 
 | Path | Contents |
 |---|---|
@@ -293,7 +296,7 @@ neiro [--check-update] [FILE|URL]...
 
 With no arguments Neiro reopens the last session, paused. Local files and direct HTTP(S) media URLs
 replace its queue and are played in order. `--check-update` looks for a new release at once instead
-of waiting for the daily check. A URL must point at the audio itself, not at a YouTube watch page.
+of waiting for the next scheduled check. A URL must point at the audio itself, not at a YouTube watch page.
 Supported formats include AAC/M4A, MP3, FLAC, Vorbis and WAV; **Opus is not supported**.
 
 Set `RUST_LOG=neiro=debug` for verbose logs.

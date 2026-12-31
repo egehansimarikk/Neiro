@@ -387,8 +387,8 @@ msgstr "Updates verwaltet dein Paketmanager"
 msgid "Version {} is available"
 msgstr "Version {} ist verfügbar"
 
-msgid "New releases are looked for once a day"
-msgstr "Neue Versionen werden einmal täglich gesucht"
+msgid "Checks for updates every 4 hours"
+msgstr "Alle 4 Stunden wird nach Updates gesucht"
 
 msgid "About & updates"
 msgstr "Info & Updates"
@@ -815,8 +815,8 @@ msgstr "„{}“ löschen?"
 msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
 msgstr "Ziehe ein Band, scrolle darüber oder setze es mit einem Doppelklick auf 0 dB zurück."
 
-msgid "About"
-msgstr "Über"
+msgid "Starting the installer…"
+msgstr "Installationsprogramm wird gestartet…"
 
 msgid "The system tray icon is unavailable."
 msgstr "Das Symbol im Infobereich ist nicht verfügbar."
