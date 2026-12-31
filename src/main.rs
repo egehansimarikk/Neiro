@@ -29,6 +29,11 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    #[cfg(target_os = "windows")]
+    if let Err(err) = windows::identity::set() {
+        tracing::warn!(%err, "Windows will not show Neiro's name in the media controls");
+    }
+
     let paths =
         storage::AppPaths::from_env().context("could not resolve application directories")?;
     paths.ensure_dirs()?;

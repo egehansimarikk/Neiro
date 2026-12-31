@@ -35,8 +35,8 @@ MinVersion=10.0
 WizardStyle=modern
 DisableProgramGroupPage=auto
 ShowLanguageDialog=auto
-; Ikon ve banner gorsellerin hazir olunca asagidaki 3 satiri ac:
-; SetupIconFile=..\..\assets\neiro.ico
+SetupIconFile=..\..\assets\neiro.ico
+; Banner gorsellerin hazir olunca asagidaki 2 satiri ac:
 ; WizardImageFile=wizard-sidebar.bmp
 ; WizardSmallImageFile=wizard-small.bmp
 UninstallDisplayIcon={app}\{#MyAppExeName}
@@ -93,7 +93,8 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; Source: "..\..\target\release\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+; AppUserModelID: src/platform.rs icindeki APP_ID ile ayni olmali (medya denetimlerindeki ad ve ikon)
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "io.github.egehansimarikk.Neiro"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 

@@ -4,6 +4,11 @@ pub use crate::linux::portal;
 #[cfg(target_os = "windows")]
 pub use crate::windows::dialog as portal;
 
+/// How the desktop recognises Neiro: the Wayland `app_id` / X11 WM_CLASS, which matches
+/// `io.github.egehansimarikk.Neiro.desktop`, and the Windows AppUserModelID, which matches the
+/// Start Menu shortcut made by `packaging/windows/neiro.iss`.
+pub const APP_ID: &str = "io.github.egehansimarikk.Neiro";
+
 pub mod media {
     #[cfg(target_os = "linux")]
     pub use crate::linux::mpris::Mpris as Controls;
@@ -150,3 +155,21 @@ pub mod tray {
     }
 }
 pub mod update;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows takes the name and icon in its media flyout from the shortcut with the same ID.
+    #[test]
+    fn the_start_menu_shortcut_carries_the_app_id() {
+        let shortcut = include_str!("../packaging/windows/neiro.iss")
+            .lines()
+            .find(|line| line.starts_with(r#"Name: "{group}\{#MyAppName}";"#))
+            .expect("the installer makes a Start Menu shortcut");
+        assert!(
+            shortcut.contains(&format!(r#"AppUserModelID: "{APP_ID}""#)),
+            "{shortcut}"
+        );
+    }
+}

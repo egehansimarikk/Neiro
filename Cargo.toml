@@ -77,6 +77,8 @@ souvlaki = { version = "0.8.3", default-features = false }
 sys-locale = "0.3"
 tray-icon = { version = "0.25", default-features = false }
 webbrowser = "1.2"
+# The AppUserModelID (`windows/identity.rs`).
+windows = { version = "0.62.2", default-features = false, features = ["Win32_UI_Shell"] }
 
 # Package metadata, read by packaging/build-packages.sh. `$auto` finds the linked libraries; the
 # others are loaded at run time (windowing, rendering) or run (pkexec, xdg-open).
@@ -133,6 +135,10 @@ tokio = { version = "1.54", features = ["macros"] }
 
 [build-dependencies]
 slint-build = "~1.19.1"
+
+# The icon inside `neiro.exe` (`build.rs`).
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
 
 [lints.rust]
 unsafe_code = "deny"

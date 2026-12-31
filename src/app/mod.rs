@@ -107,10 +107,6 @@ const NOTICE_TIME: Duration = Duration::from_secs(6);
 /// The languages Neiro speaks, in the order of Settings → Language (whose index 0 = system).
 const LANGUAGES: [&str; 3] = ["en", "tr", "de"];
 
-/// Wayland `app_id` / X11 WM_CLASS; matches `io.github.egehansimarikk.Neiro.desktop`.
-#[cfg(target_os = "linux")]
-const APP_ID: &str = "io.github.egehansimarikk.Neiro";
-
 /// An answer from the I/O runtime.
 enum Msg {
     /// The saved copy of a feed, or what has been read of it so far.
@@ -340,7 +336,7 @@ pub fn run(
     let window = AppWindow::new().context("failed to create the main window")?;
     // Needs the platform (created with the first window) and must happen before the window is shown.
     #[cfg(target_os = "linux")]
-    slint::set_xdg_app_id(APP_ID).context("could not set the Wayland app id")?;
+    slint::set_xdg_app_id(crate::platform::APP_ID).context("could not set the Wayland app id")?;
     #[cfg(target_os = "windows")]
     window.global::<AppState>().set_windows(true);
     let writer = match &store {
