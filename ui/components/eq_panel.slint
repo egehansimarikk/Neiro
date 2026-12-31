@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, Switch, TextButton, TonalButton, OutlineButton, TextField, ScrollView, StateLayerArea, Elevation } from "@material";
-import { EqState, EffectParam, AppIcons } from "../state.slint";
+import { AppState, EqState, EffectParam, AppIcons } from "../state.slint";
 import { EqSlider, LevelSlider } from "eq_slider.slint";
 import { Chip } from "chip.slint";
 import { TooltipArea } from "tooltip.slint";
@@ -374,7 +374,7 @@ export component EqPanel {
             spacing: 4px;
 
             MaterialText {
-                text: @tr("Delete “{}”? Kōon DSP loses it too.", EqState.profile-name);
+                text: AppState.windows ? @tr("Delete “{}”?", EqState.profile-name) : @tr("Delete “{}”? Kōon DSP loses it too.", EqState.profile-name);
                 style: MaterialTypography.body_small;
                 color: MaterialPalette.on_surface_variant;
                 wrap: word-wrap;
@@ -424,7 +424,7 @@ export component EqPanel {
             }
         }
 
-        if EqState.foreign: MaterialText {
+        if !AppState.windows && EqState.foreign: MaterialText {
             text: @tr("This preset has effects that only Kōon DSP applies.");
             style: MaterialTypography.body_small;
             color: MaterialPalette.on_surface_variant;
@@ -641,7 +641,8 @@ export component EqPanel {
         }
 
         MaterialText {
-            text: @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB. Presets are shared with Kōon DSP; if it runs too, the same correction is applied twice.");
+            text: AppState.windows ? @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB.")
+                : @tr("Drag a band, scroll over it, or double-click to reset it to 0 dB. Presets are shared with Kōon DSP; if it runs too, the same correction is applied twice.");
             style: MaterialTypography.body_small;
             color: MaterialPalette.on_surface_variant;
             wrap: word-wrap;

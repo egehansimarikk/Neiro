@@ -53,7 +53,9 @@ impl TokenStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
+    use std::fs;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
@@ -72,11 +74,14 @@ mod tests {
         };
         store.save(&token).unwrap();
         store.save(&token).unwrap();
-        let mode = fs::metadata(dir.join("oauth.json"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(target_os = "linux")]
+        {
+            let mode = fs::metadata(dir.join("oauth.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(store.load().unwrap(), Some(token.clone()));
         let debug = format!("{token:?}");
         assert!(!debug.contains("secret"), "{debug}");

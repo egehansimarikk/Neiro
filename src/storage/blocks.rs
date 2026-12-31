@@ -14,7 +14,6 @@
 use std::{
     fs,
     io::{self, Read, Seek, SeekFrom, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
 
@@ -34,7 +33,10 @@ const VERSION: u8 = 1;
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
+    #[cfg(target_os = "linux")]
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    #[cfg(target_os = "windows")]
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes)
 }
 
@@ -62,12 +64,7 @@ impl CacheKey {
             Err(err) => return Err(fail(err)),
         }
         let bytes = random::<32>().map_err(fail)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(fail)?;
+        let mut file = super::private::options().open(path).map_err(fail)?;
         file.write_all(&bytes).map_err(fail)?;
         file.sync_all().map_err(fail)?;
         Ok(Self::new(bytes))

@@ -364,6 +364,8 @@ mod tests {
         assert_eq!(kept.load::<u32>("a".into()).await, None);
         kept.save(kept.epoch(), "a".into(), 3u32).await.unwrap();
         assert_eq!(kept.load::<u32>("a".into()).await, Some(3));
+        drop(kept);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

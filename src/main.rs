@@ -1,12 +1,21 @@
-//! Neiro (音色) — a native YouTube Music client for the Linux desktop.
+//! Neiro (音色) — a native YouTube Music client for Linux and Windows.
+
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 mod app;
 mod audio;
+#[cfg(target_os = "linux")]
 mod linux;
+mod platform;
 mod player;
 mod shutdown;
 mod storage;
 mod ui;
+#[cfg(target_os = "windows")]
+mod windows;
 mod ytm;
 
 use anyhow::Context as _;
@@ -20,15 +29,20 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let paths = storage::AppPaths::from_env().context("could not resolve XDG directories")?;
+    let paths =
+        storage::AppPaths::from_env().context("could not resolve application directories")?;
     paths.ensure_dirs()?;
     tracing::info!(config = %paths.config_dir.display(), cache = %paths.cache_dir.display(), "starting Neiro");
     // Resolved now: after an update has replaced the file, the kernel reports a deleted one.
+    #[cfg(target_os = "linux")]
     let exe = linux::install::current_exe()
         .inspect_err(|err| tracing::warn!(%err, "updates are unavailable"))
         .ok();
 
     let (open, check) = parse_args(std::env::args().skip(1));
+    #[cfg(target_os = "windows")]
+    app::run(open, &paths, check)?;
+    #[cfg(target_os = "linux")]
     if app::run(open, &paths, exe.clone(), check)?
         && let Some(exe) = exe
     {

@@ -1,9 +1,9 @@
-//! The desktop around the player: media controls (MPRIS) and the cache shown in Settings.
+//! The desktop around the player: media controls (MPRIS or SMTC) and the cache shown in Settings.
 
 use slint::ComponentHandle;
 
 use crate::{
-    linux::mpris::{self, Command, Loop, Status},
+    platform::media::{self, Command, Loop, Status},
     player::RepeatMode,
     ui::{AppState, NoticeKind},
     ytm::model,
@@ -12,12 +12,12 @@ use crate::{
 use super::{Controller, Msg, covers::LARGE, models::Entry};
 
 impl Controller {
-    fn mpris_track(&self) -> Option<mpris::Track> {
+    fn media_track(&self) -> Option<media::Track> {
         let index = self.current_index()?;
-        let mut track = mpris::Track {
+        let mut track = media::Track {
             id: index as u64,
             length_secs: self.duration_of(index),
-            ..mpris::Track::default()
+            ..media::Track::default()
         };
         match self.tracks.get(index)? {
             Entry::Song(song) => {
@@ -40,9 +40,9 @@ impl Controller {
     }
 
     /// Show the desktop what is going on. Cheap when nothing changed.
-    pub(super) fn sync_mpris(&self) {
+    pub(super) fn sync_media(&mut self) {
         let queue = &self.player.queue;
-        let track = self.mpris_track();
+        let track = self.media_track();
         let status = match &track {
             Some(_) if self.player.is_playing() => Status::Playing,
             Some(_) if !self.player.is_ended() => Status::Paused,
@@ -51,8 +51,8 @@ impl Controller {
         let more_after = queue
             .position()
             .is_some_and(|p| p + 1 < queue.in_play_order().count());
-        self.mpris.update(
-            mpris::State {
+        self.media.update(
+            media::State {
                 status,
                 loop_mode: match queue.repeat() {
                     RepeatMode::Off => Loop::Off,
@@ -103,11 +103,13 @@ impl Controller {
                     self.seek(secs);
                 }
             }
+            #[cfg(target_os = "linux")]
             Command::SetLoop(mode) => self.set_repeat(match mode {
                 Loop::Off => RepeatMode::Off,
                 Loop::Playlist => RepeatMode::All,
                 Loop::Track => RepeatMode::One,
             }),
+            #[cfg(target_os = "linux")]
             Command::SetShuffle(on) => {
                 if on != self.player.queue.shuffle() {
                     self.toggle_shuffle();

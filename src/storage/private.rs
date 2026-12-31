@@ -4,7 +4,6 @@
 use std::{
     fs,
     io::{self, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
     path::PathBuf,
 };
 
@@ -15,6 +14,18 @@ use super::Error;
 #[derive(Debug, Clone)]
 pub struct PrivateFile {
     path: PathBuf,
+}
+
+// Windows inherits the ACL of the user's application data directory.
+pub(super) fn options() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
 }
 
 impl PrivateFile {
@@ -45,14 +56,10 @@ impl PrivateFile {
         let temp = self.path.with_extension("json.new");
         // A leftover temp file might have other permissions: start from nothing.
         let _ = fs::remove_file(&temp);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(&fail)?;
+        let mut file = options().open(&temp).map_err(&fail)?;
         file.write_all(&bytes).map_err(&fail)?;
         file.sync_all().map_err(&fail)?;
+        drop(file);
         fs::rename(&temp, &self.path).map_err(&fail)
     }
 

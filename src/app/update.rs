@@ -19,7 +19,7 @@ use crate::{
     ui::{NoticeKind, UpdateCheck, UpdateError, UpdateStage, UpdateState},
 };
 
-use super::{Controller, Msg};
+use super::{Controller, Msg, Trigger};
 
 /// Database key.
 const KEY: &str = "update";
@@ -30,17 +30,6 @@ const KEY: &str = "update";
 struct Memory {
     checked_at: u64,
     release: Option<Release>,
-}
-
-/// Who asked for a check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Trigger {
-    /// Every start: GitHub is only asked if a day has passed since the last time.
-    Automatic,
-    /// The button in Settings.
-    Button,
-    /// `--check-update`.
-    CommandLine,
 }
 
 /// What a check found out.

@@ -1,0 +1,48 @@
+name: Windows check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select stable Rust for x64 MSVC
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustup default stable-x86_64-pc-windows-msvc
+
+      - name: Check release
+        run: cargo check --locked --release
+
+      - name: Run offline tests
+        run: cargo test --locked
+
+      - name: Build Neiro
+        run: cargo build --locked --release --bin neiro
+
+      - name: Stage portable build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force
+          Copy-Item target/release/neiro.exe, LICENSE -Destination dist
+          Get-ChildItem target/release -File -Filter *.dll | Copy-Item -Destination dist
+          Get-ChildItem target/release/build -Recurse -Filter icudtl.dat |
+            Select-Object -First 1 | Copy-Item -Destination dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: neiro-windows-x86_64
+          path: dist/
+          if-no-files-found: error

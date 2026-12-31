@@ -13,7 +13,7 @@ use crate::{
         fx::Effects,
         shared::{self, SharedPreset},
     },
-    linux::portal,
+    platform::portal,
     storage::presets::{PresetDir, Stamp},
     ui::{AppWindow, EffectParam, EffectsData, EqBand, EqState, NoticeKind},
 };
@@ -165,6 +165,10 @@ async fn watch(dir: PresetDir, legacy: Vec<Profile>, tx: Sender<Msg>) {
             }
             Ok(Err(err)) => tracing::debug!(%err, "could not read the shared presets"),
             Err(_) => return,
+        }
+        // Windows presets are private. Save, import and delete return the refreshed list.
+        if cfg!(target_os = "windows") {
+            return;
         }
         tokio::time::sleep(SCAN_EVERY).await;
     }

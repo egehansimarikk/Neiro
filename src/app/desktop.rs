@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, LogicalSize, Timer};
 
 use crate::{
-    linux::tray::{Event, Menu, Tray},
+    platform::tray::{Event, Menu, Tray},
     ui::{AppState, AppWindow, PlayerState, TrayText},
 };
 

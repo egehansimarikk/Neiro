@@ -1,4 +1,4 @@
-//! cpal output (PipeWire host when available, ALSA otherwise) and the real-time callback.
+//! cpal output (PipeWire/ALSA on Linux, shared WASAPI on Windows) and the real-time callback.
 //!
 //! The callback obeys CLAUDE.md constraint 3: it reads two `rtrb` consumers (samples and DSP
 //! parameters) and atomics, runs [`Dsp`] on memory made beforehand, writes the device buffer and, while
@@ -22,8 +22,10 @@ use super::{
 };
 
 /// Output rate used when the device supports it.
+#[cfg(target_os = "linux")]
 const PREFERRED_RATE: u32 = 48_000;
 /// Frames of latency asked of PipeWire at [`PREFERRED_RATE`] (43 ms), scaled to the stream's rate.
+#[cfg(target_os = "linux")]
 const TARGET_QUANTUM: u32 = 2048;
 /// Sample ring between mixer and callback, in seconds of audio.
 const RING_SECS: f32 = 0.5;
@@ -159,25 +161,46 @@ pub fn open(
         .map_or_else(|_| "Output".to_owned(), |d| d.name().to_owned());
 
     let default = device.default_output_config().map_err(|e| err(&e))?;
-    // f32 at 48 kHz when offered: the usual PipeWire graph rate (PipeWire advertises up to 192 kHz
-    // as its "default"). Otherwise the device's default rate.
-    let f32_configs: Vec<_> = device
-        .supported_output_configs()
-        .map_err(|e| err(&e))?
-        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
-        .collect();
-    let pick = |rate: u32| {
-        f32_configs
-            .iter()
-            .filter(|c| c.channels() == default.channels())
-            .chain(f32_configs.iter())
-            .find_map(|c| c.try_with_sample_rate(rate))
+    #[cfg(target_os = "windows")]
+    let supported = {
+        // Stay at the shared endpoint's mix rate and channel count.
+        if default.sample_format() == cpal::SampleFormat::F32 {
+            default
+        } else {
+            device
+                .supported_output_configs()
+                .map_err(|e| err(&e))?
+                .filter(|c| {
+                    c.sample_format() == cpal::SampleFormat::F32
+                        && c.channels() == default.channels()
+                })
+                .find_map(|c| c.try_with_sample_rate(default.sample_rate()))
+                .ok_or_else(|| Error::Output("no shared float output at the mix rate".into()))?
+        }
     };
-    let supported = pick(PREFERRED_RATE)
-        .or_else(|| pick(default.sample_rate()))
-        .ok_or_else(|| Error::Output("device has no 32-bit float format".into()))?;
+    #[cfg(target_os = "linux")]
+    let supported = {
+        // f32 at 48 kHz when offered: the usual PipeWire graph rate (PipeWire advertises up to 192 kHz
+        // as its "default"). Otherwise the device's default rate.
+        let f32_configs: Vec<_> = device
+            .supported_output_configs()
+            .map_err(|e| err(&e))?
+            .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+            .collect();
+        let pick = |rate: u32| {
+            f32_configs
+                .iter()
+                .filter(|c| c.channels() == default.channels())
+                .chain(f32_configs.iter())
+                .find_map(|c| c.try_with_sample_rate(rate))
+        };
+        pick(PREFERRED_RATE)
+            .or_else(|| pick(default.sample_rate()))
+            .ok_or_else(|| Error::Output("device has no 32-bit float format".into()))?
+    };
     let config = supported.config();
     let rate = config.sample_rate;
+    #[cfg(target_os = "linux")]
     let config = cpal::StreamConfig {
         buffer_size: buffer_size(host.id(), rate, *supported.buffer_size()),
         ..config
@@ -258,6 +281,7 @@ pub fn open(
 /// On PipeWire a fixed size becomes the stream's `node.latency`, so it does not leave the graph's
 /// quantum wholly to other clients; kept within the server's limits, which `cpal` enforces. ALSA
 /// keeps its own default.
+#[cfg(target_os = "linux")]
 fn buffer_size(
     host: cpal::HostId,
     rate: u32,
@@ -468,6 +492,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn pipewire_gets_a_quantum_within_the_servers_limits() {
         use cpal::{BufferSize, HostId, SupportedBufferSize};
         let range = |min, max| SupportedBufferSize::Range { min, max };

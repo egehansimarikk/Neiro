@@ -547,6 +547,7 @@ mod tests {
         );
         let progress = PlaybackSessionState::load(&store).unwrap();
         assert_eq!(progress.position_ms, 90_000);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -562,6 +563,7 @@ mod tests {
         assert_eq!(old.panel, Panel::None);
         put(serde_json::json!({ "version": VERSION + 1, "position_ms": 5 }));
         assert_eq!(PlaybackSessionState::load(&store), None);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

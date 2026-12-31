@@ -3,14 +3,14 @@ name = "neiro"
 version = "0.1.9"
 edition = "2024"
 rust-version = "1.97"
-description = "Neiro (音色) — a native YouTube Music client for the Linux desktop"
+description = "Neiro (音色) — a native YouTube Music client for Linux and Windows"
 license = "GPL-3.0-only"
 repository = "https://github.com/egehansimarikk/Neiro"
 publish = false
 
 [dependencies]
 # UI: Skia renderer on the winit backend (Wayland + X11). Default features are
-# disabled so the FemtoVG/software renderers and non-Linux backends are not built.
+# disabled so the FemtoVG/software renderers are not built.
 # `unstable-winit-030` (the mouse's side buttons, `app/nav.rs`) may change in any minor release.
 slint = { version = "~1.19.1", default-features = false, features = [
     "std",
@@ -23,10 +23,9 @@ slint = { version = "~1.19.1", default-features = false, features = [
 # Material You: HCT colour science, quantizer + scorer for artwork seed colours.
 material-colors = { version = "0.5.0", features = ["quantize"] }
 
-# Audio engine (M2): demux/decode, DSP, lock-free ring buffer, PipeWire output.
+# Audio engine (M2): demux/decode, DSP, lock-free ring buffer, CPAL output.
 # Default features (MKV/WebM, Ogg, FLAC, WAV, PCM, Vorbis, tags, SIMD) + MP4/AAC + MP3.
 symphonia = { version = "0.6.1", features = ["isomp4", "aac", "mp3"] }
-cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
 rtrb = "0.4.1"
 crossbeam = "0.8.5"
 biquad = "0.6.0"
@@ -45,30 +44,39 @@ toml = "1.2"
 rquickjs = "0.15.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
-# Linux integration and storage (M4): MPRIS2 (zbus, also used for the file-chooser portal),
-# settings / cache index, and the self-updater (versions, checksums, tarball).
-mpris-server = { version = "0.11.0", features = ["tokio"] }
+# Shared storage, asynchronous work and playlist authorization.
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 redb = "5.0.1"
-semver = "1.0"
 sha2 = "0.11"
-flate2 = "1.1"
-tar = { version = "0.4", default-features = false }
-# System tray: StatusNotifierItem over D-Bus (pure Rust, Unlicense).
-ksni = "0.3.8"
-
-# Browser session for playlist changes: the SAPISIDHASH header, and Chromium's cookie
-# encryption (AES-128-CBC with a PBKDF2-HMAC-SHA1 key). All pure Rust.
 sha1 = "0.11"
-aes = "0.9"
-cbc = { version = "0.2", features = ["alloc", "block-padding"] }
-pbkdf2 = "0.13"
 
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chacha20poly1305 = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", features = ["pipewire", "realtime-dbus"] }
+mpris-server = { version = "0.11.0", features = ["tokio"] }
+semver = "1.0"
+flate2 = "1.1"
+tar = { version = "0.4", default-features = false }
+ksni = "0.3.8"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
+pbkdf2 = "0.13"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18.2"
+dirs = "6"
+getrandom = "0.4"
+raw-window-handle = "0.6"
+rfd = { version = "0.17", default-features = false }
+souvlaki = { version = "0.8.3", default-features = false }
+sys-locale = "0.3"
+tray-icon = { version = "0.25", default-features = false }
+webbrowser = "1.2"
 
 # Package metadata, read by packaging/build-packages.sh. `$auto` finds the linked libraries; the
 # others are loaded at run time (windowing, rendering) or run (pkexec, xdg-open).

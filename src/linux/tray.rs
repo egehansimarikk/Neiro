@@ -15,32 +15,7 @@ use tokio::{
 /// The sizes the icon is drawn at; the host picks one.
 const ICON_SIDES: [i32; 2] = [32, 64];
 
-/// What happened in the tray.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
-    /// The icon was clicked, or the menu's first entry.
-    ToggleWindow,
-    PlayPause,
-    Next,
-    Previous,
-    Quit,
-    /// Whether the icon is on screen: `false` without a tray on this desktop, or once the icon
-    /// has been taken away.
-    Available(bool),
-}
-
-/// What the menu and the tooltip say.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Menu {
-    pub toggle_window: String,
-    pub play_pause: String,
-    pub previous: String,
-    pub next: String,
-    pub quit: String,
-    pub has_track: bool,
-    /// "Title — Artist", empty with nothing loaded.
-    pub now_playing: String,
-}
+use crate::platform::tray::{Event, Menu};
 
 type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -125,45 +100,8 @@ impl ksni::Tray for Item {
     }
 }
 
-/// The app's sound wave: five coloured bars on a dark rounded square (the SVG icon, 256 units).
 fn pixmap(side: i32) -> ksni::Icon {
-    // The ground's gradient, from the top left corner to the bottom right one.
-    const GROUND: ([u8; 3], [u8; 3]) = ([0x2b, 0x1b, 0x4d], [0x12, 0x0c, 0x24]);
-    const BARS: [(f32, f32, f32, [u8; 3]); 5] = [
-        (52.0, 108.0, 148.0, [0xff, 0x7a, 0x90]),
-        (90.0, 78.0, 178.0, [0xff, 0xb2, 0x6b]),
-        (128.0, 52.0, 204.0, [0xf6, 0xe2, 0x7a]),
-        (166.0, 88.0, 168.0, [0x7e, 0xe0, 0xc0]),
-        (204.0, 112.0, 144.0, [0x8a, 0xb4, 0xff]),
-    ];
-    let scale = 256.0 / side as f32;
-    // How much of a pixel a shape covers, from the distance to its edge.
-    let cover = |distance: f32| (0.5 - distance / scale).clamp(0.0, 1.0);
-    let mut data = Vec::with_capacity((side * side * 4) as usize);
-    for row in 0..side {
-        for column in 0..side {
-            let (x, y) = ((column as f32 + 0.5) * scale, (row as f32 + 0.5) * scale);
-            // The rounded square: 240 wide, corners of radius 56.
-            let (dx, dy) = ((x - 128.0).abs() - 64.0, (y - 128.0).abs() - 64.0);
-            let outside = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - 56.0;
-            let alpha = cover(outside);
-            let t = ((x + y - 16.0) / 480.0).clamp(0.0, 1.0);
-            let mut colour: [f32; 3] = std::array::from_fn(|i| {
-                let (from, to) = (f32::from(GROUND.0[i]), f32::from(GROUND.1[i]));
-                from + (to - from) * t
-            });
-            for (bar_x, top, bottom, bar) in BARS {
-                let near = (x - bar_x).hypot(y - y.clamp(top, bottom)) - 11.0;
-                let part = cover(near);
-                for (c, b) in colour.iter_mut().zip(bar) {
-                    *c += (f32::from(b) - *c) * part;
-                }
-            }
-            // ARGB, network byte order.
-            data.push((alpha * 255.0).round() as u8);
-            data.extend(colour.map(|c| c.round() as u8));
-        }
-    }
+    let data = crate::platform::tray::icon_argb(side);
     ksni::Icon {
         width: side,
         height: side,

@@ -1,6 +1,8 @@
 //! Signing in and out, and likes.
 
-use std::{process::Stdio, sync::Arc, time::Instant};
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
+use std::{sync::Arc, time::Instant};
 
 use slint::ComponentHandle;
 
@@ -11,6 +13,7 @@ use crate::{
 
 use super::{Controller, Msg, content::FeedKind};
 
+#[cfg(target_os = "linux")]
 const XDG_OPEN: &str = "/usr/bin/xdg-open";
 /// Also in `.github/FUNDING.yml`.
 const SUPPORT_URL: &str = "https://kreosus.com/egehansimarikk";
@@ -209,6 +212,13 @@ impl Controller {
         if !url.starts_with("https://") {
             return;
         }
+        #[cfg(target_os = "windows")]
+        self.runtime.spawn_blocking(move || {
+            if let Err(err) = webbrowser::open(&url) {
+                tracing::warn!(%err, "could not open the browser");
+            }
+        });
+        #[cfg(target_os = "linux")]
         self.runtime.spawn(async move {
             let status = tokio::process::Command::new(XDG_OPEN)
                 .arg(&url)

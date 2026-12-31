@@ -168,6 +168,7 @@ export global AppIcons {
 
 // Navigation, content and settings.
 export global AppState {
+    in property <bool> windows;
     in-out property <Page> page: Page.home;
     in-out property <bool> rail-expanded: true;
     in-out property <bool> side-open: false;
