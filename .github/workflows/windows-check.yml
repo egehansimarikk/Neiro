@@ -2,8 +2,9 @@ name: Windows check
 
 on:
   push:
-    branches: ["**"]
+    tags: ['v*']
   pull_request:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +32,20 @@ jobs:
 
       - name: Build Neiro
         run: cargo build --locked --release --bin neiro
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          & $iscc "/DMyAppVersion=$version" "packaging\windows\neiro.iss"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neiro-windows-installer
+          path: dist/Neiro-Setup-*.exe
 
       - name: Stage portable build
         shell: pwsh
