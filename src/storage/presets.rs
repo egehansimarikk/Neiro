@@ -21,6 +21,35 @@ pub struct PresetDir(PathBuf);
 /// Names double as file names, so they must not be able to leave the directory. The same rule
 /// as Kōon DSP's.
 fn is_valid_name(name: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    if name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']) || name.ends_with('.') {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Device names stay reserved even with an extension.
+        let base = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        if matches!(
+            base.as_str(),
+            "AUX" | "CON" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || base
+            .strip_prefix("COM")
+            .or_else(|| base.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        {
+            return false;
+        }
+    }
     !name.is_empty()
         && name.len() <= 200
         && name.trim() == name
@@ -102,7 +131,7 @@ impl PresetDir {
             .take(48)
             .collect();
         let stem = cleaned.trim().trim_start_matches('.').trim();
-        let stem = if stem.is_empty() { "Preset" } else { stem };
+        let stem = if !is_valid_name(stem) { "Preset" } else { stem };
         let mut name = stem.to_owned();
         let mut number = 1;
         while self.path(&name)?.try_exists()? {
@@ -116,6 +145,23 @@ impl PresetDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn rejects_windows_paths_and_device_names() {
+        for name in [
+            r"..\escape",
+            r"C:\profile",
+            "NUL",
+            "Aux.v2",
+            "com1",
+            "a:stream",
+            "LPT²",
+        ] {
+            assert!(!is_valid_name(name));
+        }
+        assert!(is_valid_name("Comfort 2"));
+    }
 
     #[test]
     fn keeps_presets_by_name_inside_its_directory() {

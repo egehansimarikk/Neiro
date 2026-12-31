@@ -4,11 +4,15 @@ use std::sync::Arc;
 
 use slint::ComponentHandle;
 
+#[cfg(target_os = "linux")]
 use crate::{
     linux::browser::{self, Family},
     storage::UserDirs,
+    ytm::YtMusic,
+};
+use crate::{
     ui::{BrowserError, BrowserState, BrowserStatus},
-    ytm::{self, BrowserLink, YtMusic},
+    ytm::{self, BrowserLink},
 };
 
 use super::{Controller, Msg};
@@ -24,6 +28,7 @@ pub(super) struct BrowserFlow {
     generation: u64,
 }
 
+#[cfg(target_os = "linux")]
 fn import_failure(err: browser::Error) -> Failure {
     let kind = match err {
         browser::Error::NoProfile => BrowserError::NoProfile,
@@ -42,6 +47,7 @@ fn connect_failure(err: ytm::Error) -> Failure {
     (kind, err.to_string())
 }
 
+#[cfg(target_os = "linux")]
 async fn import(yt: Arc<YtMusic>, family: Family) -> Result<(), Failure> {
     let dirs = UserDirs::from_env().map_err(|e| (BrowserError::Other, e.to_string()))?;
     let found = browser::import(dirs, family)
@@ -114,6 +120,7 @@ impl Controller {
     }
 
     /// `family` is the dialog's button: 0 Firefox, 1 Chrome and its relatives.
+    #[cfg(target_os = "linux")]
     pub(super) fn read_browser(&mut self, family: i32) {
         let family = if family == 0 {
             Family::Firefox

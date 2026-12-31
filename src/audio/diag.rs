@@ -6,7 +6,6 @@
 //! thread prints through [`Reporter`] once a second.
 
 use std::{
-    fs,
     sync::{
         Weak,
         atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
@@ -139,6 +138,7 @@ impl Probe {
 pub struct Reporter {
     /// The totals that mean trouble, as last printed.
     seen: [u64; 9],
+    #[cfg(target_os = "linux")]
     scheduling: Option<String>,
 }
 
@@ -149,6 +149,7 @@ impl Reporter {
             .spawn(move || {
                 let mut reporter = Self {
                     seen: [0; 9],
+                    #[cfg(target_os = "linux")]
                     scheduling: None,
                 };
                 loop {
@@ -232,10 +233,12 @@ impl Reporter {
         } else {
             tracing::info!("{line}");
         }
+        #[cfg(target_os = "linux")]
         self.report_scheduling();
     }
 
     /// Say once (and again if it changes) how cpal's PipeWire callback thread is scheduled.
+    #[cfg(target_os = "linux")]
     fn report_scheduling(&mut self) {
         let Some(found) = callback_scheduling() else {
             return;
@@ -247,18 +250,20 @@ impl Reporter {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn callback_scheduling() -> Option<String> {
-    fs::read_dir("/proc/self/task")
+    std::fs::read_dir("/proc/self/task")
         .ok()?
         .flatten()
         .find(|task| {
-            fs::read_to_string(task.path().join("comm")).is_ok_and(|c| c.trim() == "pw_out")
+            std::fs::read_to_string(task.path().join("comm")).is_ok_and(|c| c.trim() == "pw_out")
         })
-        .and_then(|task| fs::read_to_string(task.path().join("stat")).ok())
+        .and_then(|task| std::fs::read_to_string(task.path().join("stat")).ok())
         .and_then(|stat| scheduling(&stat))
 }
 
 /// The policy (field 41) and real-time priority (field 40) of a `/proc/…/stat` line.
+#[cfg(target_os = "linux")]
 fn scheduling(stat: &str) -> Option<String> {
     // The name in parentheses may hold spaces: count from after it (field 3 on).
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(37);
@@ -297,6 +302,7 @@ mod tests {
         let diag = Diag::default();
         let mut reporter = Reporter {
             seen: [0; 9],
+            #[cfg(target_os = "linux")]
             scheduling: None,
         };
         let mut probe = Probe::new(48_000);
@@ -308,6 +314,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn reads_policy_and_priority_from_stat() {
         let stat = format!("12 (a ) name) S{} 20 2 0", " 0".repeat(36));
         assert_eq!(

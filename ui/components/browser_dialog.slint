@@ -1,5 +1,5 @@
 import { MaterialPalette, MaterialTypography, MaterialText, MaterialStyleMetrics, OutlineButton, TextButton, TextField, LinearProgressIndicator, Elevation } from "@material";
-import { BrowserState, BrowserError } from "../state.slint";
+import { AppState, BrowserState, BrowserError } from "../state.slint";
 
 // Material 3 dialog: give Neiro a browser's YouTube session, for changing playlists. Drawn over
 // the whole window, the playlist dialogs included.
@@ -65,7 +65,7 @@ export component BrowserDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                HorizontalLayout {
+                if !AppState.windows: HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
 
@@ -86,7 +86,7 @@ export component BrowserDialog inherits Rectangle {
                     spacing: 8px;
 
                     MaterialText {
-                        text: @tr("Or paste the Cookie header of a request to music.youtube.com:");
+                        text: AppState.windows ? @tr("Paste the Cookie header of a request to music.youtube.com:") : @tr("Or paste the Cookie header of a request to music.youtube.com:");
                         style: MaterialTypography.body_small;
                         color: MaterialPalette.on_surface_variant;
                         wrap: word-wrap;

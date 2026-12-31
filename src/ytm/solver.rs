@@ -466,11 +466,14 @@ mod tests {
             .solve(&dir, std::slice::from_ref(&sig), std::slice::from_ref(&n))
             .unwrap();
         assert_eq!(fresh, answers[0]);
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        println!(
-            "{}",
-            status.lines().find(|l| l.starts_with("VmRSS")).unwrap()
-        );
+        #[cfg(target_os = "linux")]
+        {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            println!(
+                "{}",
+                status.lines().find(|l| l.starts_with("VmRSS")).unwrap()
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

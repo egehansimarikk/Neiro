@@ -463,6 +463,7 @@ impl BrowserSession {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::os::unix::fs::PermissionsExt as _;
 
     use serde_json::json;
@@ -578,8 +579,11 @@ mod tests {
         ));
         assert!(!path.exists());
         session.connect(cookie.clone(), || true).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(target_os = "linux")]
+        {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
 
         let again = BrowserSession::new(path.clone());
         again.load().unwrap();

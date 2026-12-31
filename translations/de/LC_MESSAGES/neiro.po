@@ -805,3 +805,18 @@ msgstr "Röhrenwärme"
 
 msgid "Warmth"
 msgstr "Wärme"
+
+msgid "Paste the Cookie header of a request to music.youtube.com:"
+msgstr "Füge den Cookie-Header einer Anfrage an music.youtube.com ein:"
+
+msgid "Delete “{}”?"
+msgstr "„{}“ löschen?"
+
+msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
+msgstr "Ziehe ein Band, scrolle darüber oder setze es mit einem Doppelklick auf 0 dB zurück."
+
+msgid "About"
+msgstr "Über"
+
+msgid "The system tray icon is unavailable."
+msgstr "Das Symbol im Infobereich ist nicht verfügbar."

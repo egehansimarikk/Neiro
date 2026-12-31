@@ -1,7 +1,9 @@
 //! Settings database (`$XDG_CONFIG_HOME/neiro/neiro.redb`): small JSON values under string keys,
 //! and writer threads so the UI thread never touches the disk.
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, sync::Arc, thread, time::Duration};
+#[cfg(target_os = "linux")]
+use std::{fs, os::unix::fs::PermissionsExt as _};
+use std::{path::Path, sync::Arc, thread, time::Duration};
 
 use crossbeam::channel::{self, Sender};
 use redb::{Database, ReadableDatabase as _, ReadableTable as _, TableDefinition};
@@ -28,6 +30,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self, Error> {
         let db = Database::create(path)?;
         // It says what was played last, which is nobody else's business.
+        #[cfg(target_os = "linux")]
         if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
             tracing::warn!(%err, "could not make the settings private");
         }
@@ -202,8 +205,12 @@ mod tests {
         assert_eq!(store.get::<u32>("w").unwrap(), Some(2));
         // A value of another shape reads as unset.
         assert_eq!(store.get::<String>("n").unwrap(), None);
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(target_os = "linux")]
+        {
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -227,6 +234,7 @@ mod tests {
         store.forget_personal().unwrap();
         assert_eq!(store.personal::<u32>("a").unwrap(), None);
         assert_eq!(store.get::<u32>("a").unwrap(), Some(1));
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1048,7 +1048,7 @@ impl Controller {
             self.player.engine.seek(seconds);
             self.player.position = seconds;
         }
-        self.mpris.seeked(seconds);
+        self.media.seeked(seconds);
         if let Some(w) = self.window() {
             self.refresh_position(&w);
         }

@@ -2,7 +2,7 @@
 
 *音色 (neiro): tone colour, timbre.*
 
-**A native, Linux-exclusive YouTube Music desktop client written in pure Rust.**
+**A native YouTube Music desktop client for Linux and Windows, written in Rust.**
 
 [![Rust 1.97+](https://img.shields.io/badge/Rust-1.97%2B-orange)](https://www.rust-lang.org)
 [![Linux | PipeWire](https://img.shields.io/badge/Linux-PipeWire-informational)](https://pipewire.org)
@@ -59,7 +59,7 @@ titles and covers are blurred for privacy.
 - YouTube audio is streamed as M4A/AAC (itag 141 at 256 kbps when offered, else 140 at 128 kbps,
   else 139) using `reqwest` range requests.
 - Decoded by `symphonia`, resampled by `rubato`, passed between threads over lock-free `rtrb` ring
-  buffers, and played through `cpal` on PipeWire (ALSA fallback).
+  buffers, and played through `cpal` on PipeWire (ALSA fallback) or shared-mode WASAPI.
 - Gapless playback, crossfade from 0 to 12 s, seeking, output device selection with hot-plug rescan.
 - Live telemetry: codec, sample rates, bitrate, buffer and underruns.
 
@@ -155,6 +155,17 @@ Kōon DSP processes all system sound, so with both running, the same preset is a
 | `$XDG_CACHE_HOME/neiro` (`~/.cache/neiro`) | Audio, artwork and metadata caches, account name, player script, downloaded updates |
 | `$XDG_CONFIG_HOME/koondsp/profiles` | Sound presets, shared with Kōon DSP |
 
+### Windows integration
+
+The x64 Windows build uses shared-mode WASAPI, System Media Transport Controls, a
+notification-area icon and a native file picker for AutoEQ. Presets are local to Neiro.
+Automatic browser import and the Linux package updater are unavailable. Playlist editing
+still supports manual browser-session entry.
+
+Configuration, file-backed credentials, the audio cache key and local presets are under
+`%APPDATA%\neiro`. The database and cache are under `%LOCALAPPDATA%\neiro`. These files
+inherit the user profile's access permissions. The cache key is stored in `cache.key`.
+
 ## Architecture
 
 ```
@@ -241,6 +252,14 @@ sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 ## Building from source
+
+### Windows x64
+
+Use Rust 1.97 or newer with the MSVC toolchain, Visual Studio C++ build tools and the
+Windows SDK. Run `cargo build --locked --release` and open `target\release\neiro.exe`.
+The Windows check workflow also produces a portable `neiro-windows-x86_64` artifact.
+
+### Linux
 
 You need a Rust toolchain **1.97 or newer** ([rustup](https://rustup.rs)), a C/C++ toolchain,
 `libclang`, `pkg-config` and the development headers below. The first build downloads prebuilt Skia

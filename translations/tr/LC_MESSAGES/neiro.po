@@ -805,3 +805,18 @@ msgstr "Lamba sıcaklığı"
 
 msgid "Warmth"
 msgstr "Sıcaklık"
+
+msgid "Paste the Cookie header of a request to music.youtube.com:"
+msgstr "music.youtube.com adresine yapılan bir isteğin Cookie başlığını yapıştır:"
+
+msgid "Delete “{}”?"
+msgstr "“{}” silinsin mi?"
+
+msgid "Drag a band, scroll over it, or double-click to reset it to 0 dB."
+msgstr "Bir bandı sürükle, üzerinde kaydır veya 0 dB’ye sıfırlamak için çift tıkla."
+
+msgid "About"
+msgstr "Hakkında"
+
+msgid "The system tray icon is unavailable."
+msgstr "Sistem tepsisi simgesi kullanılamıyor."

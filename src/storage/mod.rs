@@ -13,13 +13,22 @@ use std::path::PathBuf;
 pub use blocks::{BlockReader, CacheKey};
 pub use cache::{Cache, Kind as CacheKind, TrackMeta, TrackRecord};
 pub use db::{Store, Writer};
-pub use paths::{AppPaths, UserDirs};
+pub use paths::AppPaths;
+#[cfg(target_os = "linux")]
+pub use paths::UserDirs;
 pub use private::PrivateFile;
 pub use token::{OAuthToken, TokenStore};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("cannot determine the home directory: $HOME is not set")]
+    #[cfg_attr(
+        target_os = "linux",
+        error("cannot determine the home directory: $HOME is not set")
+    )]
+    #[cfg_attr(
+        target_os = "windows",
+        error("cannot resolve application data directories")
+    )]
     NoHome,
     #[error("failed to create directory {path}")]
     CreateDir {

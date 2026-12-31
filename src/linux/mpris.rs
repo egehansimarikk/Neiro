@@ -15,63 +15,7 @@ const BUS_SUFFIX: &str = "neiro";
 const DESKTOP_ENTRY: &str = "io.github.egehansimarikk.Neiro";
 const TRACK_PATH: &str = "/io/github/egehansimarikk/neiro/track/";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Status {
-    Playing,
-    Paused,
-    #[default]
-    Stopped,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Loop {
-    #[default]
-    Off,
-    Track,
-    Playlist,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Track {
-    /// Different for different tracks.
-    pub id: u64,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub length_secs: f64,
-    /// `https://` artwork, or empty.
-    pub art_url: String,
-    /// The track's web page, or empty.
-    pub url: String,
-}
-
-/// What the desktop can see, apart from the position.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct State {
-    pub status: Status,
-    pub loop_mode: Loop,
-    pub shuffle: bool,
-    /// 0..=1, as on the volume slider.
-    pub volume: f64,
-    pub track: Option<Track>,
-    pub can_go_next: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Command {
-    Play,
-    Pause,
-    PlayPause,
-    Stop,
-    Next,
-    Previous,
-    SeekBy(f64),
-    SeekTo { track: u64, secs: f64 },
-    SetLoop(Loop),
-    SetShuffle(bool),
-    SetVolume(f64),
-    Quit,
-}
+use crate::platform::media::{Command, Loop, State, Status};
 
 #[derive(Default)]
 struct Shared {
@@ -464,6 +408,7 @@ mod tests {
 
     #[test]
     fn signals_only_what_changed() {
+        use crate::platform::media::Track;
         let old = State::default();
         assert!(changes(&old, &old).is_empty());
         let mut new = old.clone();
