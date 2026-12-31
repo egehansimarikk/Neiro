@@ -55,7 +55,7 @@ impl Memberships {
         self.playlists = cards
             .iter()
             .filter(|c| editable_playlist(&c.id).is_some())
-            .filter(|c| own.is_none_or(|own| own.contains(&c.id)))
+            .filter(|c| c.kind == CardKind::Playlist && own.is_some_and(|own| own.contains(&c.id)))
             .map(|c| Playlist {
                 id: c.id.clone(),
                 title: c.title.clone(),
@@ -190,10 +190,12 @@ pub(super) struct Playlists {
 impl Playlists {
     /// The account's own playlists: those YouTube names, and those made here.
     pub fn own(&self, named: Option<HashSet<String>>) -> Option<HashSet<String>> {
-        named.map(|mut own| {
-            own.extend(self.made.iter().cloned());
-            own
-        })
+        named
+            .or_else(|| (!self.made.is_empty()).then(HashSet::new))
+            .map(|mut own| {
+                own.extend(self.made.iter().cloned());
+                own
+            })
     }
 
     /// The library's playlists, preceded by those made here that it does not list yet: YouTube
@@ -562,6 +564,8 @@ impl Controller {
         let edits: Vec<(String, bool)> = dialog
             .changes
             .into_iter()
+            // A refresh while the dialog was open may have revoked edit access.
+            .filter(|(id, _)| self.playlists.known.knows(id))
             .map(|(id, before)| (id, !before))
             .collect();
         self.close_playlist_dialog();
@@ -644,7 +648,7 @@ mod tests {
         let mut known = Memberships::default();
         assert_eq!(known.state(), LoadState::Loading);
         let cards = [card("TV:VLPLa"), card("TV:VLRDmix"), card("TV:VLPLb")];
-        known.list(Some(&cards), None);
+        known.list(Some(&cards), videos(&["TV:VLPLa", "TV:VLPLb"]).as_ref());
         assert_eq!(known.state(), LoadState::Ready);
         assert_eq!(known.playlists.len(), 2);
 
@@ -662,7 +666,7 @@ mod tests {
     #[test]
     fn an_answer_from_before_an_edit_does_not_undo_it() {
         let mut known = Memberships::default();
-        known.list(Some(&[card("TV:VLPLa")]), None);
+        known.list(Some(&[card("TV:VLPLa")]), videos(&["TV:VLPLa"]).as_ref());
         known.loaded("TV:VLPLa", videos(&["old"]));
         known.set("TV:VLPLa", "new", true);
         known.set("TV:VLPLa", "old", false);
@@ -673,7 +677,9 @@ mod tests {
     #[test]
     fn a_new_playlist_is_listed_before_youtube_lists_it() {
         let mut playlists = Playlists::default();
-        playlists.known.list(Some(&[card("TV:VLPLa")]), None);
+        playlists
+            .known
+            .list(Some(&[card("TV:VLPLa")]), videos(&["TV:VLPLa"]).as_ref());
         assert!(playlists.known.add("TV:VLPLnew", "New"));
         assert!(!playlists.known.add("TV:VLPLnew", "New"));
         playlists.known.set("TV:VLPLnew", "v", true);
@@ -683,7 +689,9 @@ mod tests {
         let ids = |cards: &[Card]| cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
         let early = playlists.with_unlisted(vec![card("TV:VLPLa")]);
         assert_eq!(ids(&early), ["TV:VLPLnew", "TV:VLPLa"]);
-        playlists.known.list(Some(&early), None);
+        playlists
+            .known
+            .list(Some(&early), videos(&["TV:VLPLa", "TV:VLPLnew"]).as_ref());
         assert!(playlists.known.contains("v"));
 
         let later = playlists.with_unlisted(vec![card("TV:VLPLa"), card("TV:VLPLnew")]);
@@ -714,19 +722,18 @@ mod tests {
         };
         assert_eq!(ids(&playlists.known), ["TV:VLPLmine", "TV:VLPLmade"]);
 
-        // Without an answer nothing can be told apart: all that may be changed are offered.
-        assert_eq!(playlists.own(None), None);
+        // A PL prefix alone never grants edit access.
+        let own = playlists.own(None);
+        playlists.known.list(Some(&cards), own.as_ref());
+        assert_eq!(ids(&playlists.known), ["TV:VLPLmade"]);
         playlists.known.list(Some(&cards), None);
-        assert_eq!(
-            ids(&playlists.known),
-            ["TV:VLPLmine", "TV:VLPLtheirs", "TV:VLPLmade"]
-        );
+        assert!(playlists.known.playlists.is_empty());
     }
 
     #[test]
     fn a_playlist_that_is_gone_no_longer_counts() {
         let mut known = Memberships::default();
-        known.list(Some(&[card("TV:VLPLa")]), None);
+        known.list(Some(&[card("TV:VLPLa")]), videos(&["TV:VLPLa"]).as_ref());
         known.loaded("TV:VLPLa", videos(&["v"]));
         known.list(None, None);
         assert!(known.contains("v"));

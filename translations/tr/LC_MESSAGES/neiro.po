@@ -820,3 +820,6 @@ msgstr "Kurulum programı başlatılıyor…"
 
 msgid "The system tray icon is unavailable."
 msgstr "Sistem tepsisi simgesi kullanılamıyor."
+
+msgid "Recaps"
+msgstr "Özetler"

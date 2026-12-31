@@ -23,6 +23,7 @@ pub struct Song {
 pub enum CardKind {
     Album,
     Playlist,
+    Recap,
     Artist,
 }
 

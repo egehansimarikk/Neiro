@@ -820,3 +820,6 @@ msgstr "Installationsprogramm wird gestartet…"
 
 msgid "The system tray icon is unavailable."
 msgstr "Das Symbol im Infobereich ist nicht verfügbar."
+
+msgid "Recaps"
+msgstr "Rückblicke"

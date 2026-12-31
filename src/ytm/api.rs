@@ -1,7 +1,7 @@
 //! What the application asks of YouTube Music.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use futures_util::future::{join, join_all, join4};
+use futures_util::{
+    future::{join, join_all, join4},
+    stream::{FuturesOrdered, StreamExt},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
@@ -24,8 +27,8 @@ use super::{
     lists::{self, Extent, Kept, MAX_PAGES, Recent},
     lyrics,
     model::{
-        Account, Card, Continuation, Feed, Item, Lyrics, Page, Privacy, Radio, SearchFilter, Shelf,
-        Song, editable_playlist,
+        Account, Card, CardKind, Continuation, Feed, Item, Lyrics, Page, Privacy, Radio,
+        SearchFilter, Shelf, Song, editable_playlist,
     },
     parse,
     personal::{self, HomeReading, HomeRows, Source, Station},
@@ -111,15 +114,45 @@ fn saved_list_key(browse_id: &str) -> String {
     format!("{SAVED_LIST}{browse_id}")
 }
 
-/// The library's tiles: each playlist once, without "Liked music" and "Liked videos", which have
-/// their own tab.
-fn library_cards(cards: &[Card]) -> Vec<Card> {
-    let mut seen = HashSet::new();
-    cards
-        .iter()
-        .filter(|c| !matches!(c.id.as_str(), "TV:VLLM" | "TV:VLLL") && seen.insert(&c.id))
-        .cloned()
-        .collect()
+/// Preserve server order across overlapping sources. A review card has the
+/// personalised artwork and byline missing from some library tiles.
+#[derive(Default)]
+struct LibraryCards {
+    cards: Vec<Card>,
+    positions: HashMap<String, usize>,
+}
+
+impl LibraryCards {
+    fn merge(&mut self, cards: &[Card], review: bool) -> bool {
+        let mut changed = false;
+        for card in cards {
+            if matches!(card.id.as_str(), "TV:VLLM" | "TV:VLLL") {
+                continue;
+            }
+            if let Some(&index) = self.positions.get(&card.id) {
+                let old = &mut self.cards[index];
+                if review || (old.kind != CardKind::Recap && card.kind == CardKind::Recap) {
+                    old.kind = CardKind::Recap;
+                    if !card.subtitle.is_empty() {
+                        old.subtitle.clone_from(&card.subtitle);
+                    }
+                    if card.thumbnail.is_some() {
+                        old.thumbnail.clone_from(&card.thumbnail);
+                    }
+                    changed = true;
+                }
+            } else {
+                let mut card = card.clone();
+                if review {
+                    card.kind = CardKind::Recap;
+                }
+                self.positions.insert(card.id.clone(), self.cards.len());
+                self.cards.push(card);
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// What is kept about the signed-in account between runs, until sign-out.
@@ -1113,25 +1146,76 @@ impl YtMusic {
         &self,
         mut show: impl FnMut(Vec<Card>),
     ) -> Result<(Vec<Card>, bool), Error> {
-        let mut last_error = None;
-        // The dedicated playlists feed first, the general library page if that is empty.
-        for browse_id in ["FEplaylist_aggregation", "FElibrary"] {
-            match self.first_part(browse_id).await {
-                Ok(tiles) if !tiles.playlists.is_empty() => {
-                    let (cards, whole) = lists::read_on(
-                        tiles,
-                        |tiles| &tiles.playlists,
-                        |token, page| self.later_part(browse_id, token, page),
-                        |cards| show(library_cards(cards)),
-                    )
-                    .await;
-                    return Ok((library_cards(&cards), whole));
+        // A nonempty aggregation can contain only created playlists. Ask the other
+        // sources concurrently, keeping the aggregation's order and each source's cursor.
+        const REVIEW: &str = "FEmusic_listening_review";
+        const SOURCES: [&str; 4] = [
+            "FEplaylist_aggregation",
+            "FElibrary",
+            "FEmusic_liked_playlists",
+            REVIEW,
+        ];
+        let mut starts: FuturesOrdered<_> = SOURCES
+            .into_iter()
+            .map(|id| async move { (id, self.first_part(id).await) })
+            .collect();
+        let mut all = LibraryCards::default();
+        let mut whole = true;
+        let mut error = None;
+        while let Some((id, result)) = starts.next().await {
+            let mut tiles = match result {
+                Ok(tiles) => tiles,
+                Err(err) => {
+                    tracing::debug!(id, %err, "playlist source unavailable");
+                    // Music-specific pages are not supported by every TV client.
+                    if id != "FEplaylist_aggregation"
+                        && matches!(
+                            err,
+                            Error::Status {
+                                status: 400 | 403 | 404,
+                                ..
+                            }
+                        )
+                    {
+                        continue;
+                    }
+                    whole = false;
+                    error = Some(err);
+                    continue;
                 }
-                Ok(_) => tracing::warn!(browse_id, "no playlists found in the response"),
-                Err(err) => last_error = Some(err),
+            };
+            // A playlist collection has no fixed page limit. An empty page may
+            // still point at more cards. Never save a cyclic or interrupted list.
+            let mut seen = HashSet::new();
+            loop {
+                if all.merge(&tiles.playlists, id == REVIEW) {
+                    show(all.cards.clone());
+                }
+                let Some(Continuation::Token(token) | Continuation::Legacy(token)) =
+                    &tiles.continuation
+                else {
+                    break;
+                };
+                if !seen.insert(token.clone()) {
+                    whole = false;
+                    break;
+                }
+                match self.later_part(id, token.clone(), seen.len()).await {
+                    Ok(next) => tiles = next,
+                    Err(err) => {
+                        whole = false;
+                        error = Some(err);
+                        break;
+                    }
+                }
             }
         }
-        last_error.map_or_else(|| Ok((Vec::new(), true)), Err)
+        if all.cards.is_empty()
+            && let Some(err) = error
+        {
+            return Err(err);
+        }
+        Ok((all.cards, whole))
     }
 
     /// Any video of the first playlist that may be the account's, to ask about.
@@ -1175,7 +1259,11 @@ impl YtMusic {
                 .account_playlists(|cards| part(cards, None, Extent::Part))
                 .await?;
             if !whole && let Some(saved) = &saved {
-                cards = lists::splice(&cards, saved, |c| c.id.as_str());
+                // A missing source can leave holes anywhere in the merged list.
+                let mut merged = LibraryCards::default();
+                merged.merge(&cards, false);
+                merged.merge(saved, false);
+                cards = merged.cards;
             }
             // Which are the account's own takes another request; the tiles need not wait for it.
             part(cards.clone(), None, Extent::Part);
@@ -1539,7 +1627,9 @@ mod tests {
             kind: super::super::model::CardKind::Playlist,
         };
         let cards = ["TV:VLLM", "TV:VLPLa", "TV:VLLL", "TV:VLPLb", "TV:VLPLa"].map(card);
-        let ids: Vec<String> = library_cards(&cards).into_iter().map(|c| c.id).collect();
+        let mut merged = LibraryCards::default();
+        merged.merge(&cards, false);
+        let ids: Vec<String> = merged.cards.into_iter().map(|c| c.id).collect();
         assert_eq!(ids, ["TV:VLPLa", "TV:VLPLb"]);
     }
 

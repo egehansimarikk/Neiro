@@ -506,7 +506,7 @@ impl Controller {
             cover: art,
             kind: match card.kind {
                 model::CardKind::Album => CardKind::Album,
-                model::CardKind::Playlist => CardKind::Playlist,
+                model::CardKind::Playlist | model::CardKind::Recap => CardKind::Playlist,
                 model::CardKind::Artist => CardKind::Artist,
             },
         }

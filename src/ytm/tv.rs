@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{
     json::{at, find, str_at, text, text_at, walk},
     model::{Card, CardKind, Continuation, Item, Shelf, Song, account_playlist_card},
-    parse::duration,
+    parse::{self, duration},
 };
 
 #[derive(Debug, Default, PartialEq)]
@@ -33,12 +33,24 @@ fn artist_name(channel: &str) -> String {
 }
 
 fn playlist_card(id: &str, title: String, subtitle: String, thumbnail: Option<String>) -> Card {
+    // A saved automatic Recap may also arrive outside the listening review.
+    let recap = !id.trim_start_matches("VL").starts_with("PL")
+        && title.split_whitespace().any(|word| {
+            matches!(
+                word.to_lowercase().as_str(),
+                "recap" | "rückblick" | "özeti"
+            )
+        });
     Card {
         id: account_playlist_card(id),
         title,
         subtitle,
         thumbnail,
-        kind: CardKind::Playlist,
+        kind: if recap {
+            CardKind::Recap
+        } else {
+            CardKind::Playlist
+        },
     }
 }
 
@@ -121,6 +133,35 @@ fn video(item: &Value, out: &mut Tiles) {
 pub fn tiles(root: &Value) -> Tiles {
     let mut out = Tiles::default();
     walk(root, &mut |key, v| match key {
+        "musicCarouselShelfRenderer" | "shelfRenderer" => {
+            let title = if key == "shelfRenderer" {
+                text_at(v, "/title")
+            } else {
+                text_at(v, "/header/musicCarouselShelfBasicHeaderRenderer/title")
+            };
+            if !matches!(
+                title.to_lowercase().as_str(),
+                "recaps"
+                    | "your recaps"
+                    | "özetler"
+                    | "özetlerin"
+                    | "rückblicke"
+                    | "deine rückblicke"
+            ) {
+                return false;
+            }
+            // The shelf can supply the context when its cards say only the year or season.
+            let mut shelf = tiles(v);
+            for card in &mut shelf.playlists {
+                card.kind = CardKind::Recap;
+            }
+            out.playlists.extend(shelf.playlists);
+            out.songs.extend(shelf.songs);
+            if shelf.continuation.is_some() {
+                out.continuation = shelf.continuation;
+            }
+            true
+        }
         "tileRenderer" => {
             tile(v, &mut out);
             true
@@ -129,12 +170,29 @@ pub fn tiles(root: &Value) -> Tiles {
             video(v, &mut out);
             true
         }
+        "musicTwoRowItemRenderer" | "musicResponsiveListItemRenderer" => {
+            let parsed = if key == "musicTwoRowItemRenderer" {
+                parse::two_row(v)
+            } else {
+                parse::list_item(v)
+            };
+            if let Some(Item::Card(card)) = parsed
+                && card.kind == CardKind::Playlist
+            {
+                let id = card.id.strip_prefix("RD:").unwrap_or(&card.id);
+                out.playlists
+                    .push(playlist_card(id, card.title, card.subtitle, card.thumbnail));
+            }
+            true
+        }
         "gridPlaylistRenderer" | "compactPlaylistRenderer" | "playlistRenderer" => {
             if let Some(id) = str_at(v, "/playlistId") {
                 out.playlists.push(playlist_card(
                     id,
                     text_at(v, "/title"),
-                    text_at(v, "/videoCountText"),
+                    v.get("shortBylineText")
+                        .and_then(text)
+                        .unwrap_or_else(|| text_at(v, "/videoCountText")),
                     thumbnail(v.get("thumbnail")),
                 ));
             }
@@ -165,7 +223,10 @@ pub fn add_to_options(root: &Value) -> Option<HashSet<String>> {
     walk(root, &mut |key, v| {
         let option =
             key == "playlistAddToOptionRenderer" || v.get("containsSelectedVideos").is_some();
-        if option && let Some(id) = str_at(v, "/playlistId") {
+        if option
+            && v.get("isEditable").and_then(Value::as_bool) != Some(false)
+            && let Some(id) = str_at(v, "/playlistId")
+        {
             found.insert(account_playlist_card(id));
         }
         false
@@ -389,10 +450,29 @@ mod tests {
     }
 
     #[test]
+    fn a_recap_shelf_marks_only_its_own_playlists() {
+        let playlist = |id, title| named(title, id, "TILE_CONTENT_TYPE_PLAYLIST", "Made for Lee");
+        let root = json!({"contents": [
+            {"shelfRenderer": {"title": {"simpleText": "Your Recaps"}, "content": [
+                playlist("RDannual", "2026"), playlist("RDseason", "September–November")
+            ]}},
+            playlist("PLsaved", "My Recap"),
+            playlist("RDautomatic", "2025 Recap")
+        ]});
+        let cards = tiles(&root).playlists;
+        assert_eq!(cards.len(), 4);
+        assert_eq!(cards[0].kind, CardKind::Recap);
+        assert_eq!(cards[1].kind, CardKind::Recap);
+        assert_eq!(cards[2].kind, CardKind::Playlist);
+        assert_eq!(cards[3].kind, CardKind::Recap);
+    }
+
+    #[test]
     fn only_the_accounts_playlists_can_be_added_to() {
         let root = json!({"contents": [{"addToPlaylistRenderer": {"playlists": [
             {"playlistAddToOptionRenderer": {"playlistId": "PLmine", "containsSelectedVideos": "NONE"}},
             {"otherOptionRenderer": {"playlistId": "PLtoo", "containsSelectedVideos": "ALL"}},
+            {"playlistAddToOptionRenderer": {"playlistId": "PLfollowed", "isEditable": false}},
             {"playlistAddToOptionRenderer": {"playlistId": "WL"}},
         ]}}], "playlistId": "PLelsewhere"});
         let own = add_to_options(&root).unwrap();

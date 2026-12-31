@@ -424,7 +424,7 @@ impl Controller {
                 Item::Card(card) => match card.kind {
                     CardKind::Album => albums.push(card),
                     CardKind::Artist => artists.push(card),
-                    CardKind::Playlist => playlists.push(card),
+                    CardKind::Playlist | CardKind::Recap => playlists.push(card),
                 },
             }
         }
@@ -1047,7 +1047,9 @@ impl Controller {
 
     fn show_library_playlists(&mut self) {
         let cards = std::mem::take(&mut self.content.library);
-        let playlists = self.cards_model(&cards);
+        let recaps = self.cards_model(cards.iter().filter(|c| c.kind == CardKind::Recap));
+        let playlists = self.cards_model(cards.iter().filter(|c| c.kind != CardKind::Recap));
+        self.set_app(|app| app.set_library_recaps(recaps));
         self.content.library = cards;
         self.set_app(|app| app.set_library_playlists(playlists));
     }
@@ -1092,6 +1094,7 @@ impl Controller {
         self.content.library.clear();
         self.content.pages.retain(|id, _| !id.starts_with("TV:"));
         self.set_app(|app| {
+            app.set_library_recaps(ModelRc::default());
             app.set_library_playlists(ModelRc::new(VecModel::default()));
             app.set_liked_songs(ModelRc::new(VecModel::default()));
             app.set_liked_total(0);

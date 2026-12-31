@@ -125,6 +125,8 @@ async fn a_source_that_fails_leaves_its_saved_rows() {
         [
             "FEplaylist_aggregation",
             "FElibrary",
+            "FEmusic_liked_playlists",
+            "FEmusic_listening_review",
             "FEwhat_to_watch",
             "FEtopics_music",
         ]

@@ -24,6 +24,21 @@ fn song_tile(id: &str) -> Value {
     json!({"playlistVideoRenderer": {"videoId": id, "title": {"simpleText": id}}})
 }
 
+fn music_tile(id: &str, title: &str, artist: &str) -> Value {
+    json!({"musicTwoRowItemRenderer": {
+        "title": {"runs": [{"text": title}]}, "subtitle": {"runs": [{"text": artist}]},
+        "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {
+            "thumbnails": [{"url": "https://img.example/cover"}]
+        }}},
+        "navigationEndpoint": {"browseEndpoint": {
+            "browseId": format!("VL{id}"),
+            "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {
+                "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+            }}
+        }}
+    }})
+}
+
 fn answer(asked: &str) -> Value {
     let liked = |part: usize| {
         let songs: Vec<Value> = (0..3).map(|i| song_tile(&format!("l{part}-{i}"))).collect();
@@ -36,8 +51,19 @@ fn answer(asked: &str) -> Value {
         "VLLM" => liked(0),
         "FEplaylist_aggregation" => json!({"contents": [
             {"gridPlaylistRenderer": {"playlistId": "PLmine", "title": {"simpleText": "Mine"}}},
-            {"gridPlaylistRenderer": {"playlistId": "PLsaved", "title": {"simpleText": "Saved"}}},
         ]}),
+        "FElibrary" => json!({"contents": [
+            {"gridPlaylistRenderer": {"playlistId": "PLmine", "title": {"simpleText": "Mine"}}},
+            {"gridPlaylistRenderer": {"playlistId": "RDyear", "title": {"simpleText": "2026 Recap"}}}
+        ]}),
+        "FEmusic_liked_playlists" => json!({"contents": [
+            {"gridPlaylistRenderer": {"playlistId": "PLmine", "title": {"simpleText": "Mine"}}}
+        ], "nextContinuationData": {"continuation": "more-saved"}}),
+        "more-saved" => json!({"contents": [music_tile("PLsaved", "Saved", "Someone else")]}),
+        "FEmusic_listening_review" => json!({"musicCarouselShelfRenderer": {"contents": [
+            music_tile("RDyear", "2026 Recap", "Made for Lee"),
+            music_tile("RDseason", "September–November Recap", "Made for Lee")
+        ]}}),
         "playlist/get_add_to_playlist" => json!({"contents": [
             {"playlistAddToOptionRenderer": {"playlistId": "PLmine"}}
         ]}),
@@ -276,7 +302,7 @@ async fn the_library_is_shown_part_by_part_and_from_the_saved_copy_next_time() {
 
     let first = at(&parts, "liked Part 3");
     let whole = at(&parts, "liked Whole 15");
-    let playlists = at(&parts, "playlists Whole 2 Some(1)");
+    let playlists = at(&parts, "playlists Whole 4 Some(1)");
     // Neither list waits for the other, nor the first songs for the last.
     assert!(first < playlists && playlists < whole, "{parts:?}");
     assert!(!parts.iter().any(|(line, _)| line.contains("Saved")));
@@ -297,7 +323,7 @@ async fn the_library_is_shown_part_by_part_and_from_the_saved_copy_next_time() {
     }
     let yt = fixture.start().await;
     let parts = read(&yt).await;
-    for saved in ["liked Saved 15", "playlists Saved 2 None"] {
+    for saved in ["liked Saved 15", "playlists Saved 4 None"] {
         let (_, after) = parts[at(&parts, saved)];
         assert!(after < LATENCY, "{saved} after {after:?}");
     }
@@ -307,5 +333,79 @@ async fn the_library_is_shown_part_by_part_and_from_the_saved_copy_next_time() {
     let yt = fixture.start().await;
     let parts = read(&yt).await;
     assert!(!parts.iter().any(|(line, _)| line.contains("Saved")));
+    let _ = std::fs::remove_dir_all(&fixture.paths.config_dir);
+}
+
+#[tokio::test]
+async fn saved_playlists_and_recaps_are_visible_but_only_mine_is_editable() {
+    let fixture = Fixture::new("library-saved").await;
+    let yt = fixture.start().await;
+    let result = Mutex::new(None);
+    let end = yt
+        .library(|part| {
+            if let LibraryPart::Playlists {
+                cards,
+                own,
+                extent: Extent::Whole,
+            } = part
+            {
+                *lock(&result) = Some((cards, own));
+            }
+        })
+        .await;
+    assert!(end.playlists.is_ok());
+    let (cards, own) = result.into_inner().unwrap().unwrap();
+    assert_eq!(own, Some(HashSet::from(["TV:VLPLmine".into()])));
+    let ids: Vec<_> = cards.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "TV:VLPLmine",
+            "TV:VLRDyear",
+            "TV:VLPLsaved",
+            "TV:VLRDseason"
+        ]
+    );
+    assert_eq!(cards[2].subtitle, "Someone else");
+    assert_eq!(cards[2].kind, CardKind::Playlist);
+    assert_eq!(cards[1].title, "2026 Recap");
+    assert_eq!(cards[3].title, "September–November Recap");
+    for card in [&cards[1], &cards[3]] {
+        assert_eq!(card.kind, CardKind::Recap);
+        assert_eq!(card.subtitle, "Made for Lee");
+        assert_eq!(card.thumbnail.as_deref(), Some("https://img.example/cover"));
+    }
+    let _ = std::fs::remove_dir_all(&fixture.paths.config_dir);
+}
+
+#[tokio::test]
+async fn playlist_pages_pass_the_song_limit_and_stop_on_a_repeated_cursor() {
+    let fixture = Fixture::new("library-many").await;
+    let yt = fixture.start().await;
+    for i in 0..=MAX_PAGES {
+        let key = if i == 0 {
+            "FEplaylist_aggregation".to_owned()
+        } else {
+            format!("cursor{i}")
+        };
+        let mut page = tv::tiles(&music_tile(&format!("PL{i}"), "Saved", "Lee"));
+        page.continuation = Some(Continuation::Token(format!(
+            "cursor{}",
+            (i + 1).min(MAX_PAGES)
+        )));
+        yt.recent
+            .get_or_ask(&key, async { Ok(page) })
+            .await
+            .unwrap();
+    }
+    let (cards, whole) = yt.account_playlists(|_| ()).await.unwrap();
+    assert!(!whole);
+    assert_eq!(
+        cards
+            .iter()
+            .filter(|c| c.id == format!("TV:VLPL{MAX_PAGES}"))
+            .count(),
+        1
+    );
     let _ = std::fs::remove_dir_all(&fixture.paths.config_dir);
 }

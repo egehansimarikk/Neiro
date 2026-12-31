@@ -1,6 +1,6 @@
 import { MaterialPalette, MaterialTypography, MaterialText, ScrollView, SegmentedButton, FilledButton, TextButton, TonalButton } from "@material";
 import { AppState, AuthState, PlaylistState, AppIcons, LoadState, Page } from "../state.slint";
-import { SectionHeader, CardGrid } from "../components/shelf.slint";
+import { SectionHeader, CardGrid, Shelf } from "../components/shelf.slint";
 import { TrackList } from "../components/track_list.slint";
 import { ListFilter } from "../components/list_filter.slint";
 import { LoadStatus } from "../components/feed.slint";
@@ -81,6 +81,13 @@ export component LibraryView {
             if AuthState.signed-in && root.section != 2: LoadStatus {
                 state: root.section == 1 ? AppState.liked-state : AppState.library-state;
                 retry => { AppState.reload(Page.library); }
+            }
+
+            if AuthState.signed-in && root.section == 0 && AppState.library-recaps.length > 0: Shelf {
+                title: @tr("Recaps");
+                cards: AppState.library-recaps;
+                card-clicked(card) => { AppState.open-page(card.id); }
+                card-play(card) => { AppState.play-card(card.id, false); }
             }
 
             if AuthState.signed-in && root.section == 0: HorizontalLayout {
