@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement to Neiro.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: feature-description
+    attributes:
+      label: Feature description
+      description: Describe what you would like Neiro to do.
+    validations:
+      required: true
+
+  - type: textarea
+    id: usefulness
+    attributes:
+      label: Why would this be useful?
+    validations:
+      required: false

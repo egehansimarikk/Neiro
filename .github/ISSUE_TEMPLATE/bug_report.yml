@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a problem with Neiro.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: dropdown
+    id: operating-system
+    attributes:
+      label: Operating System
+      options:
+        - Linux (Wayland)
+        - Linux (X11)
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+
+  - type: input
+    id: neiro-version
+    attributes:
+      label: Neiro Version
+      placeholder: e.g. v0.1.9
+    validations:
+      required: true
+
+  - type: dropdown
+    id: installation-method
+    attributes:
+      label: Installation Method
+      options:
+        - Windows Installer (Neiro-Setup-*.exe)
+        - Linux .deb / .rpm / Arch package
+        - Linux .tar.gz archive
+        - Built from source (cargo)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs-screenshots
+    attributes:
+      label: Logs / Screenshots
+      description: Remove any tokens, cookies, or personal information before sharing logs.
+      render: shell
+    validations:
+      required: false
